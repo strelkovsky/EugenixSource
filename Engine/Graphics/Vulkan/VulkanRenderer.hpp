@@ -40,7 +40,10 @@ namespace Eugenix
         std::unique_ptr<RHI::BindingSet> textureBindings_;
         std::unique_ptr<RHI::BindingLayout> matrixLayout_;
         std::vector<FrameResources> frames_;
-        std::chrono::steady_clock::time_point animationStart_;
+        std::chrono::steady_clock::time_point previousFrameTime_;
+        float animationSeconds_ = 0.0f;
+        float cameraYaw_ = 0.0f;
+        float cameraPitch_ = 0.0f;
         RHI::Format pipelineFormat_ = RHI::Format::Undefined;
     };
 } // namespace Eugenix

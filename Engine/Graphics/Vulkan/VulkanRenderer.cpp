@@ -6,6 +6,9 @@
 #include "Platform/SDLPlatform.hpp"
 #include "cube_vert.hpp"
 #include "cube_frag.hpp"
+#include <algorithm>
+#include <cmath>
+#include <numbers>
 #include <stdexcept>
 #include <cstring>
 #include <string>
@@ -87,7 +90,10 @@ namespace Eugenix
             {textureLayout_.get(), texture_.get(), sampler_.get()});
         matrixLayout_ = context_.device->CreateBindingLayout(
             {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Vertex});
-        animationStart_ = std::chrono::steady_clock::now();
+        previousFrameTime_ = std::chrono::steady_clock::now();
+        animationSeconds_ = 0.0f;
+        cameraYaw_ = 0.0f;
+        cameraPitch_ = 0.0f;
         return true;
     }
 
@@ -131,6 +137,29 @@ namespace Eugenix
 
     void VulkanRenderer::RenderFrame()
     {
+        const auto now = std::chrono::steady_clock::now();
+        const float seconds = std::chrono::duration<float>(now - previousFrameTime_).count();
+        previousFrameTime_ = now;
+        const float delta = std::min(seconds, 0.1f);
+
+        const bool* keys = SDL_GetKeyboardState(nullptr);
+        const bool focused = SDL_GetKeyboardFocus() != nullptr;
+        if (focused)
+        {
+            constexpr float orbitSpeed = 1.1f; // Radians per second.
+            constexpr float pitchLimit = 1.35f;
+            const int horizontal = static_cast<int>(keys[SDL_SCANCODE_RIGHT]) -
+                                   static_cast<int>(keys[SDL_SCANCODE_LEFT]);
+            const int vertical =
+                static_cast<int>(keys[SDL_SCANCODE_UP]) - static_cast<int>(keys[SDL_SCANCODE_DOWN]);
+            cameraYaw_ = std::remainder(cameraYaw_ + horizontal * orbitSpeed * delta,
+                                        2.0f * std::numbers::pi_v<float>);
+            cameraPitch_ =
+                std::clamp(cameraPitch_ + vertical * orbitSpeed * delta, -pitchLimit, pitchLimit);
+        }
+        if (!focused || !keys[SDL_SCANCODE_SPACE])
+            animationSeconds_ += delta;
+
         auto* frame = context_.device->BeginFrame(*context_.swapchain);
         if (!frame)
             return;
@@ -170,9 +199,7 @@ namespace Eugenix
             depthBefore = RHI::ResourceState::Undefined;
         }
 
-        const auto elapsed = std::chrono::steady_clock::now() - animationStart_;
-        const auto matrices =
-            MakeCubeMatrices(std::chrono::duration<float>(elapsed).count(), extent);
+        const auto matrices = MakeCubeMatrices(animationSeconds_, extent, cameraYaw_, cameraPitch_);
         std::memcpy(resources.matrices->Map(), &matrices, sizeof(matrices));
         resources.matrices->Flush(0, sizeof(matrices));
         resources.matrices->Unmap();

@@ -82,7 +82,8 @@ namespace Eugenix
 
     static_assert(sizeof(CubeMatrices) == 192);
 
-    inline CubeMatrices MakeCubeMatrices(float seconds, RHI::Extent2D extent)
+    inline CubeMatrices
+    MakeCubeMatrices(float seconds, RHI::Extent2D extent, float cameraYaw, float cameraPitch)
     {
         const float x = 0.4f + seconds * 0.7f;
         const float y = 0.5f + seconds * 1.1f;
@@ -95,9 +96,31 @@ namespace Eugenix
         constexpr float nearPlane = 0.1f;
         constexpr float farPlane = 100.0f;
         const float depth = farPlane / (nearPlane - farPlane);
+
+        // The orbit camera stays at a fixed distance and looks at the origin.
+        const float yawCos = std::cos(cameraYaw);
+        const float yawSin = std::sin(cameraYaw);
+        const float pitchCos = std::cos(cameraPitch);
+        const float pitchSin = std::sin(cameraPitch);
+        constexpr float cameraDistance = 4.5f;
         return {
             {cy, 0, -sy, 0, sy * sx, cx, cy * sx, 0, sy * cx, -sx, cy * cx, 0, 0, 0, 0, 1},
-            {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -4.5f, 1},
+            {yawCos,
+             -yawSin * pitchSin,
+             yawSin * pitchCos,
+             0,
+             0,
+             pitchCos,
+             pitchSin,
+             0,
+             -yawSin,
+             -yawCos * pitchSin,
+             yawCos * pitchCos,
+             0,
+             0,
+             0,
+             -cameraDistance,
+             1},
             // Positive Vulkan viewport height requires a Y flip. NDC depth is [0, 1].
             {focal / aspect, 0, 0, 0, 0, -focal, 0, 0, 0, 0, depth, -1, 0, 0, nearPlane * depth, 0},
         };
