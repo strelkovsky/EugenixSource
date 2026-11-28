@@ -20,9 +20,11 @@ namespace Eugenix
             float progress = 0.0f;
             float activationFraction = 0.0f;
             bool openRequested = false;
+            std::optional<std::size_t> colliderIndex;
         };
 
-        void CheckTriggers(const std::array<float, 3>& position);
+        void CheckTriggers(const std::array<float, 3>& position,
+                           const std::array<float, 3>& initialPosition);
         void UpdateDoors(float deltaSeconds);
 
         std::filesystem::path path_;
@@ -30,6 +32,8 @@ namespace Eugenix
         LoadedLevel level_;
         SceneCameraController camera_;
         std::vector<DoorState> doors_;
-        std::optional<std::array<float, 3>> previousCameraPosition_;
+        std::vector<AxisAlignedBox> colliders_;
+        std::optional<CharacterMovement> player_;
+        std::optional<std::array<float, 3>> previousTriggerPosition_;
     };
 } // namespace Eugenix

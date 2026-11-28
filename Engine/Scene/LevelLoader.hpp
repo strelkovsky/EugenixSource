@@ -11,6 +11,7 @@ namespace Eugenix
         std::array<float, 3> closedPosition;
         std::array<float, 3> openPosition;
         float openSeconds;
+        std::optional<AxisAlignedBox> collider;
     };
 
     struct LevelTrigger
@@ -29,6 +30,8 @@ namespace Eugenix
         PointLight pointLight;
         std::vector<LevelDoor> doors;
         std::vector<LevelTrigger> triggers;
+        std::optional<PlayerMovementSettings> player;
+        std::vector<AxisAlignedBox> colliders;
     };
 
     // Переопределение панорамы берётся из аргументов запуска и считается от рабочей папки.

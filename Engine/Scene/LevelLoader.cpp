@@ -212,7 +212,7 @@ namespace Eugenix
             }
         }
 
-        LevelTrigger ReadTriggerBounds(const Json& object, const Vector& center)
+        AxisAlignedBox ReadBox(const Json& object, const Vector& center)
         {
             const auto halfExtent = VectorValue(object.at("halfExtent"), "halfExtent");
             if (std::any_of(
@@ -223,8 +223,24 @@ namespace Eugenix
             const auto maximum = OffsetPosition(center, halfExtent);
             for (std::size_t axis = 0; axis < center.size(); ++axis)
                 if (minimum[axis] >= maximum[axis])
-                    throw std::runtime_error("Trigger bounds collapse at this position");
+                    throw std::runtime_error("Box bounds collapse at this position");
             return {minimum, maximum};
+        }
+
+        PlayerMovementSettings ReadPlayer(const Json& object)
+        {
+            ExpectObject(object, "player");
+            PlayerMovementSettings player;
+            player.halfWidth = ReadNumber(object, "halfWidth", player.halfWidth);
+            player.height = ReadNumber(object, "height", player.height);
+            player.eyeHeight = ReadNumber(object, "eyeHeight", player.eyeHeight);
+            player.speed = ReadNumber(object, "speed", player.speed);
+            player.stepHeight = ReadNumber(object, "stepHeight", player.stepHeight);
+            if (player.halfWidth <= 0.0f || player.height <= 0.0f || player.eyeHeight <= 0.0f ||
+                player.eyeHeight > player.height || player.speed <= 0.0f ||
+                player.stepHeight < 0.0f)
+                throw std::runtime_error("Invalid player dimensions, speed or step height");
+            return player;
         }
 
         Spawns ReadEntities(const Json& entities, ModelPlacements& models)
@@ -266,9 +282,22 @@ namespace Eugenix
                         const auto opened = OffsetPosition(closed, offset);
                         if (opened == closed)
                             throw std::runtime_error("openOffset must move the door");
+                        std::optional<AxisAlignedBox> collider;
+                        if (const auto shape = object.find("collider"); shape != object.end())
+                        {
+                            ExpectObject(*shape, "collider");
+                            const auto center = ReadVector(*shape, "position", {});
+                            collider = ReadBox(*shape, OffsetPosition(closed, center));
+                            // Проверяем и конечное положение движущегося объёма.
+                            (void)ReadBox(*shape, OffsetPosition(opened, center));
+                        }
                         doors.emplace(name, level.doors.size());
-                        level.doors.push_back(
-                            {first, level.instances.size() - first, closed, opened, seconds});
+                        level.doors.push_back({first,
+                                               level.instances.size() - first,
+                                               closed,
+                                               opened,
+                                               seconds,
+                                               collider});
                     }
                     else if (type == "trigger")
                     {
@@ -277,7 +306,8 @@ namespace Eugenix
                         ExpectObject(event, "onEnter");
                         if (ReadString(event.at("input"), "onEnter.input") != "open")
                             throw std::runtime_error("Unsupported onEnter.input, expected open");
-                        level.triggers.push_back(ReadTriggerBounds(object, center));
+                        const auto bounds = ReadBox(object, center);
+                        level.triggers.push_back({bounds.minimum, bounds.maximum});
                         links.push_back({index, ReadString(event.at("target"), "onEnter.target")});
                         if (const auto model = object.find("model"); model != object.end())
                             models.Place(*model, center);
@@ -340,6 +370,19 @@ namespace Eugenix
                                     ? ReadEntities(document.at("entities"), models)
                                     : Spawns{};
             level.camera = ReadCamera(document.at("camera"), spawns);
+            if (const auto player = document.find("player"); player != document.end())
+                level.player = ReadPlayer(*player);
+            if (const auto colliders = document.find("colliders"); colliders != document.end())
+            {
+                ReadArray(*colliders,
+                          "colliders",
+                          [&](const Json& box, std::size_t)
+                          {
+                              ExpectObject(box, "collider");
+                              level.colliders.push_back(
+                                  ReadBox(box, VectorValue(box.at("position"), "position")));
+                          });
+            }
             return level;
         }
         catch (const std::runtime_error& error)

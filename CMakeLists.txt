@@ -60,12 +60,14 @@ if(EUGENIX_BUILD_APP)
         URL_HASH SHA256=4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(nlohmann_json)
+    add_library(EugenixPhysics STATIC Engine/Physics/CharacterMovement.cpp)
+    target_include_directories(EugenixPhysics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Engine)
     add_library(EugenixScene STATIC
         Engine/Scene/LevelLoader.cpp
         Engine/Scene/LevelScene.cpp
         Engine/Scene/SceneCameraController.cpp
         Engine/Scene/SceneLighting.cpp)
-    target_link_libraries(EugenixScene PUBLIC EugenixRHI PRIVATE EugenixGltf EugenixFileIO nlohmann_json::nlohmann_json)
+    target_link_libraries(EugenixScene PUBLIC EugenixRHI EugenixPhysics PRIVATE EugenixGltf EugenixFileIO nlohmann_json::nlohmann_json)
 
     find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
     foreach(SHADER IN ITEMS triangle.vert triangle.frag mesh.vert mesh.frag shadow.vert

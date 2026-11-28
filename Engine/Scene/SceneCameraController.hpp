@@ -1,5 +1,6 @@
 #pragma once
 #include "Graphics/Scene.hpp"
+#include "Physics/CharacterMovement.hpp"
 
 namespace Eugenix
 {
@@ -15,7 +16,9 @@ namespace Eugenix
     {
     public:
         void Reset(const SceneCameraSpawn& spawn);
-        [[nodiscard]] SceneCamera Update(const SceneFrameInput& input);
+        [[nodiscard]] SceneCamera Update(const SceneFrameInput& input,
+                                         CharacterMovement* player = nullptr,
+                                         std::span<const AxisAlignedBox> obstacles = {});
         [[nodiscard]] const std::optional<std::array<float, 3>>& GetFreePosition() const noexcept
         {
             return freePosition_;

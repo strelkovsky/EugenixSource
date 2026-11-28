@@ -21,7 +21,8 @@ namespace
     void TestDoor(const std::filesystem::path& path)
     {
         const auto level = LoadLevel(path);
-        Check(level.doors.size() == 1 && level.triggers.size() == 1 && level.camera.position,
+        Check(level.doors.size() == 1 && level.triggers.size() == 1 && level.camera.position &&
+                  level.player,
               "Demo entities were not loaded");
         const auto& door = level.doors.front();
         const auto& trigger = level.triggers.front();
@@ -31,7 +32,7 @@ namespace
         SystemRegistry systems;
         auto& scene = systems.Register<IScene, LevelScene>(path);
         Check(systems.Initialize(), "Level initialization failed");
-        SceneFrameInput input{.extent = {640, 480}, .deltaSeconds = 0.1f};
+        SceneFrameInput input{.extent = {640, 480}};
         auto frame = scene.Update(input);
         const auto doorY = [&]
         { return frame.instances[door.firstInstance].transform.position[1]; };
@@ -42,6 +43,7 @@ namespace
                            view[12 + axis]) < 1e-5f,
                   "Camera must start at the selected spawn");
 
+        input.deltaSeconds = 0.1f;
         input.camera.mode = CameraMode::Orbit;
         input.camera.orbitHorizontal = 1;
         for (int i = 0; i < 10; ++i)
@@ -57,7 +59,7 @@ namespace
         // Один длинный кадр пересекает триггер насквозь. Дверь движется только после входа.
         input.deltaSeconds = 1.0f;
         frame = scene.Update(input);
-        const float entryTime = (z - trigger.maximum[2]) / (3.0f * std::cos(level.camera.pitch));
+        const float entryTime = (z - trigger.maximum[2]) / level.player->speed;
         const float progress = (1.5f - entryTime) / door.openSeconds;
         const float eased = progress * progress * (3.0f - 2.0f * progress);
         const float expected = std::lerp(door.closedPosition[1], door.openPosition[1], eased);
@@ -77,6 +79,84 @@ namespace
         for (int i = 0; i < 16; ++i)
             frame = scene.Update(input);
         Check(doorY() == door.openPosition[1], "Door must stay open after leaving the trigger");
+    }
+
+    std::array<float, 3> EyePosition(const SceneCamera& camera)
+    {
+        std::array<float, 3> eye;
+        const auto& view = camera.view;
+        for (std::size_t axis = 0; axis < eye.size(); ++axis)
+            eye[axis] = -(view[4 * axis] * view[12] + view[4 * axis + 1] * view[13] +
+                          view[4 * axis + 2] * view[14]);
+        return eye;
+    }
+
+    void TestCharacterMovement()
+    {
+        constexpr PlayerMovementSettings settings;
+        constexpr AxisAlignedBox floor{{-10.0f, -0.3f, -10.0f}, {10.0f, 0.0f, 10.0f}};
+        constexpr AxisAlignedBox wall{{-10.0f, 0.0f, -0.025f}, {10.0f, 3.0f, 0.025f}};
+        constexpr std::array walls{floor, wall};
+        CharacterMovement player({0.0f, 2.5f, 1.2f}, settings);
+        player.Update({}, 0.25f, walls);
+        Check(player.GetEyePosition()[1] < 2.5f, "Gravity did not move the player");
+        player.Update({}, 0.75f, walls);
+        Check(std::abs(player.GetEyePosition()[1] - settings.eyeHeight) < 0.003f,
+              "Player did not land on the floor");
+        player.Update({1.0f, -1.0f}, 0.8f, walls);
+        const auto& feet = player.GetFeetPosition();
+        Check(feet[0] > 1.60f &&
+                  std::abs(feet[2] - (wall.maximum[2] + settings.halfWidth)) < 0.003f,
+              "Player passed through a thin wall or failed to slide along it");
+
+        constexpr AxisAlignedBox step{{-1.0f, 0.0f, -1.0f}, {1.0f, 0.12f, 0.2f}};
+        constexpr AxisAlignedBox ceiling{{-2.0f, 1.94f, -2.0f}, {2.0f, 2.1f, 2.0f}};
+        constexpr std::array steps{floor, step, ceiling};
+        CharacterMovement walker({0.0f, settings.eyeHeight, 1.0f}, settings);
+        walker.Update({0.0f, -1.0f}, 0.45f, steps);
+        Check(walker.GetFeetPosition()[2] < 0.0f &&
+                  std::abs(walker.GetFeetPosition()[1] - step.maximum[1]) < 0.003f,
+              "Player could not step onto the pressure plate under a ceiling");
+    }
+
+    void TestWalkThroughGate(const std::filesystem::path& path)
+    {
+        const auto level = LoadLevel(path);
+        Check(level.player && !level.doors.empty() && level.doors.front().collider,
+              "Door demo must have a player and a moving collider");
+        const auto& door = level.doors.front();
+        const auto& player = *level.player;
+        const float stopZ = door.collider->maximum[2] + player.halfWidth;
+        SystemRegistry systems;
+        auto& scene = systems.Register<IScene, LevelScene>(path);
+        Check(systems.Initialize(), "Door demo initialization failed");
+        SceneFrameInput input{.extent = {640, 480}, .deltaSeconds = 0.05f};
+        input.camera.moveForward = 1;
+        bool waited = false;
+        bool stepped = false;
+        for (int i = 0; i < 80; ++i)
+        {
+            const auto frame = scene.Update(input);
+            const auto eye = EyePosition(frame.camera);
+            const float lift =
+                frame.instances[door.firstInstance].transform.position[1] - door.closedPosition[1];
+            if (eye[1] > player.eyeHeight + 0.10f)
+                stepped = true;
+            if (lift < player.height - 0.01f)
+            {
+                Check(eye[2] >= stopZ - 0.003f, "Player crossed a doorway without clearance");
+                if (eye[2] < stopZ + 0.004f)
+                    waited = true;
+            }
+            if (eye[2] < door.collider->minimum[2] - player.halfWidth)
+            {
+                Check(waited && stepped, "Player must step onto the plate and wait for the gate");
+                Check(std::abs(eye[1] - player.eyeHeight) < 0.003f,
+                      "Walking with the camera tilted must keep the player on the floor");
+                return;
+            }
+        }
+        throw std::runtime_error("Player could not walk through the opened gate");
     }
 
     void ExpectLevelError(const std::filesystem::path& path,
@@ -144,7 +224,9 @@ int main(int argc, char** argv)
     try
     {
         Check(argc == 3, "Expected a demo level and a fixture directory");
+        TestCharacterMovement();
         TestDoor(argv[1]);
+        TestWalkThroughGate(argv[1]);
         const auto directory = std::filesystem::path(argv[2]);
         std::filesystem::create_directories(directory);
         TestNamedTarget(argv[1], directory / "two_doors.json");

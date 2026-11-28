@@ -107,7 +107,9 @@ namespace Eugenix
         }
     }
 
-    SceneCamera SceneCameraController::Update(const SceneFrameInput& input)
+    SceneCamera SceneCameraController::Update(const SceneFrameInput& input,
+                                              CharacterMovement* player,
+                                              std::span<const AxisAlignedBox> obstacles)
     {
         const auto& controls = input.camera;
         const float orbitDistance = AdjustOrbitDistance(input.extent, orbitDistance_);
@@ -143,6 +145,18 @@ namespace Eugenix
 
         const float forward = static_cast<float>(controls.moveForward);
         const float right = static_cast<float>(controls.moveRight);
+        if (player)
+        {
+            // При ходьбе взгляд вверх и вниз не меняет направление движения по полу.
+            const auto heading = MakeCameraBasis(freeYaw_, 0.0f);
+            player->Update({heading.right[0] * right - heading.back[0] * forward,
+                            heading.right[2] * right - heading.back[2] * forward},
+                           input.deltaSeconds,
+                           obstacles);
+            freePosition_ = player->GetEyePosition();
+            return MakeCamera(input.extent, *freePosition_, basis, orbitDistance);
+        }
+
         constexpr float moveSpeed = 3.0f;
         // Делим на длину ввода, чтобы два нажатия не ускоряли движение по диагонали.
         const float step =
