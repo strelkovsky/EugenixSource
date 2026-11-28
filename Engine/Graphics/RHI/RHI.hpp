@@ -30,7 +30,8 @@ namespace Eugenix::RHI
         RGB32_Float,
         D32_Float,
         RGBA32_Float,
-        RGBA16_Float
+        RGBA16_Float,
+        R8_UNorm
     };
 
     enum class BufferUsage : std::uint32_t
@@ -322,6 +323,8 @@ namespace Eugenix::RHI
         Texture* texture = nullptr;
         float clearDepth = 1.0f;
         bool store = false;
+        // Загружает глубину, сохранённую предыдущим проходом.
+        bool load = false;
     };
 
     class CommandList
@@ -329,7 +332,7 @@ namespace Eugenix::RHI
     public:
         virtual ~CommandList() = default;
         // Attachments must be in RenderTarget and DepthWrite respectively.
-        // Depth contents are cleared at begin and kept only if requested.
+        // По умолчанию глубина очищается и не сохраняется после прохода.
         virtual void BeginRendering(Texture&, ClearColor, DepthAttachment depth = {}) = 0;
         virtual void BeginDepthRendering(DepthAttachment depth) = 0;
         virtual void EndRendering() = 0;
@@ -347,7 +350,7 @@ namespace Eugenix::RHI
                                 std::uint64_t size,
                                 std::uint64_t sourceOffset = 0,
                                 std::uint64_t destinationOffset = 0) = 0;
-        // Copies one entire tightly packed RGBA8 or RGBA16_Float mip level.
+        // Копирует один целый плотно упакованный mip-уровень цветовой текстуры.
         // Buffer offsets must be aligned to the texel size; the caller supplies image barriers.
         virtual void CopyBufferToTexture(Buffer& source,
                                          Texture& destination,

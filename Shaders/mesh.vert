@@ -1,4 +1,8 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "scene_position.glsl"
+
+invariant gl_Position;
 
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec3 normal;
@@ -35,8 +39,8 @@ layout(std140, set = 1, binding = 0) uniform SceneObject
 void main()
 {
     vec4 worldPoint = object.model * vec4(position, 1.0);
-    vec4 point = object.view * worldPoint;
-    gl_Position = object.projection * point;
+    vec4 point;
+    gl_Position = SceneClipPosition(object.projection, object.view, worldPoint, point);
     // Передаём положение в координатах света для сравнения с картой теней.
     lightClipPosition = object.lightViewProjection * worldPoint;
 

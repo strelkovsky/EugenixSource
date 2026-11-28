@@ -27,6 +27,8 @@ namespace Eugenix::Vulkan
         {
             switch (format)
             {
+            case RHI::Format::R8_UNorm:
+                return VK_FORMAT_R8_UNORM;
             case RHI::Format::RGBA8_UNorm:
                 return VK_FORMAT_R8G8B8A8_UNORM;
             case RHI::Format::RGBA8_SRGB:
@@ -653,7 +655,8 @@ namespace Eugenix::Vulkan
                     info.renderArea.extent = {extent.width, extent.height};
                     depthInfo.imageView = depthTexture->view;
                     depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-                    depthInfo.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                    depthInfo.loadOp =
+                        depth.load ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
                     depthInfo.storeOp = depth.store ? VK_ATTACHMENT_STORE_OP_STORE
                                                     : VK_ATTACHMENT_STORE_OP_DONT_CARE;
                     depthInfo.clearValue.depthStencil = {depth.clearDepth, 0};
@@ -853,7 +856,11 @@ namespace Eugenix::Vulkan
                 if (mipLevel >= texture->desc.mipLevels)
                     throw std::out_of_range("Invalid texture copy mip level");
                 const auto extent = RHI::GetMipExtent(texture->desc.extent, mipLevel);
-                const auto texelSize = texture->desc.format == RHI::Format::RGBA16_Float ? 8u : 4u;
+                std::uint32_t texelSize = 4;
+                if (texture->desc.format == RHI::Format::R8_UNorm)
+                    texelSize = 1;
+                else if (texture->desc.format == RHI::Format::RGBA16_Float)
+                    texelSize = 8;
                 const auto bytes =
                     static_cast<std::uint64_t>(extent.width) * extent.height * texelSize;
                 if (offset % texelSize != 0 || offset > linear->GetDesc().size ||
@@ -1546,6 +1553,9 @@ namespace Eugenix::Vulkan
             switch (desc.colorFormat)
             {
             case RHI::Format::Undefined:
+                break;
+            case RHI::Format::R8_UNorm:
+                colorFormat = VK_FORMAT_R8_UNORM;
                 break;
             case RHI::Format::RGBA8_UNorm:
                 colorFormat = VK_FORMAT_R8G8B8A8_UNORM;

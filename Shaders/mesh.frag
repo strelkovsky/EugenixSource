@@ -3,6 +3,7 @@
 #include "point_shadow.glsl"
 #include "ibl_atlas.glsl"
 
+layout(early_fragment_tests) in;
 layout(location = 0) in vec3 viewNormal;
 layout(location = 1) in vec2 textureCoordinate;
 layout(location = 2) in vec3 viewPosition;
@@ -18,7 +19,8 @@ layout(location = 10) flat in mat3 viewToWorld;
 layout(set = 0, binding = 0) uniform sampler2D materialTextures[3];
 // Карта направленного света и атлас точечного света общие для всех экземпляров кадра.
 layout(set = 2, binding = 0) uniform sampler2D shadowMaps[2];
-layout(set = 3, binding = 0) uniform sampler2D environmentAtlas;
+// Атлас освещения от окружения и полноразмерная видимость SSAO текущего кадра.
+layout(set = 3, binding = 0) uniform sampler2D environmentInputs[2];
 layout(location = 0) out vec4 outColor;
 
 float ShadowVisibility(vec4 lightClip, float facingLight)
@@ -118,21 +120,22 @@ vec3 EnvironmentLighting(vec3 normal, vec3 toCamera, float roughness,
                          vec3 diffuseColor, vec3 f0, float specularMask, float ao)
 {
     // Для сцены без панорамы рендерер привязывает пустую текстуру 1 × 1.
-    if (textureSize(environmentAtlas, 0).x == 1)
+    if (textureSize(environmentInputs[0], 0).x == 1)
         return diffuseColor * (0.20 * ao);
 
     vec3 worldNormal = normalize(viewToWorld * normal);
     vec3 worldReflection = normalize(viewToWorld * reflect(-toCamera, normal));
-    vec3 irradiance = IblSampleLayer(environmentAtlas, EnvironmentPanoramaUV(worldNormal), iblDiffuseLayer).rgb;
+    vec3 irradiance = IblSampleLayer(environmentInputs[0], EnvironmentPanoramaUV(worldNormal),
+                                   iblDiffuseLayer).rgb;
     vec2 reflectionUV = EnvironmentPanoramaUV(worldReflection);
     float level = roughness * float(iblReflectionCount - 1);
     int low = int(level);
     int high = min(low + 1, iblReflectionCount - 1);
-    vec3 radiance = mix(IblSampleLayer(environmentAtlas, reflectionUV, low).rgb,
-                        IblSampleLayer(environmentAtlas, reflectionUV, high).rgb, fract(level));
+    vec3 radiance = mix(IblSampleLayer(environmentInputs[0], reflectionUV, low).rgb,
+                        IblSampleLayer(environmentInputs[0], reflectionUV, high).rgb, fract(level));
 
     float nDotV = clamp(dot(normal, toCamera), 0.0, 1.0);
-    vec2 brdf = IblSampleLayer(environmentAtlas, vec2(nDotV, roughness), iblBrdfLayer).rg;
+    vec2 brdf = IblSampleLayer(environmentInputs[0], vec2(nDotV, roughness), iblBrdfLayer).rg;
     // Раздельно учитываем отфильтрованную яркость и угловой отклик материала.
     vec3 specular = radiance * (f0 * brdf.x + brdf.y) * specularMask;
     vec3 diffuse = irradiance * diffuseColor * (1.0 - f0 * specularMask);
@@ -170,9 +173,10 @@ void main()
     vec3 faceNormal = normalize(cross(dFdx(viewPosition), dFdy(viewPosition)));
     if (dot(faceNormal, surfaceNormal) < 0.0)
         faceNormal = -faceNormal;
-    // AO ослабляет свет окружения. Карты теней применяются к прямым источникам отдельно.
+    // AO материала и SSAO перемножаются для вклада окружения. Прямой свет добавляется ниже.
+    float ambientVisibility = texelFetch(environmentInputs[1], ivec2(gl_FragCoord.xy), 0).r;
     vec3 lighting = EnvironmentLighting(normal, toCamera, roughness, diffuseColor,
-                                        f0, properties.r, properties.a);
+                                        f0, properties.r, properties.a * ambientVisibility);
     float facingDirectional = dot(faceNormal, toDirectionalLight);
     if (facingDirectional > 0.0)
     {

@@ -27,10 +27,15 @@ namespace Eugenix
         struct RenderTargets
         {
             std::unique_ptr<RHI::Texture> depth;
+            std::unique_ptr<RHI::Texture> ambientRaw;
+            std::unique_ptr<RHI::Texture> ambientVisibility;
             std::unique_ptr<RHI::Texture> sceneColor;
             std::unique_ptr<RHI::Texture> bloom;
             std::unique_ptr<RHI::Texture> bloomScratch;
             std::unique_ptr<RHI::BindingSet> sceneInput;
+            std::unique_ptr<RHI::BindingSet> depthInput;
+            std::unique_ptr<RHI::BindingSet> ambientFilterInput;
+            std::unique_ptr<RHI::BindingSet> lightingInput;
             std::unique_ptr<RHI::BindingSet> bloomInput;
             std::unique_ptr<RHI::BindingSet> bloomScratchInput;
             std::unique_ptr<RHI::BindingSet> compositeInput;
@@ -50,6 +55,7 @@ namespace Eugenix
             std::vector<ObjectResources> objects;
             ObjectResources lightMarker;
             ObjectResources skybox;
+            ObjectResources ssao;
         };
 
         struct SampledTexture
@@ -104,6 +110,9 @@ namespace Eugenix
         std::string windowTitle_;
         Vulkan::Context context_;
         std::unique_ptr<RHI::GraphicsPipeline> scenePipeline_;
+        std::unique_ptr<RHI::GraphicsPipeline> sceneDepthPipeline_;
+        std::unique_ptr<RHI::GraphicsPipeline> ssaoPipeline_;
+        std::unique_ptr<RHI::GraphicsPipeline> ssaoFilterPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> shadowPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> pointShadowPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> lightMarkerPipeline_;
@@ -121,13 +130,12 @@ namespace Eugenix
         std::unique_ptr<RHI::BindingLayout> textureLayout_;
         std::unique_ptr<RHI::BindingLayout> materialLayout_;
         std::unique_ptr<RHI::BindingLayout> shadowLayout_;
-        std::unique_ptr<RHI::BindingLayout> compositeLayout_;
+        std::unique_ptr<RHI::BindingLayout> texturePairLayout_;
         std::unique_ptr<RHI::BindingLayout> exposureLayout_;
         std::unique_ptr<RHI::BindingLayout> objectLayout_;
         SampledTexture environmentSource_;
         std::unique_ptr<RHI::Texture> environmentAtlas_;
         std::unique_ptr<RHI::BindingSet> environmentInput_;
-        std::unique_ptr<RHI::BindingSet> environmentBinding_;
         bool environmentPending_ = false;
         std::vector<FrameResources> frames_;
         std::chrono::steady_clock::time_point previousFrameTime_;

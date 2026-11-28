@@ -5,6 +5,10 @@
 #include "Platform/SDLPlatform.hpp"
 #include "mesh_vert.hpp"
 #include "mesh_frag.hpp"
+#include "scene_depth_vert.hpp"
+#include "ssao_vert.hpp"
+#include "ssao_frag.hpp"
+#include "ssao_filter_frag.hpp"
 #include "shadow_vert.hpp"
 #include "point_shadow_vert.hpp"
 #include "light_marker_vert.hpp"
@@ -31,6 +35,7 @@ namespace Eugenix
     namespace
     {
         constexpr auto SceneColorFormat = RHI::Format::RGBA16_Float;
+        constexpr auto AmbientVisibilityFormat = RHI::Format::R8_UNorm;
         // Совпадает с размером восьми слоёв, заданным в ibl_atlas.glsl.
         constexpr RHI::Extent2D EnvironmentAtlasExtent{258, 130 * 8};
         constexpr auto ExposureMeterFormat = RHI::Format::RGBA8_UNorm;
@@ -175,6 +180,8 @@ namespace Eugenix
             desc.fragmentShader = &fragment;
             desc.colorFormat = format;
             desc.depthFormat = RHI::Format::D32_Float;
+            desc.depthCompare = RHI::DepthCompare::LessOrEqual;
+            desc.depthWrite = false;
             desc.vertexBindings = {{0, sizeof(MeshVertex), false}};
             desc.vertexAttributes = {
                 {0, 0, RHI::Format::RGB32_Float, offsetof(MeshVertex, position)},
@@ -186,8 +193,8 @@ namespace Eugenix
             return desc;
         }
 
-        RHI::GraphicsPipelineDesc MakeShadowPipelineDesc(RHI::Shader& vertex,
-                                                         RHI::BindingLayout& object)
+        RHI::GraphicsPipelineDesc MakeDepthPipelineDesc(RHI::Shader& vertex,
+                                                        RHI::BindingLayout& object)
         {
             RHI::GraphicsPipelineDesc desc;
             desc.vertexShader = &vertex;
@@ -234,7 +241,7 @@ namespace Eugenix
 
         objectLayout_ = context_.device->CreateBindingLayout(
             {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Vertex});
-        compositeLayout_ = context_.device->CreateBindingLayout({.descriptorCount = 2});
+        texturePairLayout_ = context_.device->CreateBindingLayout({.descriptorCount = 2});
         exposureLayout_ = context_.device->CreateBindingLayout(
             {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Fragment});
         shadowSampler_ = context_.device->CreateSampler(
@@ -242,14 +249,18 @@ namespace Eugenix
         postSampler_ =
             context_.device->CreateSampler({.addressMode = RHI::AddressMode::ClampToEdge});
         PrepareEnvironment(assets.environment);
+        const auto sceneDepthVertex =
+            context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::scene_depth_vert});
+        sceneDepthPipeline_ = context_.device->CreateGraphicsPipeline(
+            MakeDepthPipelineDesc(*sceneDepthVertex, *objectLayout_));
         const auto shadowShader =
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::shadow_vert});
         shadowPipeline_ = context_.device->CreateGraphicsPipeline(
-            MakeShadowPipelineDesc(*shadowShader, *objectLayout_));
+            MakeDepthPipelineDesc(*shadowShader, *objectLayout_));
         const auto pointShadowShader =
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::point_shadow_vert});
         pointShadowPipeline_ = context_.device->CreateGraphicsPipeline(
-            MakeShadowPipelineDesc(*pointShadowShader, *objectLayout_));
+            MakeDepthPipelineDesc(*pointShadowShader, *objectLayout_));
 
         const auto meshVertex =
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::mesh_vert});
@@ -262,7 +273,7 @@ namespace Eugenix
                                                                          *materialLayout_,
                                                                          *objectLayout_,
                                                                          *shadowLayout_,
-                                                                         *textureLayout_));
+                                                                         *texturePairLayout_));
         const auto markerVertex =
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::light_marker_vert});
         const auto markerFragment =
@@ -276,29 +287,46 @@ namespace Eugenix
 
         const auto fullscreenVertex =
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::fullscreen_vert});
-        const auto makeFullscreenPipeline = [&](std::span<const std::uint32_t> bytecode,
+        const auto makeFullscreenPipeline = [&](RHI::Shader& vertex,
+                                                std::span<const std::uint32_t> bytecode,
                                                 std::vector<RHI::BindingLayout*> layouts,
                                                 RHI::Format format)
         {
             const auto fragment =
                 context_.device->CreateShader({RHI::ShaderStage::Fragment, bytecode});
-            return context_.device->CreateGraphicsPipeline({.vertexShader = fullscreenVertex.get(),
+            return context_.device->CreateGraphicsPipeline({.vertexShader = &vertex,
                                                             .fragmentShader = fragment.get(),
                                                             .colorFormat = format,
                                                             .bindingLayouts = std::move(layouts)});
         };
+        const auto ssaoVertex =
+            context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::ssao_vert});
+        ssaoPipeline_ = makeFullscreenPipeline(*ssaoVertex,
+                                               Shaders::ssao_frag,
+                                               {textureLayout_.get(), objectLayout_.get()},
+                                               AmbientVisibilityFormat);
+        ssaoFilterPipeline_ =
+            makeFullscreenPipeline(*ssaoVertex,
+                                   Shaders::ssao_filter_frag,
+                                   {texturePairLayout_.get(), objectLayout_.get()},
+                                   AmbientVisibilityFormat);
         bloomExtractPipeline_ =
-            makeFullscreenPipeline(Shaders::bloom_extract_frag,
+            makeFullscreenPipeline(*fullscreenVertex,
+                                   Shaders::bloom_extract_frag,
                                    {textureLayout_.get(), exposureLayout_.get()},
                                    SceneColorFormat);
         bloomBlurPipeline_ = makeFullscreenPipeline(
-            Shaders::bloom_blur_frag, {textureLayout_.get()}, SceneColorFormat);
-        exposureMeterPipeline_ = makeFullscreenPipeline(
-            Shaders::exposure_meter_frag, {textureLayout_.get()}, ExposureMeterFormat);
+            *fullscreenVertex, Shaders::bloom_blur_frag, {textureLayout_.get()}, SceneColorFormat);
+        exposureMeterPipeline_ = makeFullscreenPipeline(*fullscreenVertex,
+                                                        Shaders::exposure_meter_frag,
+                                                        {textureLayout_.get()},
+                                                        ExposureMeterFormat);
         if (environmentInput_)
         {
-            environmentPrefilterPipeline_ = makeFullscreenPipeline(
-                Shaders::ibl_prefilter_frag, {textureLayout_.get()}, SceneColorFormat);
+            environmentPrefilterPipeline_ = makeFullscreenPipeline(*fullscreenVertex,
+                                                                   Shaders::ibl_prefilter_frag,
+                                                                   {textureLayout_.get()},
+                                                                   SceneColorFormat);
             const auto skyboxVertex =
                 context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::skybox_vert});
             const auto skyboxFragment =
@@ -624,8 +652,6 @@ namespace Eugenix
              .format = SceneColorFormat,
              .debugName = "Environment lighting atlas",
              .usage = RHI::TextureUsage::ColorAttachment | RHI::TextureUsage::Sampled});
-        environmentBinding_ = context_.device->CreateBindingSet(
-            {textureLayout_.get(), environmentAtlas_.get(), postSampler_.get()});
         environmentPending_ = true;
     }
 
@@ -656,23 +682,27 @@ namespace Eugenix
     VulkanRenderer::RenderTargets VulkanRenderer::CreateRenderTargets(RHI::Extent2D extent)
     {
         RenderTargets targets;
-        targets.depth =
-            context_.device->CreateTexture({.extent = extent,
-                                            .format = RHI::Format::D32_Float,
-                                            .debugName = "Scene depth",
-                                            .usage = RHI::TextureUsage::DepthAttachment});
+        targets.depth = context_.device->CreateTexture(
+            {.extent = extent,
+             .format = RHI::Format::D32_Float,
+             .debugName = "Scene depth",
+             .usage = RHI::TextureUsage::DepthAttachment | RHI::TextureUsage::Sampled});
+        const RHI::Extent2D ssaoExtent{(extent.width + 1) / 2, (extent.height + 1) / 2};
         const RHI::Extent2D bloomExtent{(extent.width + 3) / 4, (extent.height + 3) / 4};
-        const auto createColor = [&](RHI::Extent2D size, const char* name)
+        const auto createColor =
+            [&](RHI::Extent2D size, const char* name, RHI::Format format = SceneColorFormat)
         {
             return context_.device->CreateTexture(
                 {.extent = size,
-                 .format = SceneColorFormat,
+                 .format = format,
                  .debugName = name,
                  .usage = RHI::TextureUsage::ColorAttachment | RHI::TextureUsage::Sampled});
         };
         targets.sceneColor = createColor(extent, "Scene HDR color");
         targets.bloom = createColor(bloomExtent, "Bloom highlights");
         targets.bloomScratch = createColor(bloomExtent, "Bloom horizontal blur");
+        targets.ambientRaw = createColor(ssaoExtent, "SSAO estimate", AmbientVisibilityFormat);
+        targets.ambientVisibility = createColor(extent, "SSAO visibility", AmbientVisibilityFormat);
         const auto bindColor = [&](RHI::Texture& texture)
         {
             return context_.device->CreateBindingSet(
@@ -681,12 +711,26 @@ namespace Eugenix
         targets.sceneInput = bindColor(*targets.sceneColor);
         targets.bloomInput = bindColor(*targets.bloom);
         targets.bloomScratchInput = bindColor(*targets.bloomScratch);
+        targets.depthInput = context_.device->CreateBindingSet(
+            {textureLayout_.get(), targets.depth.get(), shadowSampler_.get()});
+        const std::array<RHI::SampledTextureBinding, 2> ambientInputs{{
+            {targets.depth.get(), shadowSampler_.get()},
+            {targets.ambientRaw.get(), postSampler_.get()},
+        }};
+        targets.ambientFilterInput = context_.device->CreateBindingSet(
+            {.layout = texturePairLayout_.get(), .sampledTextures = ambientInputs});
+        const std::array<RHI::SampledTextureBinding, 2> lightingInputs{{
+            {environmentAtlas_.get(), postSampler_.get()},
+            {targets.ambientVisibility.get(), postSampler_.get()},
+        }};
+        targets.lightingInput = context_.device->CreateBindingSet(
+            {.layout = texturePairLayout_.get(), .sampledTextures = lightingInputs});
         const std::array<RHI::SampledTextureBinding, 2> compositeInputs{{
             {targets.sceneColor.get(), postSampler_.get()},
             {targets.bloom.get(), postSampler_.get()},
         }};
         targets.compositeInput = context_.device->CreateBindingSet(
-            {.layout = compositeLayout_.get(), .sampledTextures = compositeInputs});
+            {.layout = texturePairLayout_.get(), .sampledTextures = compositeInputs});
         return targets;
     }
 
@@ -720,6 +764,9 @@ namespace Eugenix
         bloomBlurPipeline_.reset();
         bloomExtractPipeline_.reset();
         scenePipeline_.reset();
+        ssaoFilterPipeline_.reset();
+        ssaoPipeline_.reset();
+        sceneDepthPipeline_.reset();
         lightMarkerPipeline_.reset();
         skyboxPipeline_.reset();
         shadowPipeline_.reset();
@@ -729,12 +776,11 @@ namespace Eugenix
         meshes_.clear();
         environmentInput_.reset();
         environmentSource_ = {};
-        environmentBinding_.reset();
         environmentAtlas_.reset();
         environmentPending_ = false;
         materialLayout_.reset();
         shadowLayout_.reset();
-        compositeLayout_.reset();
+        texturePairLayout_.reset();
         exposureLayout_.reset();
         objectLayout_.reset();
         textureLayout_.reset();
@@ -790,7 +836,7 @@ namespace Eugenix
                 {.vertexShader = vertex.get(),
                  .fragmentShader = fragment.get(),
                  .colorFormat = format,
-                 .bindingLayouts = {compositeLayout_.get(), exposureLayout_.get()}});
+                 .bindingLayouts = {texturePairLayout_.get(), exposureLayout_.get()}});
             compositeFormat_ = format;
         }
         const auto extent = target.GetDesc().extent;
@@ -885,6 +931,9 @@ namespace Eugenix
             WriteUniform(*resources.skybox.uniforms,
                          SkyboxUniforms{scene.camera.view, scene.camera.projection});
         }
+        if (!resources.ssao.uniforms)
+            resources.ssao = CreateObjectResources(sizeof(scene.camera.projection), "SSAO camera");
+        WriteUniform(*resources.ssao.uniforms, scene.camera.projection);
 
         auto& commands = *frame->commands;
         BuildEnvironmentAtlas(commands);
@@ -899,6 +948,30 @@ namespace Eugenix
             UploadTexture(commands, material.normal);
             UploadTexture(commands, material.surface);
         }
+
+        using RHI::ResourceState;
+        const auto makeSampled = [&](RHI::Texture& texture)
+        {
+            commands.Barrier(RHI::TextureBarrier{
+                &texture, ResourceState::RenderTarget, ResourceState::ShaderResource});
+        };
+        const auto drawFullscreen = [&](RHI::Texture& output,
+                                        ResourceState before,
+                                        RHI::GraphicsPipeline& pipeline,
+                                        RHI::BindingSet& inputs,
+                                        bool alternate = false,
+                                        RHI::BindingSet* uniforms = nullptr)
+        {
+            commands.Barrier(RHI::TextureBarrier{&output, before, ResourceState::RenderTarget});
+            commands.BeginRendering(output, {});
+            commands.SetViewportAndScissor(output.GetDesc().extent);
+            commands.BindPipeline(pipeline);
+            commands.BindResourceSet(0, inputs);
+            if (uniforms)
+                commands.BindResourceSet(1, *uniforms);
+            commands.Draw(3, alternate ? 3 : 0);
+            commands.EndRendering();
+        };
 
         // Все проходы используют один список и один буфер трансформации на экземпляр.
         const auto drawScene = [&](bool shaded, std::uint32_t firstInstance = 0)
@@ -944,17 +1017,42 @@ namespace Eugenix
         }
         endShadowPass(*resources.pointShadowDepth);
 
-        using RHI::ResourceState;
+        // Сохраняем глубину непрозрачной геометрии для SSAO и основного прохода.
+        auto& depth = *targets.depth;
+        commands.Barrier(RHI::TextureBarrier{&depth, depthBefore, ResourceState::DepthWrite});
+        commands.BeginDepthRendering({.texture = &depth, .store = true});
+        commands.SetViewportAndScissor(extent);
+        commands.BindPipeline(*sceneDepthPipeline_);
+        drawScene(false);
+        commands.EndRendering();
+        commands.Barrier(
+            RHI::TextureBarrier{&depth, ResourceState::DepthWrite, ResourceState::ShaderResource});
+
+        drawFullscreen(*targets.ambientRaw,
+                       colorBefore,
+                       *ssaoPipeline_,
+                       *targets.depthInput,
+                       false,
+                       resources.ssao.bindings.get());
+        makeSampled(*targets.ambientRaw);
+        drawFullscreen(*targets.ambientVisibility,
+                       colorBefore,
+                       *ssaoFilterPipeline_,
+                       *targets.ambientFilterInput,
+                       false,
+                       resources.ssao.bindings.get());
+        makeSampled(*targets.ambientVisibility);
+
         commands.Barrier(RHI::TextureBarrier{
             targets.sceneColor.get(), colorBefore, ResourceState::RenderTarget});
         commands.Barrier(
-            RHI::TextureBarrier{targets.depth.get(), depthBefore, ResourceState::DepthWrite});
+            RHI::TextureBarrier{&depth, ResourceState::ShaderResource, ResourceState::DepthWrite});
         commands.BeginRendering(
-            *targets.sceneColor, {0.04f, 0.10f, 0.18f, 1.0f}, {targets.depth.get()});
+            *targets.sceneColor, {0.04f, 0.10f, 0.18f, 1.0f}, {.texture = &depth, .load = true});
         commands.SetViewportAndScissor(extent);
         commands.BindPipeline(*scenePipeline_);
         commands.BindResourceSet(2, *resources.shadows);
-        commands.BindResourceSet(3, *environmentBinding_);
+        commands.BindResourceSet(3, *targets.lightingInput);
         drawScene(true);
 
         if (showLightMarker)
@@ -972,30 +1070,7 @@ namespace Eugenix
             commands.Draw(3);
         }
         commands.EndRendering();
-        const auto makeSampled = [&](RHI::Texture& texture)
-        {
-            commands.Barrier(RHI::TextureBarrier{
-                &texture, ResourceState::RenderTarget, ResourceState::ShaderResource});
-        };
         makeSampled(*targets.sceneColor);
-
-        const auto drawFullscreen = [&](RHI::Texture& output,
-                                        ResourceState before,
-                                        RHI::GraphicsPipeline& pipeline,
-                                        RHI::BindingSet& inputs,
-                                        bool alternate = false,
-                                        RHI::BindingSet* exposureBinding = nullptr)
-        {
-            commands.Barrier(RHI::TextureBarrier{&output, before, ResourceState::RenderTarget});
-            commands.BeginRendering(output, {});
-            commands.SetViewportAndScissor(output.GetDesc().extent);
-            commands.BindPipeline(pipeline);
-            commands.BindResourceSet(0, inputs);
-            if (exposureBinding)
-                commands.BindResourceSet(1, *exposureBinding);
-            commands.Draw(3, alternate ? 3 : 0);
-            commands.EndRendering();
-        };
 
         if (autoExposure_)
         {
