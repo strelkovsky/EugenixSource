@@ -4,6 +4,22 @@
 
 namespace Eugenix
 {
+    struct LevelDoor
+    {
+        std::size_t firstInstance;
+        std::size_t instanceCount;
+        std::array<float, 3> closedPosition;
+        std::array<float, 3> openPosition;
+        float openSeconds;
+    };
+
+    struct LevelTrigger
+    {
+        std::array<float, 3> minimum;
+        std::array<float, 3> maximum;
+        std::size_t targetDoor = 0;
+    };
+
     struct LoadedLevel
     {
         SceneAssets assets;
@@ -11,6 +27,8 @@ namespace Eugenix
         SceneCameraSpawn camera;
         DirectionalLight directionalLight;
         PointLight pointLight;
+        std::vector<LevelDoor> doors;
+        std::vector<LevelTrigger> triggers;
     };
 
     // Переопределение панорамы берётся из аргументов запуска и считается от рабочей папки.

@@ -16,6 +16,10 @@ namespace Eugenix
     public:
         void Reset(const SceneCameraSpawn& spawn);
         [[nodiscard]] SceneCamera Update(const SceneFrameInput& input);
+        [[nodiscard]] const std::optional<std::array<float, 3>>& GetFreePosition() const noexcept
+        {
+            return freePosition_;
+        }
 
     private:
         std::array<float, 3> orbitTarget_{0.0f, 0.25f, 0.0f};

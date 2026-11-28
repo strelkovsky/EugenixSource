@@ -128,6 +128,9 @@ if(EUGENIX_BUILD_APP)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/showcase.json"
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/showcase_floor.gltf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_demo.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_panel.gltf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/pressure_plate.gltf"
             "$<TARGET_FILE_DIR:Eugenix>/Assets/Levels"
         VERBATIM)
     add_dependencies(Eugenix EugenixAssets)
@@ -145,6 +148,11 @@ if(BUILD_TESTING)
         add_executable(EugenixGltfTests Tests/GltfTests.cpp)
         target_link_libraries(EugenixGltfTests PRIVATE EugenixGltf)
         add_test(NAME EugenixGltfTests COMMAND EugenixGltfTests "${CMAKE_CURRENT_SOURCE_DIR}/Assets/demo_beacon.glb")
+        add_executable(EugenixLevelEntityTests Tests/LevelEntityTests.cpp)
+        target_link_libraries(EugenixLevelEntityTests PRIVATE EugenixScene)
+        add_test(NAME EugenixLevelEntityTests COMMAND EugenixLevelEntityTests
+            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_demo.json"
+            "${CMAKE_CURRENT_BINARY_DIR}/Testing/entities")
     endif()
 endif()
 
@@ -157,7 +165,9 @@ if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     add_test(NAME EugenixVulkanSmoke COMMAND EugenixVulkanSmoke)
     add_test(NAME EugenixVulkanCubeSmoke COMMAND EugenixVulkanSmoke --cube)
     add_test(NAME EugenixVulkanLevelSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/showcase.json)
-    set_tests_properties(EugenixVulkanLevelSmoke PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles")
-    set_tests_properties(EugenixVulkanSmoke EugenixVulkanCubeSmoke EugenixVulkanLevelSmoke PROPERTIES
+    add_test(NAME EugenixVulkanDoorDemoSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/door_demo.json)
+    set_tests_properties(EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles")
+    set_tests_properties(EugenixVulkanSmoke EugenixVulkanCubeSmoke EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke PROPERTIES
         FAIL_REGULAR_EXPRESSION "Validation Error|SYNC-HAZARD")
 endif()

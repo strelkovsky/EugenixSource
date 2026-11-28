@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace Eugenix
@@ -19,6 +20,7 @@ namespace Eugenix
     {
         using Json = nlohmann::json;
         using Vector = std::array<float, 3>;
+        using Spawns = std::unordered_map<std::string, SceneCameraSpawn>;
 
         void ExpectObject(const Json& value, std::string_view name)
         {
@@ -60,30 +62,57 @@ namespace Eugenix
             return std::remainder(degrees, 360.0f) * (std::numbers::pi_v<float> / 180.0f);
         }
 
-        std::filesystem::path AssetPath(const Json& value, const std::filesystem::path& levelPath)
+        const std::string& ReadString(const Json& value, std::string_view name)
         {
             if (!value.is_string())
-                throw std::runtime_error("Asset path must be a nonempty string");
+                throw std::runtime_error(std::string(name) + " must be a nonempty string");
             const auto& text = value.get_ref<const std::string&>();
             if (text.empty() || text.find('\0') != std::string::npos)
-                throw std::runtime_error("Asset path must be a nonempty string");
+                throw std::runtime_error(std::string(name) + " must be a nonempty string");
+            return text;
+        }
+
+        std::filesystem::path AssetPath(const Json& value, const std::filesystem::path& levelPath)
+        {
+            const auto& text = ReadString(value, "Asset path");
             const auto asset = std::filesystem::path(std::u8string(text.begin(), text.end()));
             return ResolveFileReference(levelPath, asset);
         }
 
-        SceneCameraSpawn ReadCamera(const Json& object)
+        SceneCameraSpawn ReadCameraPose(const Json& object, SceneCameraSpawn camera = {})
+        {
+            if (const auto position = object.find("position"); position != object.end())
+                camera.position = VectorValue(*position, "position");
+            if (!camera.position)
+                throw std::runtime_error("position is required");
+            if (const auto yaw = object.find("yawDegrees"); yaw != object.end())
+                camera.yaw = Radians(Number(*yaw, "yawDegrees"));
+            if (const auto pitch = object.find("pitchDegrees"); pitch != object.end())
+            {
+                const float degrees = Number(*pitch, "pitchDegrees");
+                if (std::abs(degrees) > 89.0f)
+                    throw std::runtime_error("pitchDegrees must be between -89 and 89");
+                camera.pitch = Radians(degrees);
+            }
+            camera.orbitDistance = ReadNumber(object, "orbitDistance", camera.orbitDistance);
+            if (!(camera.orbitDistance > 0.0f))
+                throw std::runtime_error("camera.orbitDistance must be positive");
+            return camera;
+        }
+
+        SceneCameraSpawn ReadCamera(const Json& object, const Spawns& spawns)
         {
             ExpectObject(object, "camera");
-            const float pitch = ReadNumber(object, "pitchDegrees", 0.0f);
-            if (std::abs(pitch) > 89.0f)
-                throw std::runtime_error("camera.pitchDegrees must be between -89 and 89");
-            const float orbitDistance = ReadNumber(object, "orbitDistance", 8.5f);
-            if (!(orbitDistance > 0.0f))
-                throw std::runtime_error("camera.orbitDistance must be positive");
-            return {.position = VectorValue(object.at("position"), "camera.position"),
-                    .yaw = Radians(ReadNumber(object, "yawDegrees", 0.0f)),
-                    .pitch = Radians(pitch),
-                    .orbitDistance = orbitDistance};
+            const auto spawn = object.find("spawn");
+            if (spawn == object.end())
+                return ReadCameraPose(object);
+            if (object.contains("position"))
+                throw std::runtime_error("camera must specify either position or spawn");
+            const auto& name = ReadString(*spawn, "camera.spawn");
+            const auto start = spawns.find(name);
+            if (start == spawns.end())
+                throw std::runtime_error("camera.spawn does not refer to a spawn: " + name);
+            return ReadCameraPose(object, start->second);
         }
 
         DirectionalLight ReadDirectionalLight(const Json& object)
@@ -127,41 +156,148 @@ namespace Eugenix
                     Radians(ReadNumber(object, "pitchDegrees", 0.0f))};
         }
 
-        void ReadModels(LoadedLevel& level,
-                        const Json& models,
-                        const std::filesystem::path& levelPath,
-                        const IFileSystem* files)
+        Vector OffsetPosition(Vector position, const Vector& offset)
         {
-            if (!models.is_array())
-                throw std::runtime_error("models must be an array");
+            for (std::size_t axis = 0; axis < position.size(); ++axis)
+            {
+                position[axis] += offset[axis];
+                if (!std::isfinite(position[axis]))
+                    throw std::runtime_error("position with offset is out of range");
+            }
+            return position;
+        }
+
+        struct ModelPlacements
+        {
+            LoadedLevel& level;
+            const std::filesystem::path& levelPath;
+            const IFileSystem* files;
             std::unordered_map<std::filesystem::path, std::vector<RenderInstance>> imported;
-            for (std::size_t i = 0; i < models.size(); ++i)
+
+            Transform Place(const Json& object, const Vector& origin = {})
+            {
+                ExpectObject(object, "model");
+                const auto path = AssetPath(object.at("path"), levelPath);
+                auto transform = ReadTransform(object);
+                transform.position = OffsetPosition(transform.position, origin);
+                auto [model, inserted] = imported.try_emplace(path);
+                if (inserted)
+                    model->second = AppendGltf(level.assets, path, files);
+                // Повторные экземпляры делят ресурсы и сохраняют локальные матрицы узлов.
+                for (auto instance : model->second)
+                {
+                    instance.transform = transform;
+                    level.instances.push_back(std::move(instance));
+                }
+                return transform;
+            }
+        };
+
+        template <typename ReadEntry>
+        void ReadArray(const Json& array, std::string_view label, ReadEntry read)
+        {
+            if (!array.is_array())
+                throw std::runtime_error(std::string(label) + " must be an array");
+            for (std::size_t i = 0; i < array.size(); ++i)
             {
                 try
                 {
-                    const auto& entry = models[i];
-                    ExpectObject(entry, "model");
-                    const auto path = AssetPath(entry.at("path"), levelPath);
-                    const auto transform = ReadTransform(entry);
-                    auto [model, inserted] = imported.try_emplace(path);
-                    if (inserted)
-                        model->second = AppendGltf(level.assets, path, files);
-                    // Повторные экземпляры делят ресурсы и сохраняют локальные матрицы узлов.
-                    for (auto instance : model->second)
-                    {
-                        instance.transform = transform;
-                        level.instances.push_back(std::move(instance));
-                    }
+                    read(array[i], i);
                 }
-                catch (const std::runtime_error& error)
+                catch (const std::exception& error)
                 {
-                    throw std::runtime_error("models[" + std::to_string(i) + "]: " + error.what());
-                }
-                catch (const Json::exception& error)
-                {
-                    throw std::runtime_error("models[" + std::to_string(i) + "]: " + error.what());
+                    throw std::runtime_error(std::string(label) + "[" + std::to_string(i) +
+                                             "]: " + error.what());
                 }
             }
+        }
+
+        LevelTrigger ReadTriggerBounds(const Json& object, const Vector& center)
+        {
+            const auto halfExtent = VectorValue(object.at("halfExtent"), "halfExtent");
+            if (std::any_of(
+                    halfExtent.begin(), halfExtent.end(), [](float half) { return half <= 0.0f; }))
+                throw std::runtime_error("halfExtent components must be positive");
+            const auto minimum =
+                OffsetPosition(center, {-halfExtent[0], -halfExtent[1], -halfExtent[2]});
+            const auto maximum = OffsetPosition(center, halfExtent);
+            for (std::size_t axis = 0; axis < center.size(); ++axis)
+                if (minimum[axis] >= maximum[axis])
+                    throw std::runtime_error("Trigger bounds collapse at this position");
+            return {minimum, maximum};
+        }
+
+        Spawns ReadEntities(const Json& entities, ModelPlacements& models)
+        {
+            struct PendingTrigger
+            {
+                std::size_t entity;
+                std::string target;
+            };
+
+            Spawns spawns;
+            std::unordered_set<std::string> names;
+            std::unordered_map<std::string, std::size_t> doors;
+            std::vector<PendingTrigger> links;
+            auto& level = models.level;
+            ReadArray(
+                entities,
+                "entities",
+                [&](const Json& object, std::size_t index)
+                {
+                    ExpectObject(object, "entity");
+                    const auto& type = ReadString(object.at("type"), "type");
+                    const auto& name = ReadString(object.at("name"), "name");
+                    if (!names.insert(name).second)
+                        throw std::runtime_error("Duplicate entity name: " + name);
+
+                    if (type == "spawn")
+                    {
+                        spawns.emplace(name, ReadCameraPose(object));
+                    }
+                    else if (type == "door")
+                    {
+                        const float seconds = ReadNumber(object, "openSeconds", 1.0f);
+                        if (seconds <= 0.0f)
+                            throw std::runtime_error("openSeconds must be positive");
+                        const auto offset = VectorValue(object.at("openOffset"), "openOffset");
+                        const auto first = level.instances.size();
+                        const auto closed = models.Place(object.at("model")).position;
+                        const auto opened = OffsetPosition(closed, offset);
+                        if (opened == closed)
+                            throw std::runtime_error("openOffset must move the door");
+                        doors.emplace(name, level.doors.size());
+                        level.doors.push_back(
+                            {first, level.instances.size() - first, closed, opened, seconds});
+                    }
+                    else if (type == "trigger")
+                    {
+                        const auto center = VectorValue(object.at("position"), "position");
+                        const auto& event = object.at("onEnter");
+                        ExpectObject(event, "onEnter");
+                        if (ReadString(event.at("input"), "onEnter.input") != "open")
+                            throw std::runtime_error("Unsupported onEnter.input, expected open");
+                        level.triggers.push_back(ReadTriggerBounds(object, center));
+                        links.push_back({index, ReadString(event.at("target"), "onEnter.target")});
+                        if (const auto model = object.find("model"); model != object.end())
+                            models.Place(*model, center);
+                    }
+                    else
+                        throw std::runtime_error("Unknown entity type: " + type);
+                });
+
+            // Ссылки разрешаем после чтения всех сущностей, в том числе объявленных ниже триггера.
+            for (std::size_t i = 0; i < links.size(); ++i)
+            {
+                const auto& link = links[i];
+                const auto door = doors.find(link.target);
+                if (door == doors.end())
+                    throw std::runtime_error(
+                        "entities[" + std::to_string(link.entity) +
+                        "]: onEnter.target does not refer to a door: " + link.target);
+                level.triggers[i].targetDoor = door->second;
+            }
+            return spawns;
         }
     } // namespace
 
@@ -181,7 +317,6 @@ namespace Eugenix
                 throw std::runtime_error("unsupported level version, expected 1");
 
             LoadedLevel level;
-            level.camera = ReadCamera(document.at("camera"));
             level.directionalLight =
                 document.contains("directionalLight")
                     ? ReadDirectionalLight(document.at("directionalLight"))
@@ -197,7 +332,14 @@ namespace Eugenix
                 environment = environmentOverride;
             if (!environment.empty())
                 level.assets.environment = LoadHdrPanorama(environment, files);
-            ReadModels(level, document.at("models"), path, files);
+            ModelPlacements models{level, path, files};
+            ReadArray(document.at("models"),
+                      "models",
+                      [&](const Json& model, std::size_t) { models.Place(model); });
+            const auto spawns = document.contains("entities")
+                                    ? ReadEntities(document.at("entities"), models)
+                                    : Spawns{};
+            level.camera = ReadCamera(document.at("camera"), spawns);
             return level;
         }
         catch (const std::runtime_error& error)

@@ -1,0 +1,211 @@
+{
+    "asset": {
+        "version": "2.0",
+        "generator": "Eugenix door demo"
+    },
+    "scene": 0,
+    "scenes": [
+        {
+            "name": "Pressure plate",
+            "nodes": [
+                0,
+                1,
+                2,
+                3
+            ]
+        }
+    ],
+    "nodes": [
+        {
+            "name": "Base",
+            "mesh": 0,
+            "translation": [
+                0,
+                0.045,
+                0
+            ],
+            "scale": [
+                0.68,
+                0.045,
+                0.63
+            ]
+        },
+        {
+            "name": "Top",
+            "mesh": 1,
+            "translation": [
+                0,
+                0.089,
+                0
+            ],
+            "scale": [
+                0.55,
+                0.024,
+                0.5
+            ]
+        },
+        {
+            "name": "Arrow spine",
+            "mesh": 2,
+            "translation": [
+                0,
+                0.116,
+                0.08
+            ],
+            "scale": [
+                0.048,
+                0.012,
+                0.25
+            ]
+        },
+        {
+            "name": "Arrow head",
+            "mesh": 2,
+            "translation": [
+                0,
+                0.116,
+                -0.18
+            ],
+            "scale": [
+                0.19,
+                0.012,
+                0.06
+            ]
+        }
+    ],
+    "meshes": [
+        {
+            "primitives": [
+                {
+                    "attributes": {
+                        "POSITION": 0,
+                        "NORMAL": 1
+                    },
+                    "indices": 2,
+                    "material": 0
+                }
+            ]
+        },
+        {
+            "primitives": [
+                {
+                    "attributes": {
+                        "POSITION": 0,
+                        "NORMAL": 1
+                    },
+                    "indices": 2,
+                    "material": 1
+                }
+            ]
+        },
+        {
+            "primitives": [
+                {
+                    "attributes": {
+                        "POSITION": 0,
+                        "NORMAL": 1
+                    },
+                    "indices": 2,
+                    "material": 2
+                }
+            ]
+        }
+    ],
+    "materials": [
+        {
+            "name": "Dark blue steel",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [
+                    0.045,
+                    0.09,
+                    0.13,
+                    1
+                ],
+                "metallicFactor": 0.54,
+                "roughnessFactor": 0.38
+            }
+        },
+        {
+            "name": "Amber trim",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [
+                    0.88,
+                    0.41,
+                    0.043,
+                    1
+                ],
+                "metallicFactor": 0.26,
+                "roughnessFactor": 0.34
+            }
+        },
+        {
+            "name": "Teal ceramic",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [
+                    0.019,
+                    0.45,
+                    0.54,
+                    1
+                ],
+                "metallicFactor": 0.08,
+                "roughnessFactor": 0.28
+            }
+        }
+    ],
+    "buffers": [
+        {
+            "byteLength": 648,
+            "uri": "data:application/octet-stream;base64,AACAPwAAgL8AAIA/AACAPwAAgL8AAIC/AACAPwAAgD8AAIC/AACAPwAAgD8AAIA/AACAvwAAgL8AAIC/AACAvwAAgL8AAIA/AACAvwAAgD8AAIA/AACAvwAAgD8AAIC/AACAvwAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AAIC/AACAvwAAgD8AAIC/AACAPwAAgL8AAIA/AACAvwAAgL8AAIA/AACAvwAAgL8AAIC/AACAPwAAgL8AAIC/AACAvwAAgL8AAIA/AACAPwAAgL8AAIA/AACAPwAAgD8AAIA/AACAvwAAgD8AAIA/AACAPwAAgL8AAIC/AACAvwAAgL8AAIC/AACAvwAAgD8AAIC/AACAPwAAgD8AAIC/AACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAABAAIAAAACAAMABAAFAAYABAAGAAcACAAJAAoACAAKAAsADAANAA4ADAAOAA8AEAARABIAEAASABMAFAAVABYAFAAWABcA"
+        }
+    ],
+    "bufferViews": [
+        {
+            "buffer": 0,
+            "byteOffset": 0,
+            "byteLength": 288,
+            "target": 34962
+        },
+        {
+            "buffer": 0,
+            "byteOffset": 288,
+            "byteLength": 288,
+            "target": 34962
+        },
+        {
+            "buffer": 0,
+            "byteOffset": 576,
+            "byteLength": 72,
+            "target": 34963
+        }
+    ],
+    "accessors": [
+        {
+            "bufferView": 0,
+            "componentType": 5126,
+            "count": 24,
+            "type": "VEC3",
+            "min": [
+                -1,
+                -1,
+                -1
+            ],
+            "max": [
+                1,
+                1,
+                1
+            ]
+        },
+        {
+            "bufferView": 1,
+            "componentType": 5126,
+            "count": 24,
+            "type": "VEC3"
+        },
+        {
+            "bufferView": 2,
+            "componentType": 5123,
+            "count": 36,
+            "type": "SCALAR"
+        }
+    ]
+}

@@ -15,9 +15,21 @@ namespace Eugenix
         [[nodiscard]] SceneFrame Update(const SceneFrameInput& input) override;
 
     private:
+        struct DoorState
+        {
+            float progress = 0.0f;
+            float activationFraction = 0.0f;
+            bool openRequested = false;
+        };
+
+        void CheckTriggers(const std::array<float, 3>& position);
+        void UpdateDoors(float deltaSeconds);
+
         std::filesystem::path path_;
         std::filesystem::path environmentOverride_;
         LoadedLevel level_;
         SceneCameraController camera_;
+        std::vector<DoorState> doors_;
+        std::optional<std::array<float, 3>> previousCameraPosition_;
     };
 } // namespace Eugenix

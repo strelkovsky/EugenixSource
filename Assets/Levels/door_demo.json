@@ -1,0 +1,49 @@
+{
+    "version": 1,
+    "environment": "../studio.hdr",
+    "camera": {
+        "spawn": "entrance",
+        "orbitDistance": 4.8
+    },
+    "directionalLight": {
+        "direction": [-0.48, 1.0, 0.64],
+        "intensity": 2.3,
+        "shadowCenter": [0, 1.7, 0],
+        "shadowHalfExtent": [6.2, 5.5, 7.0]
+    },
+    "pointLight": {
+        "position": [1.68, 2.0, 0.8],
+        "range": 4.4,
+        "color": [0.36, 0.69, 1.0],
+        "intensity": 5.0
+    },
+    "models": [
+        {"path": "showcase_floor.gltf", "scale": [1.0, 1.0, 1.55]},
+        {"path": "../demo_beacon.glb", "position": [-1.22, 0, -0.85]},
+        {"path": "../demo_beacon.glb", "position": [1.22, 0, -0.85]}
+    ],
+    "entities": [
+        {
+            "type": "spawn",
+            "name": "entrance",
+            "position": [0, 1.58, 4.15],
+            "yawDegrees": 0,
+            "pitchDegrees": 8
+        },
+        {
+            "type": "trigger",
+            "name": "floor_plate",
+            "position": [0, 0, 1.85],
+            "halfExtent": [0.70, 1.70, 0.65],
+            "model": {"path": "pressure_plate.gltf"},
+            "onEnter": {"target": "lift_gate", "input": "open"}
+        },
+        {
+            "type": "door",
+            "name": "lift_gate",
+            "model": {"path": "door_panel.gltf", "position": [0, 0, -0.85]},
+            "openOffset": [0, 2.60, 0],
+            "openSeconds": 1.2
+        }
+    ]
+}
