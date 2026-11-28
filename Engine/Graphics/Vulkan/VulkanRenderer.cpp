@@ -32,6 +32,18 @@ namespace Eugenix
         std::memcpy(vertexStaging_->Map(), TriangleVertices.data(), sizeof(TriangleVertices));
         vertexStaging_->Flush(0, sizeof(TriangleVertices));
         vertexStaging_->Unmap();
+        indexBuffer_ =
+            context_.device->CreateBuffer({sizeof(TriangleIndices),
+                                           RHI::BufferUsage::Index | RHI::BufferUsage::TransferDst,
+                                           RHI::MemoryUsage::GPUOnly,
+                                           "Triangle indices"});
+        indexStaging_ = context_.device->CreateBuffer({sizeof(TriangleIndices),
+                                                       RHI::BufferUsage::TransferSrc,
+                                                       RHI::MemoryUsage::CPUToGPU,
+                                                       "Triangle index staging"});
+        std::memcpy(indexStaging_->Map(), TriangleIndices.data(), sizeof(TriangleIndices));
+        indexStaging_->Flush(0, sizeof(TriangleIndices));
+        indexStaging_->Unmap();
         return true;
     }
 
@@ -51,6 +63,8 @@ namespace Eugenix
         pipeline_.reset();
         vertexStaging_.reset();
         vertexBuffer_.reset();
+        indexStaging_.reset();
+        indexBuffer_.reset();
         fragmentShader_.reset();
         vertexShader_.reset();
         context_.device.reset();
@@ -88,13 +102,22 @@ namespace Eugenix
                                                 RHI::ResourceState::VertexBuffer});
             vertexStaging_.reset();
         }
+        if (indexStaging_)
+        {
+            commands.CopyBuffer(*indexStaging_, *indexBuffer_, sizeof(TriangleIndices));
+            commands.Barrier(RHI::BufferBarrier{indexBuffer_.get(),
+                                                RHI::ResourceState::CopyDestination,
+                                                RHI::ResourceState::IndexBuffer});
+            indexStaging_.reset();
+        }
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::Undefined, RHI::ResourceState::RenderTarget});
         commands.BeginRendering(target, {0.04f, 0.10f, 0.18f, 1.0f});
         commands.SetViewportAndScissor(context_.swapchain->GetExtent());
         commands.BindPipeline(*pipeline_);
         commands.BindVertexBuffer(0, *vertexBuffer_);
-        commands.Draw(static_cast<std::uint32_t>(TriangleVertices.size()));
+        commands.BindIndexBuffer(*indexBuffer_, RHI::IndexType::UInt32);
+        commands.DrawIndexed(static_cast<std::uint32_t>(TriangleIndices.size()));
         commands.EndRendering();
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::RenderTarget, RHI::ResourceState::Present});

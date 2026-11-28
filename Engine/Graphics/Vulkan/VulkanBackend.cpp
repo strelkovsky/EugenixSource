@@ -267,6 +267,8 @@ namespace Eugenix::Vulkan
             bool rendering = false;
             bool pipelineBound = false;
             bool viewportSet = false;
+            bool indexBufferBound = false;
+            std::uint64_t indexCapacity = 0;
             RHI::Format attachmentFormat = RHI::Format::Undefined;
             std::vector<std::uint32_t> boundBindings;
             std::vector<std::uint32_t> requiredBindings;
@@ -333,6 +335,9 @@ namespace Eugenix::Vulkan
                         return std::pair<VkPipelineStageFlags2, VkAccessFlags2>{
                             VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT,
                             VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT};
+                    case RHI::ResourceState::IndexBuffer:
+                        return std::pair<VkPipelineStageFlags2, VkAccessFlags2>{
+                            VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, VK_ACCESS_2_INDEX_READ_BIT};
                     case RHI::ResourceState::HostRead:
                         return std::pair<VkPipelineStageFlags2, VkAccessFlags2>{
                             VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT};
@@ -379,6 +384,8 @@ namespace Eugenix::Vulkan
                 attachmentFormat = texture->desc.format;
                 pipelineBound = false;
                 viewportSet = false;
+                indexBufferBound = false;
+                indexCapacity = 0;
                 boundBindings.clear();
                 requiredBindings.clear();
                 rendering = true;
@@ -439,6 +446,37 @@ namespace Eugenix::Vulkan
                     boundBindings.push_back(binding);
             }
 
+            void
+            BindIndexBuffer(RHI::Buffer& source, RHI::IndexType type, std::uint64_t offset) override
+            {
+                auto* index = dynamic_cast<VulkanBuffer*>(&source);
+                VkIndexType nativeType;
+                std::uint64_t elementSize;
+                switch (type)
+                {
+                case RHI::IndexType::UInt16:
+                    nativeType = VK_INDEX_TYPE_UINT16;
+                    elementSize = sizeof(std::uint16_t);
+                    break;
+                case RHI::IndexType::UInt32:
+                    nativeType = VK_INDEX_TYPE_UINT32;
+                    elementSize = sizeof(std::uint32_t);
+                    break;
+                default:
+                    throw std::invalid_argument("Unsupported index type");
+                }
+                if (!rendering || !index || index->device != device ||
+                    !(static_cast<std::uint32_t>(index->GetDesc().usage) &
+                      static_cast<std::uint32_t>(RHI::BufferUsage::Index)) ||
+                    offset >= index->GetDesc().size || offset % elementSize != 0 ||
+                    index->GetDesc().size - offset < elementSize)
+                    throw std::invalid_argument("Invalid Vulkan index buffer binding");
+                retainedResources.push_back(index->storage);
+                vkCmdBindIndexBuffer(buffer, index->storage->handle, offset, nativeType);
+                indexCapacity = (index->GetDesc().size - offset) / elementSize;
+                indexBufferBound = true;
+            }
+
             void CopyBuffer(RHI::Buffer& source,
                             RHI::Buffer& destination,
                             std::uint64_t size,
@@ -464,16 +502,35 @@ namespace Eugenix::Vulkan
                 vkCmdCopyBuffer(buffer, src->storage->handle, dst->storage->handle, 1, &region);
             }
 
-            void Draw(std::uint32_t vertexCount, std::uint32_t firstVertex) override
+            void ValidateDraw() const
             {
-                if (!rendering || !pipelineBound || !viewportSet || vertexCount == 0)
-                    throw std::logic_error(
-                        "Draw requires rendering, a pipeline, a viewport and vertices");
+                if (!rendering || !pipelineBound || !viewportSet)
+                    throw std::logic_error("Draw requires rendering, a pipeline and a viewport");
                 for (auto binding : requiredBindings)
                     if (std::find(boundBindings.begin(), boundBindings.end(), binding) ==
                         boundBindings.end())
                         throw std::logic_error("Draw requires all vertex buffers to be bound");
+            }
+
+            void Draw(std::uint32_t vertexCount, std::uint32_t firstVertex) override
+            {
+                ValidateDraw();
+                if (!vertexCount)
+                    throw std::invalid_argument("Draw requires vertices");
                 vkCmdDraw(buffer, vertexCount, 1, firstVertex, 0);
+            }
+
+            void DrawIndexed(std::uint32_t indexCount,
+                             std::uint32_t firstIndex,
+                             std::int32_t vertexOffset) override
+            {
+                ValidateDraw();
+                if (!indexBufferBound)
+                    throw std::logic_error("DrawIndexed requires an index buffer");
+                if (!indexCount || firstIndex > indexCapacity ||
+                    indexCount > indexCapacity - firstIndex)
+                    throw std::out_of_range("DrawIndexed index range exceeds the buffer");
+                vkCmdDrawIndexed(buffer, indexCount, 1, firstIndex, vertexOffset, 0);
             }
         };
 

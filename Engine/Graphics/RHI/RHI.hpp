@@ -45,6 +45,12 @@ namespace Eugenix::RHI
                                         static_cast<std::uint32_t>(b));
     }
 
+    enum class IndexType : std::uint8_t
+    {
+        UInt16,
+        UInt32
+    };
+
     enum class MemoryUsage : std::uint8_t
     {
         GPUOnly,
@@ -199,6 +205,8 @@ namespace Eugenix::RHI
         virtual void SetViewportAndScissor(Extent2D extent) = 0;
         virtual void BindPipeline(GraphicsPipeline&) = 0;
         virtual void BindVertexBuffer(std::uint32_t binding, Buffer&, std::uint64_t offset = 0) = 0;
+        // Offset is in bytes and must be aligned to the selected index type.
+        virtual void BindIndexBuffer(Buffer&, IndexType, std::uint64_t offset = 0) = 0;
         // Distinct buffers must have TransferSrc/TransferDst usage respectively.
         // Copy and barriers are valid outside a rendering scope. The caller supplies
         // the barriers required for subsequent resource use.
@@ -208,6 +216,12 @@ namespace Eugenix::RHI
                                 std::uint64_t sourceOffset = 0,
                                 std::uint64_t destinationOffset = 0) = 0;
         virtual void Draw(std::uint32_t vertexCount, std::uint32_t firstVertex = 0) = 0;
+        // firstIndex is measured in indices; vertexOffset is added to each index.
+        // The caller must ensure the resulting indices refer to valid vertex data.
+        // DrawIndexed currently renders one instance.
+        virtual void DrawIndexed(std::uint32_t indexCount,
+                                 std::uint32_t firstIndex = 0,
+                                 std::int32_t vertexOffset = 0) = 0;
         virtual void Barrier(const TextureBarrier&) = 0;
         virtual void Barrier(const BufferBarrier&) = 0;
     };

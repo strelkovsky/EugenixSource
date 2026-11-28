@@ -5,6 +5,8 @@
 #include "triangle_frag.hpp"
 #include <iostream>
 #include <cstring>
+#include <array>
+#include <span>
 #include <stdexcept>
 
 int main()
@@ -84,6 +86,38 @@ int main()
         }
         if (!rejected)
             throw std::runtime_error("GPU-only buffer map was accepted");
+        struct IndexTestBuffers
+        {
+            std::unique_ptr<Eugenix::RHI::Buffer> gpu;
+            std::unique_ptr<Eugenix::RHI::Buffer> staging;
+            std::unique_ptr<Eugenix::RHI::Buffer> readback;
+        };
+        const std::array<std::uint16_t, 4> indices16 = {999, 1, 2, 3};
+        const std::array<std::uint32_t, 4> indices32 = {999, 0, 1, 2};
+        auto createIndexBuffers = [&](std::span<const std::byte> bytes)
+        {
+            IndexTestBuffers buffers;
+            buffers.gpu = context.device->CreateBuffer({bytes.size(),
+                                                        Eugenix::RHI::BufferUsage::Index |
+                                                            Eugenix::RHI::BufferUsage::TransferDst |
+                                                            Eugenix::RHI::BufferUsage::TransferSrc,
+                                                        Eugenix::RHI::MemoryUsage::GPUOnly,
+                                                        "Test indices"});
+            buffers.staging = context.device->CreateBuffer({bytes.size(),
+                                                            Eugenix::RHI::BufferUsage::TransferSrc,
+                                                            Eugenix::RHI::MemoryUsage::CPUToGPU,
+                                                            "Index staging"});
+            buffers.readback = context.device->CreateBuffer({bytes.size(),
+                                                             Eugenix::RHI::BufferUsage::TransferDst,
+                                                             Eugenix::RHI::MemoryUsage::GPUToCPU,
+                                                             "Index readback"});
+            std::memcpy(buffers.staging->Map(), bytes.data(), bytes.size());
+            buffers.staging->Flush(0, bytes.size());
+            buffers.staging->Unmap();
+            return buffers;
+        };
+        auto index16 = createIndexBuffers(std::as_bytes(std::span(indices16)));
+        auto index32 = createIndexBuffers(std::as_bytes(std::span(indices32)));
         std::unique_ptr<Eugenix::RHI::GraphicsPipeline> pipeline;
         Eugenix::RHI::Format pipelineFormat = Eugenix::RHI::Format::Undefined;
         bool uploadPending = true;
@@ -130,6 +164,23 @@ int main()
                     frame->commands->Barrier({readback.get(),
                                               Eugenix::RHI::ResourceState::CopyDestination,
                                               Eugenix::RHI::ResourceState::HostRead});
+                    auto uploadIndex = [&](IndexTestBuffers& indices, std::size_t size)
+                    {
+                        frame->commands->CopyBuffer(*indices.staging, *indices.gpu, size);
+                        indices.staging.reset();
+                        frame->commands->Barrier({indices.gpu.get(),
+                                                  Eugenix::RHI::ResourceState::CopyDestination,
+                                                  Eugenix::RHI::ResourceState::CopySource});
+                        frame->commands->CopyBuffer(*indices.gpu, *indices.readback, size);
+                        frame->commands->Barrier({indices.gpu.get(),
+                                                  Eugenix::RHI::ResourceState::CopyDestination,
+                                                  Eugenix::RHI::ResourceState::IndexBuffer});
+                        frame->commands->Barrier({indices.readback.get(),
+                                                  Eugenix::RHI::ResourceState::CopyDestination,
+                                                  Eugenix::RHI::ResourceState::HostRead});
+                    };
+                    uploadIndex(index16, sizeof(indices16));
+                    uploadIndex(index32, sizeof(indices32));
                 }
                 frame->commands->Barrier({frame->backbuffer,
                                           Eugenix::RHI::ResourceState::Undefined,
@@ -151,9 +202,62 @@ int main()
                 if (!missingBufferRejected)
                     throw std::runtime_error("Draw without a vertex buffer was accepted");
                 frame->commands->BindVertexBuffer(0, *vertexBuffer);
+                bool missingIndexRejected = false;
+                try
+                {
+                    frame->commands->DrawIndexed(3);
+                }
+                catch (const std::logic_error&)
+                {
+                    missingIndexRejected = true;
+                }
+                if (!missingIndexRejected)
+                    throw std::runtime_error("DrawIndexed without an index buffer was accepted");
+                bool invalidBindingRejected = false;
+                try
+                {
+                    frame->commands->BindIndexBuffer(
+                        *index16.gpu, Eugenix::RHI::IndexType::UInt16, 1);
+                }
+                catch (const std::invalid_argument&)
+                {
+                    invalidBindingRejected = true;
+                }
+                if (!invalidBindingRejected)
+                    throw std::runtime_error("Misaligned index buffer offset was accepted");
+                invalidBindingRejected = false;
+                try
+                {
+                    frame->commands->BindIndexBuffer(*vertexBuffer,
+                                                     Eugenix::RHI::IndexType::UInt32);
+                }
+                catch (const std::invalid_argument&)
+                {
+                    invalidBindingRejected = true;
+                }
+                if (!invalidBindingRejected)
+                    throw std::runtime_error("Buffer without index usage was accepted");
+                frame->commands->BindIndexBuffer(*index16.gpu, Eugenix::RHI::IndexType::UInt16, 2);
+                bool invalidRangeRejected = false;
+                try
+                {
+                    frame->commands->DrawIndexed(4);
+                }
+                catch (const std::out_of_range&)
+                {
+                    invalidRangeRejected = true;
+                }
+                if (!invalidRangeRejected)
+                    throw std::runtime_error("Out-of-bounds index draw was accepted");
+                frame->commands->DrawIndexed(3, 0, -1);
+                frame->commands->BindIndexBuffer(*index32.gpu, Eugenix::RHI::IndexType::UInt32);
                 if (releaseOnLastFrame && i == 7)
-                    vertexBuffer.reset(); // Also exercise destruction before submission.
-                frame->commands->Draw(static_cast<std::uint32_t>(Eugenix::TriangleVertices.size()));
+                {
+                    vertexBuffer.reset();
+                    index16.gpu.reset();
+                    index32.gpu.reset();
+                }
+                frame->commands->DrawIndexed(3, 1);
                 frame->commands->EndRendering();
                 frame->commands->Barrier({frame->backbuffer,
                                           Eugenix::RHI::ResourceState::RenderTarget,
@@ -168,6 +272,18 @@ int main()
                         throw std::runtime_error("Staging copy did not preserve vertex data");
                     readback->Unmap();
                     readback.reset();
+                    auto checkIndices =
+                        [](IndexTestBuffers& buffers, std::span<const std::byte> expected)
+                    {
+                        const void* actual = buffers.readback->Map();
+                        buffers.readback->Invalidate(0, expected.size());
+                        if (std::memcmp(actual, expected.data(), expected.size()) != 0)
+                            throw std::runtime_error("Index staging copy did not preserve data");
+                        buffers.readback->Unmap();
+                        buffers.readback.reset();
+                    };
+                    checkIndices(index16, std::as_bytes(std::span(indices16)));
+                    checkIndices(index32, std::as_bytes(std::span(indices32)));
                     uploadPending = false;
                 }
             }

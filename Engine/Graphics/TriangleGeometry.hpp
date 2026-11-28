@@ -17,6 +17,8 @@ namespace Eugenix
         {{-0.65f, 0.55f}, {0.15f, 0.35f, 1.0f}},
     }};
 
+    inline constexpr std::array<std::uint32_t, 3> TriangleIndices = {0, 1, 2};
+
     inline RHI::GraphicsPipelineDesc
     MakeTrianglePipelineDesc(RHI::Shader& vertex, RHI::Shader& fragment, RHI::Format format)
     {

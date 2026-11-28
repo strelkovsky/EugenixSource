@@ -18,6 +18,8 @@ namespace Eugenix
         std::unique_ptr<RHI::GraphicsPipeline> pipeline_;
         std::unique_ptr<RHI::Buffer> vertexBuffer_;
         std::unique_ptr<RHI::Buffer> vertexStaging_;
+        std::unique_ptr<RHI::Buffer> indexBuffer_;
+        std::unique_ptr<RHI::Buffer> indexStaging_;
         RHI::Format pipelineFormat_ = RHI::Format::Undefined;
     };
 } // namespace Eugenix
