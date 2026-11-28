@@ -273,9 +273,9 @@ namespace Eugenix
             {{CubeVertices.begin(), CubeVertices.end()}, {CubeIndices.begin(), CubeIndices.end()}});
         assets_.meshes.push_back(MakeOctahedron());
         assets_.materials.push_back(LoadTiles(paths_));
-        assets_.materials.push_back({{{1, 1}, {61, 217, 197, 255}},
+        assets_.materials.push_back({{{1, 1}, {61, 232, 212, 255}},
                                      {{1, 1}, {128, 128, 255, 255}},
-                                     {{1, 1}, {255, 75, 56, 255}}});
+                                     {{1, 1}, {255, 125, 56, 255}}});
 
         instances_ = {
             {.transform = {{0.0f, -1.40f, 0.0f}, {4.1f, 0.12f, 2.9f}},
@@ -292,7 +292,7 @@ namespace Eugenix
              .tint = {1.0f, 0.83f, 0.71f}},
             {.mesh = 1,
              .material = 1,
-             .transform = {{-2.05f, -0.38f, 1.46f}, {0.72f, 0.90f, 0.72f}, 0.36f}},
+             .transform = {{-2.05f, -0.54f, 1.46f}, {0.72f, 0.74f, 0.72f}, -0.58f}},
         };
         yaw_ = 0.16f;
         pitch_ = 0.38f;
