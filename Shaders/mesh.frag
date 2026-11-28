@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "point_shadow.glsl"
 #include "ibl_atlas.glsl"
+#include "reflection_surface.glsl"
 
 layout(early_fragment_tests) in;
 layout(location = 0) in vec3 viewNormal;
@@ -22,6 +23,8 @@ layout(set = 2, binding = 0) uniform sampler2D shadowMaps[2];
 // Атлас освещения от окружения и полноразмерная видимость SSAO текущего кадра.
 layout(set = 3, binding = 0) uniform sampler2D environmentInputs[2];
 layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outSurface;
+layout(location = 2) out vec4 outSpecular;
 
 float ShadowVisibility(vec4 lightClip, float facingLight)
 {
@@ -117,29 +120,27 @@ vec3 DirectLighting(vec3 normal, vec3 toLight, vec3 toCamera, float alphaSquared
 }
 
 vec3 EnvironmentLighting(vec3 normal, vec3 toCamera, float roughness,
-                         vec3 diffuseColor, vec3 f0, float specularMask, float ao)
+                         vec3 diffuseColor, vec3 f0, float specularMask, float ao,
+                         out vec3 specularResponse)
 {
+    float nDotV = clamp(dot(normal, toCamera), 0.0, 1.0);
     // Для сцены без панорамы рендерер привязывает пустую текстуру 1 × 1.
     if (textureSize(environmentInputs[0], 0).x == 1)
+    {
+        specularResponse = mix(f0, vec3(1.0), pow(1.0 - nDotV, 5.0)) * (specularMask * ao);
         return diffuseColor * (0.20 * ao);
+    }
 
     vec3 worldNormal = normalize(viewToWorld * normal);
     vec3 worldReflection = normalize(viewToWorld * reflect(-toCamera, normal));
     vec3 irradiance = IblSampleLayer(environmentInputs[0], EnvironmentPanoramaUV(worldNormal),
                                    iblDiffuseLayer).rgb;
-    vec2 reflectionUV = EnvironmentPanoramaUV(worldReflection);
-    float level = roughness * float(iblReflectionCount - 1);
-    int low = int(level);
-    int high = min(low + 1, iblReflectionCount - 1);
-    vec3 radiance = mix(IblSampleLayer(environmentInputs[0], reflectionUV, low).rgb,
-                        IblSampleLayer(environmentInputs[0], reflectionUV, high).rgb, fract(level));
-
-    float nDotV = clamp(dot(normal, toCamera), 0.0, 1.0);
+    vec3 radiance = IblReflectionRadiance(environmentInputs[0], worldReflection, roughness);
     vec2 brdf = IblSampleLayer(environmentInputs[0], vec2(nDotV, roughness), iblBrdfLayer).rg;
-    // Раздельно учитываем отфильтрованную яркость и угловой отклик материала.
-    vec3 specular = radiance * (f0 * brdf.x + brdf.y) * specularMask;
+    // Сохраняем отклик поверхности, чтобы SSR мог заменить только отражённый свет от IBL.
+    specularResponse = (f0 * brdf.x + brdf.y) * (specularMask * ao);
     vec3 diffuse = irradiance * diffuseColor * (1.0 - f0 * specularMask);
-    return (diffuse + specular) * ao;
+    return diffuse * ao + radiance * specularResponse;
 }
 
 void main()
@@ -175,8 +176,10 @@ void main()
         faceNormal = -faceNormal;
     // AO материала и SSAO перемножаются для вклада окружения. Прямой свет добавляется ниже.
     float ambientVisibility = texelFetch(environmentInputs[1], ivec2(gl_FragCoord.xy), 0).r;
+    vec3 specularResponse;
     vec3 lighting = EnvironmentLighting(normal, toCamera, roughness, diffuseColor,
-                                        f0, properties.r, properties.a * ambientVisibility);
+                                        f0, properties.r, properties.a * ambientVisibility,
+                                        specularResponse);
     float facingDirectional = dot(faceNormal, toDirectionalLight);
     if (facingDirectional > 0.0)
     {
@@ -209,4 +212,7 @@ void main()
         }
     }
     outColor = vec4(lighting, albedo.a);
+    // Нормаль материала нужна для точной замены IBL, нормаль поверхности стабилизирует луч SSR.
+    outSurface = vec4(EncodeReflectionNormal(normal), EncodeReflectionNormal(surfaceNormal));
+    outSpecular = vec4(specularResponse, roughness);
 }

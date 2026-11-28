@@ -13,6 +13,18 @@ vec4 IblSampleLayer(sampler2D atlas, vec2 uv, int layer)
     return textureLod(atlas, position / vec2(textureSize(atlas, 0)), 0.0);
 }
 
+vec3 IblReflectionRadiance(sampler2D atlas, vec3 worldReflection, float roughness)
+{
+    if (textureSize(atlas, 0).x == 1)
+        return vec3(0.0);
+    vec2 uv = EnvironmentPanoramaUV(worldReflection);
+    float level = roughness * float(iblReflectionCount - 1);
+    int low = int(level);
+    int high = min(low + 1, iblReflectionCount - 1);
+    return mix(IblSampleLayer(atlas, uv, low).rgb,
+               IblSampleLayer(atlas, uv, high).rgb, fract(level));
+}
+
 float GgxVisibility(float nDotL, float nDotV, float alphaSquared)
 {
     float viewTerm = nDotL * sqrt(mix(alphaSquared, 1.0, nDotV * nDotV));

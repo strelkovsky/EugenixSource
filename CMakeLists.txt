@@ -51,7 +51,7 @@ if(EUGENIX_BUILD_APP)
                             point_shadow.vert light_marker.vert light_marker.frag fullscreen.vert
                             bloom_extract.frag bloom_blur.frag bloom_composite.frag exposure_meter.frag
                             ibl_prefilter.frag skybox.vert skybox.frag scene_depth.vert
-                            ssao.vert ssao.frag ssao_filter.frag)
+                            ssao.vert ssao.frag ssao_filter.frag ssr.vert ssr.frag)
         string(REPLACE "." "_" SHADER_NAME "${SHADER}")
         set(SPIRV_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER}.spv")
         set(HEADER_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER_NAME}.hpp")
@@ -59,11 +59,12 @@ if(EUGENIX_BUILD_APP)
         if(SHADER STREQUAL "mesh.frag" OR SHADER STREQUAL "point_shadow.vert")
             list(APPEND SHADER_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/point_shadow.glsl")
         endif()
-        if(SHADER STREQUAL "mesh.frag" OR SHADER STREQUAL "ibl_prefilter.frag")
+        if(SHADER STREQUAL "mesh.frag" OR SHADER STREQUAL "ibl_prefilter.frag" OR
+           SHADER STREQUAL "ssr.frag")
             list(APPEND SHADER_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/ibl_atlas.glsl")
         endif()
         if(SHADER STREQUAL "mesh.frag" OR SHADER STREQUAL "ibl_prefilter.frag" OR
-           SHADER STREQUAL "skybox.frag")
+           SHADER STREQUAL "skybox.frag" OR SHADER STREQUAL "ssr.frag")
             list(APPEND SHADER_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/environment.glsl")
         endif()
         if(SHADER STREQUAL "mesh.vert" OR SHADER STREQUAL "scene_depth.vert")
@@ -71,6 +72,9 @@ if(EUGENIX_BUILD_APP)
         endif()
         if(SHADER STREQUAL "ssao.frag" OR SHADER STREQUAL "ssao_filter.frag")
             list(APPEND SHADER_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/ssao_depth.glsl")
+        endif()
+        if(SHADER STREQUAL "mesh.frag" OR SHADER STREQUAL "ssr.frag")
+            list(APPEND SHADER_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/reflection_surface.glsl")
         endif()
         add_custom_command(OUTPUT "${HEADER_FILE}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"

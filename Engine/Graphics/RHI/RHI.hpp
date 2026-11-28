@@ -288,6 +288,8 @@ namespace Eugenix::RHI
         Format depthFormat = Format::Undefined;
         DepthCompare depthCompare = DepthCompare::Less;
         bool depthWrite = true;
+        // Форматы выходов фрагментного шейдера после основного цвета.
+        std::vector<Format> additionalColorFormats;
     };
 
     class GraphicsPipeline : public Resource
@@ -318,6 +320,12 @@ namespace Eugenix::RHI
         float a = 1;
     };
 
+    struct ColorAttachment
+    {
+        Texture* texture = nullptr;
+        ClearColor clearColor;
+    };
+
     struct DepthAttachment
     {
         Texture* texture = nullptr;
@@ -333,7 +341,13 @@ namespace Eugenix::RHI
         virtual ~CommandList() = default;
         // Attachments must be in RenderTarget and DepthWrite respectively.
         // По умолчанию глубина очищается и не сохраняется после прохода.
-        virtual void BeginRendering(Texture&, ClearColor, DepthAttachment depth = {}) = 0;
+        void BeginRendering(Texture& texture, ClearColor color, DepthAttachment depth = {})
+        {
+            const ColorAttachment attachment{&texture, color};
+            BeginRendering(std::span{&attachment, 1}, depth);
+        }
+        virtual void BeginRendering(std::span<const ColorAttachment>,
+                                    DepthAttachment depth = {}) = 0;
         virtual void BeginDepthRendering(DepthAttachment depth) = 0;
         virtual void EndRendering() = 0;
         virtual void SetViewportAndScissor(Extent2D extent, Offset2D offset = {}) = 0;

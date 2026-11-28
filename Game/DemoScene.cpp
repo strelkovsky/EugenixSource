@@ -332,10 +332,30 @@ namespace Eugenix
                                      {{1, 1}, {128, 128, 255, 255}},
                                      {{1, 1}, {255, 125, 56, 255}}});
 
+        std::size_t floorMaterial = 0;
+        const bool defaultFloor =
+            paths_.albedo.empty() && paths_.specular.empty() && paths_.roughness.empty();
+        if (defaultFloor)
+        {
+            auto glazedTiles = assets_.materials.front();
+            auto& properties = glazedTiles.surface.pixels;
+            for (std::size_t i = 0; i < properties.size(); i += 4)
+            {
+                // Глазурь сглаживает только плитки. Маска бликов оставляет швы матовыми.
+                const float glaze = properties[i] / 255.0f;
+                properties[i + 1] = static_cast<std::uint8_t>(
+                    std::lround(std::lerp(static_cast<float>(properties[i + 1]), 32.0f, glaze)));
+            }
+            floorMaterial = assets_.materials.size();
+            assets_.materials.push_back(std::move(glazedTiles));
+        }
+
         instances_ = {
-            {.transform = {{0.0f, -1.40f, 0.0f}, {4.1f, 0.12f, 2.9f}},
+            {.material = floorMaterial,
+             .transform = {{0.0f, -1.40f, 0.43f}, {4.1f, 0.12f, 3.33f}},
              .tint = {0.34f, 0.43f, 0.55f},
-             .uvScale = 3.0f},
+             // Крупная плитка демосцены даёт больше места для читаемых отражений.
+             .uvScale = defaultFloor ? 1.65f : 3.0f},
             {.transform = {{0.0f, -0.98f, 0.0f}, {1.30f, 0.30f, 1.15f}},
              .tint = {0.63f, 0.72f, 0.82f}},
             {.transform = {DemoCubePosition, {0.84f, 0.84f, 0.84f}}},

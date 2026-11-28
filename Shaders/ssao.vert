@@ -1,8 +1,8 @@
 #version 450
 
-layout(std140, set = 1, binding = 0) uniform SsaoCamera
+layout(std140, set = 1, binding = 0) uniform ScreenCamera
 {
-    mat4 projection;
+    layout(offset = 64) mat4 projection;
 } camera;
 
 layout(location = 0) flat out mat4 viewFromClip;

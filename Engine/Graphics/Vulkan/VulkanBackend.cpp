@@ -379,7 +379,7 @@ namespace Eugenix::Vulkan
 
             VkDevice device;
             std::shared_ptr<VulkanPipelineStorage> storage;
-            RHI::Format colorFormat = RHI::Format::Undefined;
+            std::vector<RHI::Format> colorFormats;
             RHI::Format depthFormat = RHI::Format::Undefined;
             std::vector<std::uint32_t> vertexBindings;
         };
@@ -390,12 +390,13 @@ namespace Eugenix::Vulkan
             VkCommandBuffer buffer = VK_NULL_HANDLE;
             VkDevice device = VK_NULL_HANDLE;
             std::uint32_t maxVertexBindings = 0;
+            std::uint32_t maxColorAttachments = 0;
             bool rendering = false;
             bool pipelineBound = false;
             bool viewportSet = false;
             bool indexBufferBound = false;
             std::uint64_t indexCapacity = 0;
-            RHI::Format attachmentFormat = RHI::Format::Undefined;
+            std::vector<RHI::Format> attachmentFormats;
             RHI::Format depthAttachmentFormat = RHI::Format::Undefined;
             std::vector<std::uint32_t> boundBindings;
             std::vector<std::uint32_t> requiredBindings;
@@ -595,28 +596,22 @@ namespace Eugenix::Vulkan
                 vkCmdPipelineBarrier2(buffer, &dependency);
             }
 
-            void BeginRendering(RHI::Texture& target,
-                                RHI::ClearColor color,
+            void BeginRendering(std::span<const RHI::ColorAttachment> colors,
                                 RHI::DepthAttachment depth) override
             {
-                auto* texture = dynamic_cast<VulkanTexture*>(&target);
-                if (!texture || texture->device != device ||
-                    (texture->storage &&
-                     !(static_cast<std::uint32_t>(texture->desc.usage) &
-                       static_cast<std::uint32_t>(RHI::TextureUsage::ColorAttachment))))
-                    throw std::invalid_argument("Invalid Vulkan color attachment");
-                BeginRenderingAttachments(texture, color, depth);
+                if (colors.empty() || colors.size() > maxColorAttachments)
+                    throw std::invalid_argument("Invalid Vulkan color attachment count");
+                BeginRenderingAttachments(colors, depth);
             }
 
             void BeginDepthRendering(RHI::DepthAttachment depth) override
             {
                 if (!depth.texture)
                     throw std::invalid_argument("A depth-only pass requires a depth attachment");
-                BeginRenderingAttachments(nullptr, {}, depth);
+                BeginRenderingAttachments({}, depth);
             }
 
-            void BeginRenderingAttachments(VulkanTexture* colorTexture,
-                                           RHI::ClearColor color,
+            void BeginRenderingAttachments(std::span<const RHI::ColorAttachment> colors,
                                            RHI::DepthAttachment depth)
             {
                 if (rendering)
@@ -624,19 +619,41 @@ namespace Eugenix::Vulkan
 
                 VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
                 info.layerCount = 1;
-                VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-                if (colorTexture)
+                std::vector<VkRenderingAttachmentInfo> attachments;
+                attachments.reserve(colors.size());
+                attachmentFormats.clear();
+                for (const auto& color : colors)
                 {
-                    attachment.imageView = colorTexture->view;
+                    auto* texture = dynamic_cast<VulkanTexture*>(color.texture);
+                    if (!texture || texture->device != device ||
+                        (texture->storage &&
+                         !(static_cast<std::uint32_t>(texture->desc.usage) &
+                           static_cast<std::uint32_t>(RHI::TextureUsage::ColorAttachment))) ||
+                        std::any_of(attachments.begin(),
+                                    attachments.end(),
+                                    [&](const auto& attachment)
+                                    { return attachment.imageView == texture->view; }))
+                        throw std::invalid_argument("Invalid or duplicate Vulkan color attachment");
+                    const auto extent = texture->desc.extent;
+                    if (!attachments.empty() && (extent.width != info.renderArea.extent.width ||
+                                                 extent.height != info.renderArea.extent.height))
+                        throw std::invalid_argument("Color attachments must have the same extent");
+                    info.renderArea.extent = {extent.width, extent.height};
+                    VkRenderingAttachmentInfo attachment{
+                        VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                    attachment.imageView = texture->view;
                     attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                     attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
                     attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-                    attachment.clearValue.color = {{color.r, color.g, color.b, color.a}};
-                    info.renderArea.extent = {colorTexture->desc.extent.width,
-                                              colorTexture->desc.extent.height};
-                    info.colorAttachmentCount = 1;
-                    info.pColorAttachments = &attachment;
+                    const auto& [r, g, b, a] = color.clearColor;
+                    attachment.clearValue.color = {{r, g, b, a}};
+                    attachments.push_back(attachment);
+                    attachmentFormats.push_back(texture->desc.format);
+                    if (texture->storage)
+                        retainedResources.push_back(texture->storage);
                 }
+                info.colorAttachmentCount = static_cast<std::uint32_t>(attachments.size());
+                info.pColorAttachments = attachments.data();
 
                 VkRenderingAttachmentInfo depthInfo{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
                 depthAttachmentFormat = RHI::Format::Undefined;
@@ -648,8 +665,8 @@ namespace Eugenix::Vulkan
                         !(depth.clearDepth >= 0 && depth.clearDepth <= 1))
                         throw std::invalid_argument("Invalid Vulkan depth attachment");
                     const auto extent = depthTexture->desc.extent;
-                    if (colorTexture && (extent.width != colorTexture->desc.extent.width ||
-                                         extent.height != colorTexture->desc.extent.height))
+                    if (!colors.empty() && (extent.width != info.renderArea.extent.width ||
+                                            extent.height != info.renderArea.extent.height))
                         throw std::invalid_argument(
                             "Color and depth attachments must have the same extent");
                     info.renderArea.extent = {extent.width, extent.height};
@@ -664,11 +681,7 @@ namespace Eugenix::Vulkan
                     depthAttachmentFormat = depthTexture->desc.format;
                     info.pDepthAttachment = &depthInfo;
                 }
-                if (colorTexture && colorTexture->storage)
-                    retainedResources.push_back(colorTexture->storage);
                 vkCmdBeginRendering(buffer, &info);
-                attachmentFormat =
-                    colorTexture ? colorTexture->desc.format : RHI::Format::Undefined;
                 pipelineBound = false;
                 viewportSet = false;
                 indexBufferBound = false;
@@ -715,7 +728,7 @@ namespace Eugenix::Vulkan
             {
                 auto* pipeline = dynamic_cast<VulkanPipeline*>(&source);
                 if (!rendering || !pipeline || pipeline->device != device ||
-                    pipeline->colorFormat != attachmentFormat ||
+                    pipeline->colorFormats != attachmentFormats ||
                     pipeline->depthFormat != depthAttachmentFormat)
                     throw std::logic_error("Incompatible Vulkan graphics pipeline");
                 retainedResources.push_back(pipeline->storage);
@@ -1173,6 +1186,7 @@ namespace Eugenix::Vulkan
             for (auto& frame : frames_)
             {
                 frame.commands.maxVertexBindings = deviceProperties.limits.maxVertexInputBindings;
+                frame.commands.maxColorAttachments = deviceProperties.limits.maxColorAttachments;
                 VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
                 pool.queueFamilyIndex = queueFamily_;
                 Check(vkCreateCommandPool(device_, &pool, nullptr, &frame.pool),
@@ -1547,43 +1561,39 @@ namespace Eugenix::Vulkan
                 (desc.fragmentShader && (!fragment || fragment->device != device_ ||
                                          fragment->stage != RHI::ShaderStage::Fragment)))
                 throw std::invalid_argument("Invalid shader stages for graphics pipeline");
-            if (!colorEnabled && desc.depthFormat == RHI::Format::Undefined)
+            if (!colorEnabled && (desc.depthFormat == RHI::Format::Undefined ||
+                                  !desc.additionalColorFormats.empty()))
                 throw std::invalid_argument("Graphics pipeline requires a color or depth format");
-            VkFormat colorFormat = VK_FORMAT_UNDEFINED;
-            switch (desc.colorFormat)
-            {
-            case RHI::Format::Undefined:
-                break;
-            case RHI::Format::R8_UNorm:
-                colorFormat = VK_FORMAT_R8_UNORM;
-                break;
-            case RHI::Format::RGBA8_UNorm:
-                colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
-                break;
-            case RHI::Format::RGBA8_SRGB:
-                colorFormat = VK_FORMAT_R8G8B8A8_SRGB;
-                break;
-            case RHI::Format::RGBA16_Float:
-                colorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-                break;
-            case RHI::Format::BGRA8_UNorm:
-                colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
-                break;
-            case RHI::Format::BGRA8_SRGB:
-                colorFormat = VK_FORMAT_B8G8R8A8_SRGB;
-                break;
-            default:
-                throw std::invalid_argument("Unsupported pipeline color format");
-            }
             if (desc.depthFormat != RHI::Format::Undefined &&
                 desc.depthFormat != RHI::Format::D32_Float)
                 throw std::invalid_argument("Unsupported pipeline depth format");
             const bool depthEnabled = desc.depthFormat != RHI::Format::Undefined;
             auto pipeline = std::make_unique<VulkanPipeline>(device_);
-            pipeline->colorFormat = desc.colorFormat;
             pipeline->depthFormat = desc.depthFormat;
             VkPhysicalDeviceProperties pipelineProperties{};
             vkGetPhysicalDeviceProperties(physical_, &pipelineProperties);
+            if (colorEnabled)
+            {
+                if (desc.additionalColorFormats.size() >=
+                    pipelineProperties.limits.maxColorAttachments)
+                    throw std::invalid_argument("Too many pipeline color attachments");
+                pipeline->colorFormats.push_back(desc.colorFormat);
+                pipeline->colorFormats.insert(pipeline->colorFormats.end(),
+                                              desc.additionalColorFormats.begin(),
+                                              desc.additionalColorFormats.end());
+            }
+            std::vector<VkFormat> colorFormats;
+            for (auto format : pipeline->colorFormats)
+            {
+                if (format == RHI::Format::D32_Float)
+                    throw std::invalid_argument("A color attachment requires a color format");
+                if (format == RHI::Format::BGRA8_UNorm)
+                    colorFormats.push_back(VK_FORMAT_B8G8R8A8_UNORM);
+                else if (format == RHI::Format::BGRA8_SRGB)
+                    colorFormats.push_back(VK_FORMAT_B8G8R8A8_SRGB);
+                else
+                    colorFormats.push_back(GetOwnedTextureFormat(format));
+            }
             if (desc.bindingLayouts.size() > pipelineProperties.limits.maxBoundDescriptorSets)
                 throw std::invalid_argument("Too many binding layouts");
             std::vector<VkDescriptorSetLayout> layouts;
@@ -1690,10 +1700,12 @@ namespace Eugenix::Vulkan
             VkPipelineColorBlendAttachmentState color{};
             color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+            const std::vector<VkPipelineColorBlendAttachmentState> blendAttachments(
+                colorFormats.size(), color);
             VkPipelineColorBlendStateCreateInfo blend{
                 VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-            blend.attachmentCount = colorEnabled ? 1 : 0;
-            blend.pAttachments = colorEnabled ? &color : nullptr;
+            blend.attachmentCount = static_cast<std::uint32_t>(blendAttachments.size());
+            blend.pAttachments = blendAttachments.data();
             const VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT,
                                                     VK_DYNAMIC_STATE_SCISSOR};
             VkPipelineDynamicStateCreateInfo dynamic{
@@ -1702,8 +1714,8 @@ namespace Eugenix::Vulkan
             dynamic.pDynamicStates = dynamicStates;
             VkPipelineRenderingCreateInfo rendering{
                 VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-            rendering.colorAttachmentCount = colorEnabled ? 1 : 0;
-            rendering.pColorAttachmentFormats = colorEnabled ? &colorFormat : nullptr;
+            rendering.colorAttachmentCount = static_cast<std::uint32_t>(colorFormats.size());
+            rendering.pColorAttachmentFormats = colorFormats.data();
             rendering.depthAttachmentFormat =
                 depthEnabled ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_UNDEFINED;
 

@@ -29,6 +29,9 @@ namespace Eugenix
             std::unique_ptr<RHI::Texture> depth;
             std::unique_ptr<RHI::Texture> ambientRaw;
             std::unique_ptr<RHI::Texture> ambientVisibility;
+            std::unique_ptr<RHI::Texture> reflectionSource;
+            std::unique_ptr<RHI::Texture> reflectionSurface;
+            std::unique_ptr<RHI::Texture> reflectionSpecular;
             std::unique_ptr<RHI::Texture> sceneColor;
             std::unique_ptr<RHI::Texture> bloom;
             std::unique_ptr<RHI::Texture> bloomScratch;
@@ -36,6 +39,7 @@ namespace Eugenix
             std::unique_ptr<RHI::BindingSet> depthInput;
             std::unique_ptr<RHI::BindingSet> ambientFilterInput;
             std::unique_ptr<RHI::BindingSet> lightingInput;
+            std::unique_ptr<RHI::BindingSet> reflectionInput;
             std::unique_ptr<RHI::BindingSet> bloomInput;
             std::unique_ptr<RHI::BindingSet> bloomScratchInput;
             std::unique_ptr<RHI::BindingSet> compositeInput;
@@ -54,8 +58,7 @@ namespace Eugenix
             bool exposureSamplePending = false;
             std::vector<ObjectResources> objects;
             ObjectResources lightMarker;
-            ObjectResources skybox;
-            ObjectResources ssao;
+            ObjectResources camera;
         };
 
         struct SampledTexture
@@ -113,6 +116,7 @@ namespace Eugenix
         std::unique_ptr<RHI::GraphicsPipeline> sceneDepthPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> ssaoPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> ssaoFilterPipeline_;
+        std::unique_ptr<RHI::GraphicsPipeline> ssrPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> shadowPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> pointShadowPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> lightMarkerPipeline_;
@@ -131,6 +135,7 @@ namespace Eugenix
         std::unique_ptr<RHI::BindingLayout> materialLayout_;
         std::unique_ptr<RHI::BindingLayout> shadowLayout_;
         std::unique_ptr<RHI::BindingLayout> texturePairLayout_;
+        std::unique_ptr<RHI::BindingLayout> reflectionLayout_;
         std::unique_ptr<RHI::BindingLayout> exposureLayout_;
         std::unique_ptr<RHI::BindingLayout> objectLayout_;
         SampledTexture environmentSource_;
