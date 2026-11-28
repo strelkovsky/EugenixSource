@@ -36,8 +36,14 @@ namespace Eugenix
     inline constexpr float DemoCameraPitch = 0.38f;
 
     inline constexpr RHI::Extent2D DemoShadowExtent{2048, 2048};
+    inline constexpr RHI::Extent2D DemoPointShadowGrid{3, 2};
+    inline constexpr RHI::Extent2D DemoPointShadowFaceExtent{512, 512};
+    inline constexpr RHI::Extent2D DemoPointShadowExtent{
+        .width = DemoPointShadowGrid.width * DemoPointShadowFaceExtent.width,
+        .height = DemoPointShadowGrid.height * DemoPointShadowFaceExtent.height};
+
     inline constexpr std::array<float, 4> DemoLightDirection{-0.52f, 1.10f, 0.22f, 0.0f};
-    inline constexpr std::array<float, 4> DemoPointLightColorIntensity{1.0f, 0.55f, 0.25f, 2.10f};
+    inline constexpr std::array<float, 4> DemoPointLightColorIntensity{1.0f, 0.55f, 0.25f, 4.5f};
 
     inline const std::array<float, 16> DemoLightViewProjection = []
     {
@@ -150,9 +156,9 @@ namespace Eugenix
         const float cosine = std::cos(angle);
         const float sine = std::sin(angle);
         return {DemoCubePosition[0] + startX * cosine - startZ * sine,
-                DemoCubePosition[1] + 0.04f + 0.22f * sine,
+                DemoCubePosition[1] + 1.10f + 0.22f * sine,
                 DemoCubePosition[2] + startX * sine + startZ * cosine,
-                3.90f};
+                5.40f};
     }
 
     inline SceneUniforms MakeSceneUniforms(const SceneBox& box,

@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "point_shadow.glsl"
 
 layout(location = 0) flat in vec3 viewNormal;
 layout(location = 1) in vec2 textureCoordinate;
@@ -9,11 +11,13 @@ layout(location = 5) flat in vec3 materialTint;
 layout(location = 6) in vec4 lightClipPosition;
 layout(location = 7) flat in vec4 viewPointLightPositionRange;
 layout(location = 8) flat in vec4 pointLightColorIntensity;
+layout(location = 9) in vec3 fromPointLight;
+layout(location = 10) flat in vec3 worldNormal;
 layout(set = 0, binding = 0) uniform sampler2D colorTexture;
 // Каналы карты нормалей хранят компоненты вектора. Читаем их без преобразования sRGB.
 layout(set = 2, binding = 0) uniform sampler2D normalTexture;
-// Первая текстура хранит свойства материала в RGBA, вторая — глубину с позиции света.
-layout(set = 3, binding = 0) uniform sampler2D materialAndShadow[2];
+// Свойства материала в RGBA, карта направленного света и атлас точечного света.
+layout(set = 3, binding = 0) uniform sampler2D materialAndShadows[3];
 layout(location = 0) out vec4 outColor;
 
 float ShadowVisibility(vec4 lightClip, float facingLight)
@@ -26,7 +30,7 @@ float ShadowVisibility(vec4 lightClip, float facingLight)
 
     // Смещение уменьшает ложное самозатенение, особенно при скользящем свете.
     float bias = mix(0.0014, 0.00036, clamp(facingLight, 0.0, 1.0));
-    ivec2 size = textureSize(materialAndShadow[1], 0);
+    ivec2 size = textureSize(materialAndShadows[1], 0);
     ivec2 center = ivec2(uv * vec2(size));
     float lit = 0.0;
     // Сравниваем девять соседних отсчётов и усредняем результат для мягкого края.
@@ -35,8 +39,46 @@ float ShadowVisibility(vec4 lightClip, float facingLight)
         for (int x = -1; x <= 1; ++x)
         {
             ivec2 texel = clamp(center + ivec2(x, y), ivec2(0), size - 1);
-            float nearestDepth = texelFetch(materialAndShadow[1], texel, 0).r;
+            float nearestDepth = texelFetch(materialAndShadows[1], texel, 0).r;
             lit += projected.z - bias <= nearestDepth ? 1.0 : 0.0;
+        }
+    }
+    return lit / 9.0;
+}
+
+float PointShadowVisibility(vec3 lightOffset, vec3 receiverNormal, float range)
+{
+    int face = PointShadowFace(lightOffset);
+    vec3 facePosition = PointShadowFaceSpace(lightOffset, face);
+    if (facePosition.z <= pointShadowNear)
+        return 1.0;
+
+    ivec2 size = textureSize(materialAndShadows[2], 0) / pointShadowGrid;
+    ivec2 tile = ivec2(face % pointShadowGrid.x, face / pointShadowGrid.x) * size;
+    vec2 uv = facePosition.xy * (pointShadowProjectionScale * 0.5 / facePosition.z) + 0.5;
+    ivec2 center = ivec2(uv * vec2(size));
+    vec3 faceNormal = PointShadowFaceSpace(normalize(receiverNormal), face);
+    float planeDistance = dot(faceNormal, facePosition);
+
+    float lit = 0.0;
+    for (int y = -1; y <= 1; ++y)
+    {
+        for (int x = -1; x <= 1; ++x)
+        {
+            ivec2 texel = clamp(center + ivec2(x, y), ivec2(0), size - 1);
+            // Пересекаем луч отсчёта с плоскостью поверхности. Это убирает полосы на наклонном полу.
+            vec2 sampleUV = (vec2(texel) + 0.5) / vec2(size);
+            vec3 ray = vec3((sampleUV * 2.0 - 1.0) / pointShadowProjectionScale, 1.0);
+            float slope = dot(faceNormal, ray);
+            float receiverDepth = facePosition.z;
+            if (slope < -0.02)
+                receiverDepth = clamp(planeDistance / slope, facePosition.z - 0.06, facePosition.z + 0.06);
+
+            // Небольшой отступ в единицах сцены компенсирует погрешность глубины.
+            receiverDepth = max(receiverDepth - 0.009, pointShadowNear);
+            float reference = PointShadowClipDepth(receiverDepth, range) / receiverDepth;
+            float nearestDepth = texelFetch(materialAndShadows[2], tile + texel, 0).r;
+            lit += reference <= nearestDepth ? 1.0 : 0.0;
         }
     }
     return lit / 9.0;
@@ -73,7 +115,7 @@ void main()
     vec3 toDirectionalLight = normalize(viewLightDirection);
     // В координатах камеры её позиция совпадает с началом отсчёта.
     vec3 toCamera = normalize(-viewPosition);
-    vec4 reflection = texture(materialAndShadow[0], textureCoordinate);
+    vec4 reflection = texture(materialAndShadows[0], textureCoordinate);
     vec4 albedo = texture(colorTexture, textureCoordinate);
     albedo.rgb *= materialTint;
 
@@ -99,10 +141,15 @@ void main()
         float fade = 1.0 - distanceSquared / rangeSquared;
         float attenuation = fade * fade / (1.0 + distanceSquared);
         vec3 toPointLight = pointOffset * inversesqrt(max(distanceSquared, 0.000001));
-        // Тёплый цвет источника окрашивает и подсветку плиток, и отражённый блик.
-        vec3 radiance = pointLightColorIntensity.rgb * (pointLightColorIntensity.w * attenuation);
-        lighting += DirectLighting(normal, toPointLight, toCamera, shininess,
-                                   diffuseColor, specularColor) * radiance;
+        if (dot(geometricNormal, toPointLight) > 0.0)
+        {
+            float pointVisibility = PointShadowVisibility(fromPointLight, worldNormal,
+                                                           viewPointLightPositionRange.w);
+            // Атлас ослабляет только подсветку и блик от точечного источника.
+            vec3 radiance = pointLightColorIntensity.rgb * (pointLightColorIntensity.w * attenuation);
+            lighting += DirectLighting(normal, toPointLight, toCamera, shininess,
+                                       diffuseColor, specularColor) * radiance * pointVisibility;
+        }
     }
     outColor = vec4(lighting, albedo.a);
 }

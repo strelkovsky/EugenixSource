@@ -658,17 +658,22 @@ namespace Eugenix::Vulkan
                 rendering = false;
             }
 
-            void SetViewportAndScissor(RHI::Extent2D extent) override
+            void SetViewportAndScissor(RHI::Extent2D extent, RHI::Offset2D offset) override
             {
                 if (!rendering || !extent.width || !extent.height)
                     throw std::logic_error("Invalid viewport or rendering state");
-                VkViewport viewport{0.0f,
-                                    0.0f,
+                if (static_cast<std::uint64_t>(offset.x) + extent.width > INT32_MAX ||
+                    static_cast<std::uint64_t>(offset.y) + extent.height > INT32_MAX)
+                    throw std::out_of_range("Scissor coordinates exceed the Vulkan range");
+                VkViewport viewport{static_cast<float>(offset.x),
+                                    static_cast<float>(offset.y),
                                     static_cast<float>(extent.width),
                                     static_cast<float>(extent.height),
                                     0.0f,
                                     1.0f};
-                VkRect2D scissor{{0, 0}, {extent.width, extent.height}};
+                VkRect2D scissor{
+                    {static_cast<std::int32_t>(offset.x), static_cast<std::int32_t>(offset.y)},
+                    {extent.width, extent.height}};
                 vkCmdSetViewport(buffer, 0, 1, &viewport);
                 vkCmdSetScissor(buffer, 0, 1, &scissor);
                 viewportSet = true;
@@ -928,7 +933,8 @@ namespace Eugenix::Vulkan
 
             void DrawIndexed(std::uint32_t indexCount,
                              std::uint32_t firstIndex,
-                             std::int32_t vertexOffset) override
+                             std::int32_t vertexOffset,
+                             std::uint32_t firstInstance) override
             {
                 ValidateDraw();
                 if (!indexBufferBound)
@@ -936,7 +942,7 @@ namespace Eugenix::Vulkan
                 if (!indexCount || firstIndex > indexCapacity ||
                     indexCount > indexCapacity - firstIndex)
                     throw std::out_of_range("DrawIndexed index range exceeds the buffer");
-                vkCmdDrawIndexed(buffer, indexCount, 1, firstIndex, vertexOffset, 0);
+                vkCmdDrawIndexed(buffer, indexCount, 1, firstIndex, vertexOffset, firstInstance);
             }
         };
 

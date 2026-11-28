@@ -8,6 +8,9 @@
 #include "cube_vert.hpp"
 #include "cube_frag.hpp"
 #include "shadow_vert.hpp"
+#include "point_shadow_vert.hpp"
+#include "light_marker_vert.hpp"
+#include "light_marker_frag.hpp"
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -177,7 +180,7 @@ namespace Eugenix
             PrepareTexture(reflection, RHI::Format::RGBA8_UNorm, "Cube reflection maps");
         objectLayout_ = context_.device->CreateBindingLayout(
             {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Vertex});
-        materialAndShadowLayout_ = context_.device->CreateBindingLayout({.descriptorCount = 2});
+        materialAndShadowsLayout_ = context_.device->CreateBindingLayout({.descriptorCount = 3});
         shadowSampler_ = context_.device->CreateSampler(
             {RHI::Filter::Nearest, RHI::Filter::Nearest, RHI::AddressMode::ClampToEdge});
         albedoBindings_ = context_.device->CreateBindingSet(
@@ -188,6 +191,10 @@ namespace Eugenix
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::shadow_vert});
         shadowPipeline_ = context_.device->CreateGraphicsPipeline(
             MakeShadowPipelineDesc(*shadowShader, *objectLayout_));
+        const auto pointShadowShader =
+            context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::point_shadow_vert});
+        pointShadowPipeline_ = context_.device->CreateGraphicsPipeline(
+            MakeShadowPipelineDesc(*pointShadowShader, *objectLayout_));
         previousFrameTime_ = std::chrono::steady_clock::now();
         animationSeconds_ = 0.0f;
         cameraYaw_ = DemoCameraYaw;
@@ -242,11 +249,13 @@ namespace Eugenix
             }
         }
         pipeline_.reset();
+        lightMarkerPipeline_.reset();
         shadowPipeline_.reset();
+        pointShadowPipeline_.reset();
         frames_.clear();
         normalBindings_.reset();
         albedoBindings_.reset();
-        materialAndShadowLayout_.reset();
+        materialAndShadowsLayout_.reset();
         objectLayout_.reset();
         reflectionMap_ = {};
         normalMap_ = {};
@@ -311,7 +320,17 @@ namespace Eugenix
                                      format,
                                      *textureLayout_,
                                      *objectLayout_,
-                                     *materialAndShadowLayout_));
+                                     *materialAndShadowsLayout_));
+            const auto markerVertex = context_.device->CreateShader(
+                {RHI::ShaderStage::Vertex, Shaders::light_marker_vert});
+            const auto markerFragment = context_.device->CreateShader(
+                {RHI::ShaderStage::Fragment, Shaders::light_marker_frag});
+            lightMarkerPipeline_ =
+                context_.device->CreateGraphicsPipeline({.vertexShader = markerVertex.get(),
+                                                         .fragmentShader = markerFragment.get(),
+                                                         .colorFormat = format,
+                                                         .bindingLayouts = {objectLayout_.get()},
+                                                         .depthFormat = RHI::Format::D32_Float});
             pipelineFormat_ = format;
         }
         const auto extent = target.GetDesc().extent;
@@ -338,13 +357,20 @@ namespace Eugenix
                  .format = RHI::Format::D32_Float,
                  .debugName = "Directional light shadow map",
                  .usage = RHI::TextureUsage::DepthAttachment | RHI::TextureUsage::Sampled});
-            const std::array<RHI::SampledTextureBinding, 2> textures{{
+            auto pointShadowDepth = context_.device->CreateTexture(
+                {.extent = DemoPointShadowExtent,
+                 .format = RHI::Format::D32_Float,
+                 .debugName = "Point light shadow atlas",
+                 .usage = RHI::TextureUsage::DepthAttachment | RHI::TextureUsage::Sampled});
+            const std::array<RHI::SampledTextureBinding, 3> textures{{
                 {reflectionMap_.texture.get(), sampler_.get()},
                 {shadowDepth.get(), shadowSampler_.get()},
+                {pointShadowDepth.get(), shadowSampler_.get()},
             }};
-            resources.materialAndShadow = context_.device->CreateBindingSet(
-                {.layout = materialAndShadowLayout_.get(), .sampledTextures = textures});
+            resources.materialAndShadows = context_.device->CreateBindingSet(
+                {.layout = materialAndShadowsLayout_.get(), .sampledTextures = textures});
             resources.shadowDepth = std::move(shadowDepth);
+            resources.pointShadowDepth = std::move(pointShadowDepth);
             shadowBefore = RHI::ResourceState::Undefined;
         }
 
@@ -392,27 +418,51 @@ namespace Eugenix
         UploadTexture(commands, albedo_);
         UploadTexture(commands, normalMap_);
         UploadTexture(commands, reflectionMap_);
-        const auto drawScene = [&](std::uint32_t objectSet)
+        const auto bindSceneGeometry = [&]
         {
             commands.BindVertexBuffer(0, *vertexBuffer_);
             commands.BindIndexBuffer(*indexBuffer_, RHI::IndexType::UInt32);
+        };
+        const auto drawScene = [&](std::uint32_t objectSet, std::uint32_t firstInstance = 0)
+        {
             for (const auto& object : resources.objects)
             {
                 commands.BindResourceSet(objectSet, *object.bindings);
-                commands.DrawIndexed(static_cast<std::uint32_t>(CubeIndices.size()));
+                commands.DrawIndexed(
+                    static_cast<std::uint32_t>(CubeIndices.size()), 0, 0, firstInstance);
             }
         };
+        const auto beginShadowPass = [&](RHI::Texture& map, RHI::GraphicsPipeline& pipeline)
+        {
+            commands.Barrier(
+                RHI::TextureBarrier{&map, shadowBefore, RHI::ResourceState::DepthWrite});
+            commands.BeginDepthRendering({.texture = &map, .store = true});
+            commands.BindPipeline(pipeline);
+            bindSceneGeometry();
+        };
+        const auto endShadowPass = [&](RHI::Texture& map)
+        {
+            commands.EndRendering();
+            commands.Barrier(RHI::TextureBarrier{
+                &map, RHI::ResourceState::DepthWrite, RHI::ResourceState::ShaderResource});
+        };
 
-        commands.Barrier(RHI::TextureBarrier{
-            resources.shadowDepth.get(), shadowBefore, RHI::ResourceState::DepthWrite});
-        commands.BeginDepthRendering({.texture = resources.shadowDepth.get(), .store = true});
+        beginShadowPass(*resources.shadowDepth, *shadowPipeline_);
         commands.SetViewportAndScissor(DemoShadowExtent);
-        commands.BindPipeline(*shadowPipeline_);
         drawScene(0);
-        commands.EndRendering();
-        commands.Barrier(RHI::TextureBarrier{resources.shadowDepth.get(),
-                                             RHI::ResourceState::DepthWrite,
-                                             RHI::ResourceState::ShaderResource});
+        endShadowPass(*resources.shadowDepth);
+
+        beginShadowPass(*resources.pointShadowDepth, *pointShadowPipeline_);
+        for (std::uint32_t face = 0; face < DemoPointShadowGrid.width * DemoPointShadowGrid.height;
+             ++face)
+        {
+            const RHI::Offset2D tile{
+                (face % DemoPointShadowGrid.width) * DemoPointShadowFaceExtent.width,
+                (face / DemoPointShadowGrid.width) * DemoPointShadowFaceExtent.height};
+            commands.SetViewportAndScissor(DemoPointShadowFaceExtent, tile);
+            drawScene(0, face);
+        }
+        endShadowPass(*resources.pointShadowDepth);
 
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::Undefined, RHI::ResourceState::RenderTarget});
@@ -423,8 +473,13 @@ namespace Eugenix
         commands.BindPipeline(*pipeline_);
         commands.BindResourceSet(0, *albedoBindings_);
         commands.BindResourceSet(2, *normalBindings_);
-        commands.BindResourceSet(3, *resources.materialAndShadow);
+        commands.BindResourceSet(3, *resources.materialAndShadows);
+        bindSceneGeometry();
         drawScene(1);
+
+        commands.BindPipeline(*lightMarkerPipeline_);
+        commands.BindResourceSet(0, *resources.objects.front().bindings);
+        commands.Draw(24 * 3);
         commands.EndRendering();
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::RenderTarget, RHI::ResourceState::Present});

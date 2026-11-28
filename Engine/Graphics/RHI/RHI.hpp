@@ -87,6 +87,12 @@ namespace Eugenix::RHI
         std::uint32_t height = 0;
     };
 
+    struct Offset2D
+    {
+        std::uint32_t x = 0;
+        std::uint32_t y = 0;
+    };
+
     constexpr std::uint32_t GetMipLevelCount(Extent2D extent) noexcept
     {
         return std::bit_width(std::max(extent.width, extent.height));
@@ -317,7 +323,7 @@ namespace Eugenix::RHI
         virtual void BeginRendering(Texture&, ClearColor, DepthAttachment depth = {}) = 0;
         virtual void BeginDepthRendering(DepthAttachment depth) = 0;
         virtual void EndRendering() = 0;
-        virtual void SetViewportAndScissor(Extent2D extent) = 0;
+        virtual void SetViewportAndScissor(Extent2D extent, Offset2D offset = {}) = 0;
         virtual void BindPipeline(GraphicsPipeline&) = 0;
         virtual void BindResourceSet(std::uint32_t setIndex, BindingSet&) = 0;
         virtual void BindVertexBuffer(std::uint32_t binding, Buffer&, std::uint64_t offset = 0) = 0;
@@ -347,10 +353,11 @@ namespace Eugenix::RHI
         virtual void Draw(std::uint32_t vertexCount, std::uint32_t firstVertex = 0) = 0;
         // firstIndex is measured in indices; vertexOffset is added to each index.
         // The caller must ensure the resulting indices refer to valid vertex data.
-        // DrawIndexed currently renders one instance.
+        // DrawIndexed renders one instance with the specified instance index.
         virtual void DrawIndexed(std::uint32_t indexCount,
                                  std::uint32_t firstIndex = 0,
-                                 std::int32_t vertexOffset = 0) = 0;
+                                 std::int32_t vertexOffset = 0,
+                                 std::uint32_t firstInstance = 0) = 0;
         virtual void Barrier(const TextureBarrier&) = 0;
         virtual void Barrier(const BufferBarrier&) = 0;
     };

@@ -39,15 +39,20 @@ if(EUGENIX_BUILD_APP)
     target_link_libraries(EugenixImages PUBLIC EugenixRHI)
 
     find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
-    foreach(SHADER IN ITEMS triangle.vert triangle.frag cube.vert cube.frag shadow.vert)
+    foreach(SHADER IN ITEMS triangle.vert triangle.frag cube.vert cube.frag shadow.vert
+                            point_shadow.vert light_marker.vert light_marker.frag)
         string(REPLACE "." "_" SHADER_NAME "${SHADER}")
         set(SPIRV_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER}.spv")
         set(HEADER_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER_NAME}.hpp")
+        set(SHADER_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${SHADER}")
+        if(SHADER STREQUAL "cube.frag" OR SHADER STREQUAL "point_shadow.vert")
+            list(APPEND SHADER_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/point_shadow.glsl")
+        endif()
         add_custom_command(OUTPUT "${HEADER_FILE}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
             COMMAND Vulkan::glslc --target-env=vulkan1.3 "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${SHADER}" -o "${SPIRV_FILE}"
             COMMAND ${CMAKE_COMMAND} "-DINPUT=${SPIRV_FILE}" "-DOUTPUT=${HEADER_FILE}" "-DNAME=${SHADER_NAME}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${SHADER}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake" Vulkan::glslc
+            DEPENDS ${SHADER_DEPENDS} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake" Vulkan::glslc
             BYPRODUCTS "${SPIRV_FILE}" VERBATIM)
         list(APPEND EUGENIX_SHADER_HEADERS "${HEADER_FILE}")
     endforeach()

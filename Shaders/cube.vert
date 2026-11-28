@@ -16,6 +16,8 @@ layout(location = 5) flat out vec3 materialTint;
 layout(location = 6) out vec4 lightClipPosition;
 layout(location = 7) flat out vec4 viewPointLightPositionRange;
 layout(location = 8) flat out vec4 pointLightColorIntensity;
+layout(location = 9) out vec3 fromPointLight;
+layout(location = 10) flat out vec3 worldNormal;
 
 layout(std140, set = 1, binding = 0) uniform SceneObject
 {
@@ -39,11 +41,12 @@ void main()
     lightClipPosition = object.lightViewProjection * worldPoint;
 
     mat3 viewRotation = mat3(object.view);
-    mat3 modelView = viewRotation * mat3(object.model);
+    mat3 model = mat3(object.model);
     // Нормаль преобразуем обратной транспонированной матрицей, чтобы учесть разный масштаб по осям.
-    viewNormal = transpose(inverse(modelView)) * normal;
+    worldNormal = transpose(inverse(model)) * normal;
+    viewNormal = viewRotation * worldNormal;
     // Тангент направлен вдоль поверхности, поэтому к нему применяем обычное преобразование.
-    viewTangent = vec4(modelView * tangent.xyz, tangent.w);
+    viewTangent = vec4(viewRotation * (model * tangent.xyz), tangent.w);
     viewPosition = point.xyz;
     // Переводим направление неподвижного света из мировых координат в координаты камеры.
     viewLightDirection = viewRotation * normalize(object.lightDirection.xyz);
@@ -51,6 +54,7 @@ void main()
     vec3 viewPointLightPosition = (object.view * vec4(object.pointLightPositionRange.xyz, 1.0)).xyz;
     viewPointLightPositionRange = vec4(viewPointLightPosition, object.pointLightPositionRange.w);
     pointLightColorIntensity = object.pointLightColorIntensity;
+    fromPointLight = worldPoint.xyz - object.pointLightPositionRange.xyz;
     textureCoordinate = uv * object.surface.w;
     materialTint = object.surface.rgb;
 }
