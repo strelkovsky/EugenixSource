@@ -1,10 +1,12 @@
 #include "Graphics/Vulkan/VulkanBackend.hpp"
 #include "Graphics/TriangleGeometry.hpp"
+#include "Graphics/ImageLoader.hpp"
 #include <SDL3/SDL.h>
 #include "triangle_vert.hpp"
 #include "triangle_frag.hpp"
 #include <iostream>
 #include <cstring>
+#include <string>
 #include <array>
 #include <span>
 #include <stdexcept>
@@ -118,28 +120,47 @@ int main()
         };
         auto index16 = createIndexBuffers(std::as_bytes(std::span(indices16)));
         auto index32 = createIndexBuffers(std::as_bytes(std::span(indices32)));
-        auto texture = context.device->CreateTexture(
-            {{Eugenix::TriangleTextureWidth, Eugenix::TriangleTextureHeight},
-             Eugenix::RHI::Format::RGBA8_UNorm,
-             "Smoke texture",
-             Eugenix::RHI::TextureUsage::Sampled | Eugenix::RHI::TextureUsage::TransferDst |
-                 Eugenix::RHI::TextureUsage::TransferSrc});
-        auto textureStaging = context.device->CreateBuffer({sizeof(Eugenix::TriangleTexturePixels),
+        const char* basePath = SDL_GetBasePath();
+        if (!basePath)
+            throw std::runtime_error(SDL_GetError());
+        const auto image = Eugenix::LoadImage(
+            std::filesystem::path(std::u8string(basePath, basePath + std::strlen(basePath))) /
+            "Assets" / "checker.png");
+        if (image.extent.width != 130 || image.extent.height != 98)
+            throw std::runtime_error("Image loader did not preserve the fixture dimensions");
+
+        const auto mipLevels = Eugenix::RHI::GetMipLevelCount(image.extent);
+        if (mipLevels != 8)
+            throw std::runtime_error("Expected eight mip levels for the NPOT fixture");
+        auto texture =
+            context.device->CreateTexture({.extent = image.extent,
+                                           .format = Eugenix::RHI::Format::RGBA8_SRGB,
+                                           .debugName = "Smoke texture",
+                                           .usage = Eugenix::RHI::TextureUsage::Sampled |
+                                                    Eugenix::RHI::TextureUsage::TransferDst |
+                                                    Eugenix::RHI::TextureUsage::TransferSrc,
+                                           .mipLevels = mipLevels});
+        auto textureStaging = context.device->CreateBuffer({image.pixels.size(),
                                                             Eugenix::RHI::BufferUsage::TransferSrc,
                                                             Eugenix::RHI::MemoryUsage::CPUToGPU,
                                                             "Texture upload"});
-        auto textureReadback = context.device->CreateBuffer({sizeof(Eugenix::TriangleTexturePixels),
+        std::vector<std::size_t> mipOffsets(mipLevels + 1);
+        for (std::uint32_t level = 0; level < mipLevels; ++level)
+        {
+            const auto extent = Eugenix::RHI::GetMipExtent(image.extent, level);
+            mipOffsets[level + 1] = mipOffsets[level] + extent.width * extent.height * 4;
+        }
+        auto textureReadback = context.device->CreateBuffer({mipOffsets.back(),
                                                              Eugenix::RHI::BufferUsage::TransferDst,
                                                              Eugenix::RHI::MemoryUsage::GPUToCPU,
                                                              "Texture readback"});
-        std::memcpy(textureStaging->Map(),
-                    Eugenix::TriangleTexturePixels.data(),
-                    sizeof(Eugenix::TriangleTexturePixels));
-        textureStaging->Flush(0, sizeof(Eugenix::TriangleTexturePixels));
+        std::memcpy(textureStaging->Map(), image.pixels.data(), image.pixels.size());
+        textureStaging->Flush(0, image.pixels.size());
         textureStaging->Unmap();
-        auto sampler = context.device->CreateSampler({Eugenix::RHI::Filter::Nearest,
-                                                      Eugenix::RHI::Filter::Nearest,
-                                                      Eugenix::RHI::AddressMode::ClampToEdge});
+        auto sampler =
+            context.device->CreateSampler({.addressMode = Eugenix::RHI::AddressMode::ClampToEdge,
+                                           .mipFilter = Eugenix::RHI::Filter::Linear,
+                                           .maxLod = static_cast<float>(mipLevels - 1)});
         auto textureLayout = context.device->CreateBindingLayout({0});
         auto textureBindings =
             context.device->CreateBindingSet({textureLayout.get(), texture.get(), sampler.get()});
@@ -222,10 +243,13 @@ int main()
                                               Eugenix::RHI::ResourceState::CopyDestination});
                     frame->commands->CopyBufferToTexture(*textureStaging, *texture);
                     textureStaging.reset();
+                    frame->commands->GenerateMipmaps(*texture);
                     frame->commands->Barrier({texture.get(),
-                                              Eugenix::RHI::ResourceState::CopyDestination,
+                                              Eugenix::RHI::ResourceState::ShaderResource,
                                               Eugenix::RHI::ResourceState::CopySource});
-                    frame->commands->CopyTextureToBuffer(*texture, *textureReadback);
+                    for (std::uint32_t level = 0; level < mipLevels; ++level)
+                        frame->commands->CopyTextureToBuffer(
+                            *texture, *textureReadback, mipOffsets[level], level);
                     frame->commands->Barrier({textureReadback.get(),
                                               Eugenix::RHI::ResourceState::CopyDestination,
                                               Eugenix::RHI::ResourceState::HostRead});
@@ -370,12 +394,23 @@ int main()
                     };
                     checkIndices(index16, std::as_bytes(std::span(indices16)));
                     checkIndices(index32, std::as_bytes(std::span(indices32)));
-                    const auto* textureData = textureReadback->Map();
-                    textureReadback->Invalidate(0, sizeof(Eugenix::TriangleTexturePixels));
-                    if (std::memcmp(textureData,
-                                    Eugenix::TriangleTexturePixels.data(),
-                                    sizeof(Eugenix::TriangleTexturePixels)) != 0)
-                        throw std::runtime_error("Texture staging copy did not preserve pixels");
+                    const auto* textureData =
+                        static_cast<const std::uint8_t*>(textureReadback->Map());
+                    textureReadback->Invalidate(0, mipOffsets.back());
+                    if (std::memcmp(textureData, image.pixels.data(), image.pixels.size()) != 0)
+                        throw std::runtime_error(
+                            "Texture staging copy did not preserve the base level");
+                    for (std::size_t i = mipOffsets[1]; i < mipOffsets.back(); i += 4)
+                    {
+                        // The fixture has constant blue and alpha channels at every position.
+                        if (textureData[i + 2] < 158 || textureData[i + 2] > 162 ||
+                            textureData[i + 3] != 255)
+                            throw std::runtime_error(
+                                "Generated mip contains unexpected pixel data");
+                    }
+                    const auto last = mipOffsets[mipLevels - 1];
+                    if (textureData[last] <= 25 || textureData[last] >= 245)
+                        throw std::runtime_error("Last mip did not blend the two checker colors");
                     textureReadback->Unmap();
                     textureReadback.reset();
                     uploadPending = false;

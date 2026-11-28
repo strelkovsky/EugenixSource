@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -84,6 +86,17 @@ namespace Eugenix::RHI
         std::uint32_t height = 0;
     };
 
+    constexpr std::uint32_t GetMipLevelCount(Extent2D extent) noexcept
+    {
+        return std::bit_width(std::max(extent.width, extent.height));
+    }
+
+    // The caller supplies a level within the texture's mip chain.
+    constexpr Extent2D GetMipExtent(Extent2D extent, std::uint32_t level) noexcept
+    {
+        return {std::max(1u, extent.width >> level), std::max(1u, extent.height >> level)};
+    }
+
     struct BufferDesc
     {
         std::uint64_t size = 0;
@@ -105,13 +118,14 @@ namespace Eugenix::RHI
                                          static_cast<std::uint32_t>(b));
     }
 
-    // Initial textures are 2D RGBA8, with one mip and one array layer.
+    // Initial textures are 2D RGBA8, with one array layer.
     struct TextureDesc
     {
         Extent2D extent;
         Format format = Format::Undefined;
         std::string debugName;
         TextureUsage usage = TextureUsage::Sampled;
+        std::uint32_t mipLevels = 1;
     };
 
     class Resource
@@ -160,6 +174,8 @@ namespace Eugenix::RHI
         Filter minFilter = Filter::Linear;
         Filter magFilter = Filter::Linear;
         AddressMode addressMode = AddressMode::Repeat;
+        Filter mipFilter = Filter::Nearest;
+        float maxLod = 0.0f;
     };
 
     class Sampler : public Resource
@@ -243,6 +259,8 @@ namespace Eugenix::RHI
         Texture* texture = nullptr;
         ResourceState before = ResourceState::Undefined;
         ResourceState after = ResourceState::ShaderResource;
+        std::uint32_t baseMipLevel = 0;
+        std::uint32_t levelCount = 0; // Zero covers all remaining levels.
     };
 
     struct BufferBarrier
@@ -281,14 +299,19 @@ namespace Eugenix::RHI
                                 std::uint64_t size,
                                 std::uint64_t sourceOffset = 0,
                                 std::uint64_t destinationOffset = 0) = 0;
-        // Copies the entire tightly packed, single-mip RGBA8 texture. Buffer
+        // Copies one entire tightly packed RGBA8 mip level. Buffer
         // offsets must be four-byte aligned; the caller supplies image barriers.
         virtual void CopyBufferToTexture(Buffer& source,
                                          Texture& destination,
-                                         std::uint64_t sourceOffset = 0) = 0;
+                                         std::uint64_t sourceOffset = 0,
+                                         std::uint32_t mipLevel = 0) = 0;
         virtual void CopyTextureToBuffer(Texture& source,
                                          Buffer& destination,
-                                         std::uint64_t destinationOffset = 0) = 0;
+                                         std::uint64_t destinationOffset = 0,
+                                         std::uint32_t mipLevel = 0) = 0;
+        // Requires Sampled, TransferSrc and TransferDst usage. All levels must be
+        // in CopyDestination with level zero populated. Leaves all in ShaderResource.
+        virtual void GenerateMipmaps(Texture&) = 0;
         virtual void Draw(std::uint32_t vertexCount, std::uint32_t firstVertex = 0) = 0;
         // firstIndex is measured in indices; vertexOffset is added to each index.
         // The caller must ensure the resulting indices refer to valid vertex data.

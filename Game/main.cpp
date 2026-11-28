@@ -2,16 +2,24 @@
 #include "Graphics/Vulkan/VulkanRenderer.hpp"
 #include "Platform/SDLPlatform.hpp"
 #include <exception>
+#include <filesystem>
 #include <iostream>
-int main()
+int main(int argc, char** argv)
 {
     try
     {
+        if (argc > 2)
+        {
+            std::cerr << "Usage: Eugenix [texture-file]\n";
+            return 1;
+        }
+
         Eugenix::Application app;
         auto& systems = app.GetSystems();
         systems.Register<Eugenix::IPlatform, Eugenix::SDLPlatform>(
             Eugenix::WindowDesc{.flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN});
-        systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>();
+        systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>(
+            argc == 2 ? std::filesystem::path(argv[1]) : std::filesystem::path{});
         return app.Run();
     }
     catch (const std::exception& error)

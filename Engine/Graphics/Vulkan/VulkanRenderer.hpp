@@ -1,17 +1,21 @@
 #pragma once
 #include "Graphics/IRenderer.hpp"
 #include "VulkanBackend.hpp"
+#include <filesystem>
 namespace Eugenix
 {
     class VulkanRenderer final : public IRenderer
     {
     public:
+        explicit VulkanRenderer(std::filesystem::path texturePath = {});
+
         bool Initialize(SystemRegistry&) override;
         void Shutdown() noexcept override;
         void RenderFrame() override;
         void WaitIdle() override;
 
     private:
+        std::filesystem::path texturePath_;
         Vulkan::Context context_;
         std::unique_ptr<RHI::Shader> vertexShader_;
         std::unique_ptr<RHI::Shader> fragmentShader_;

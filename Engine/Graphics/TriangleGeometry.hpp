@@ -20,29 +20,6 @@ namespace Eugenix
 
     inline constexpr std::array<std::uint32_t, 3> TriangleIndices = {0, 1, 2};
 
-    inline constexpr std::uint32_t TriangleTextureWidth = 8;
-    inline constexpr std::uint32_t TriangleTextureHeight = 8;
-
-    constexpr auto MakeTriangleTexture()
-    {
-        std::array<std::uint8_t, TriangleTextureWidth * TriangleTextureHeight * 4> pixels{};
-        for (std::uint32_t y = 0; y < TriangleTextureHeight; ++y)
-        {
-            for (std::uint32_t x = 0; x < TriangleTextureWidth; ++x)
-            {
-                const auto offset = (y * TriangleTextureWidth + x) * 4;
-                const bool bright = ((x / 2) + (y / 2)) % 2 == 0;
-                pixels[offset] = bright ? 245 : 25;
-                pixels[offset + 1] = bright ? 185 : 115;
-                pixels[offset + 2] = bright ? 65 : 235;
-                pixels[offset + 3] = 255;
-            }
-        }
-        return pixels;
-    }
-
-    inline constexpr auto TriangleTexturePixels = MakeTriangleTexture();
-
     inline RHI::GraphicsPipelineDesc MakeTrianglePipelineDesc(RHI::Shader& vertex,
                                                               RHI::Shader& fragment,
                                                               RHI::Format format,

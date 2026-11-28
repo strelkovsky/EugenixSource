@@ -4,6 +4,7 @@
 #include <vulkan/vulkan.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -218,6 +219,7 @@ namespace Eugenix::Vulkan
             VkImage image = VK_NULL_HANDLE;
             VkImageView view = VK_NULL_HANDLE;
             std::shared_ptr<VulkanTextureStorage> storage;
+            bool supportsLinearBlit = false;
             const RHI::TextureDesc& GetDesc() const noexcept override
             {
                 return desc;
@@ -412,7 +414,13 @@ namespace Eugenix::Vulkan
                 barrier.image = texture->image;
                 barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                if (b.baseMipLevel >= texture->desc.mipLevels ||
+                    b.levelCount > texture->desc.mipLevels - b.baseMipLevel)
+                    throw std::out_of_range("Invalid texture mip range");
+                const auto levelCount =
+                    b.levelCount ? b.levelCount : texture->desc.mipLevels - b.baseMipLevel;
+                barrier.subresourceRange = {
+                    VK_IMAGE_ASPECT_COLOR_BIT, b.baseMipLevel, levelCount, 0, 1};
                 if (b.before == RHI::ResourceState::Undefined &&
                     b.after == RHI::ResourceState::RenderTarget)
                 {
@@ -433,45 +441,48 @@ namespace Eugenix::Vulkan
                     barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
                     barrier.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
                 }
-                else if (texture->storage && b.before == RHI::ResourceState::Undefined &&
-                         b.after == RHI::ResourceState::CopyDestination)
+                else if (texture->storage && b.after != RHI::ResourceState::Undefined)
                 {
-                    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-                    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
-                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-                    barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-                }
-                else if (texture->storage && b.before == RHI::ResourceState::CopyDestination &&
-                         b.after == RHI::ResourceState::ShaderResource)
-                {
-                    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-                    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-                    barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-                }
-                else if (texture->storage && b.before == RHI::ResourceState::CopyDestination &&
-                         b.after == RHI::ResourceState::CopySource)
-                {
-                    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-                    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-                    barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
-                }
-                else if (texture->storage && b.before == RHI::ResourceState::CopySource &&
-                         b.after == RHI::ResourceState::ShaderResource)
-                {
-                    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-                    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-                    barrier.srcAccessMask =
-                        VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
-                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-                    barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+                    struct ImageState
+                    {
+                        VkImageLayout layout;
+                        VkPipelineStageFlags2 stages;
+                        VkAccessFlags2 access;
+                    };
+
+                    auto state = [](RHI::ResourceState value) -> ImageState
+                    {
+                        switch (value)
+                        {
+                        case RHI::ResourceState::Undefined:
+                            return {VK_IMAGE_LAYOUT_UNDEFINED,
+                                    VK_PIPELINE_STAGE_2_NONE,
+                                    VK_ACCESS_2_NONE};
+                        case RHI::ResourceState::CopyDestination:
+                            return {VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                    VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                                    VK_ACCESS_2_TRANSFER_WRITE_BIT};
+                        case RHI::ResourceState::CopySource:
+                            // Include transfer writes when chaining layout transitions.
+                            return {VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                    VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                                    VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT};
+                        case RHI::ResourceState::ShaderResource:
+                            return {VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+                        default:
+                            throw std::invalid_argument("Unsupported Vulkan texture state");
+                        }
+                    };
+                    const auto before = state(b.before);
+                    const auto after = state(b.after);
+                    barrier.oldLayout = before.layout;
+                    barrier.newLayout = after.layout;
+                    barrier.srcStageMask = before.stages;
+                    barrier.srcAccessMask = before.access;
+                    barrier.dstStageMask = after.stages;
+                    barrier.dstAccessMask = after.access;
                 }
                 else
                     throw std::runtime_error("Unsupported Vulkan texture transition");
@@ -713,6 +724,7 @@ namespace Eugenix::Vulkan
             void CopyTexture(RHI::Buffer& bufferResource,
                              RHI::Texture& textureResource,
                              std::uint64_t offset,
+                             std::uint32_t mipLevel,
                              bool toTexture)
             {
                 auto* linear = dynamic_cast<VulkanBuffer*>(&bufferResource);
@@ -729,8 +741,10 @@ namespace Eugenix::Vulkan
                       static_cast<std::uint32_t>(textureUsage)))
                     throw std::invalid_argument(
                         "Invalid texture copy resources or rendering state");
-                const std::uint64_t bytes = static_cast<std::uint64_t>(texture->desc.extent.width) *
-                                            texture->desc.extent.height * 4;
+                if (mipLevel >= texture->desc.mipLevels)
+                    throw std::out_of_range("Invalid texture copy mip level");
+                const auto extent = RHI::GetMipExtent(texture->desc.extent, mipLevel);
+                const auto bytes = static_cast<std::uint64_t>(extent.width) * extent.height * 4;
                 if (offset % 4 != 0 || offset > linear->GetDesc().size ||
                     bytes > linear->GetDesc().size - offset)
                     throw std::invalid_argument("Invalid texture copy buffer range");
@@ -738,8 +752,8 @@ namespace Eugenix::Vulkan
                 retainedResources.push_back(texture->storage);
                 VkBufferImageCopy region{};
                 region.bufferOffset = offset;
-                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                region.imageExtent = {texture->desc.extent.width, texture->desc.extent.height, 1};
+                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mipLevel, 0, 1};
+                region.imageExtent = {extent.width, extent.height, 1};
                 if (toTexture)
                     vkCmdCopyBufferToImage(buffer,
                                            linear->storage->handle,
@@ -758,16 +772,75 @@ namespace Eugenix::Vulkan
 
             void CopyBufferToTexture(RHI::Buffer& source,
                                      RHI::Texture& destination,
-                                     std::uint64_t offset) override
+                                     std::uint64_t offset,
+                                     std::uint32_t mipLevel) override
             {
-                CopyTexture(source, destination, offset, true);
+                CopyTexture(source, destination, offset, mipLevel, true);
             }
 
             void CopyTextureToBuffer(RHI::Texture& source,
                                      RHI::Buffer& destination,
-                                     std::uint64_t offset) override
+                                     std::uint64_t offset,
+                                     std::uint32_t mipLevel) override
             {
-                CopyTexture(destination, source, offset, false);
+                CopyTexture(destination, source, offset, mipLevel, false);
+            }
+
+            void GenerateMipmaps(RHI::Texture& source) override
+            {
+                auto* texture = dynamic_cast<VulkanTexture*>(&source);
+                using RHI::ResourceState;
+                constexpr auto usage = static_cast<std::uint32_t>(RHI::TextureUsage::Sampled |
+                                                                  RHI::TextureUsage::TransferSrc |
+                                                                  RHI::TextureUsage::TransferDst);
+                if (rendering || !texture || texture->device != device || !texture->storage ||
+                    (static_cast<std::uint32_t>(texture->desc.usage) & usage) != usage)
+                    throw std::invalid_argument("Invalid texture for mipmap generation");
+
+                const auto levels = texture->desc.mipLevels;
+                if (levels > 1 && !texture->supportsLinearBlit)
+                    throw std::runtime_error("Texture format does not support linear mipmap blits");
+
+                auto extent = texture->desc.extent;
+                for (std::uint32_t level = 1; level < levels; ++level)
+                {
+                    const auto next = RHI::GetMipExtent(texture->desc.extent, level);
+                    Barrier(RHI::TextureBarrier{texture,
+                                                ResourceState::CopyDestination,
+                                                ResourceState::CopySource,
+                                                level - 1,
+                                                1});
+                    VkImageBlit region{};
+                    region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 1};
+                    region.srcOffsets[1] = {static_cast<std::int32_t>(extent.width),
+                                            static_cast<std::int32_t>(extent.height),
+                                            1};
+                    region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+                    region.dstOffsets[1] = {static_cast<std::int32_t>(next.width),
+                                            static_cast<std::int32_t>(next.height),
+                                            1};
+                    vkCmdBlitImage(buffer,
+                                   texture->image,
+                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   texture->image,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   1,
+                                   &region,
+                                   VK_FILTER_LINEAR);
+                    extent = next;
+                }
+
+                if (levels > 1)
+                    Barrier(RHI::TextureBarrier{texture,
+                                                ResourceState::CopySource,
+                                                ResourceState::ShaderResource,
+                                                0,
+                                                levels - 1});
+                Barrier(RHI::TextureBarrier{texture,
+                                            ResourceState::CopyDestination,
+                                            ResourceState::ShaderResource,
+                                            levels - 1,
+                                            1});
             }
 
             void Draw(std::uint32_t vertexCount, std::uint32_t firstVertex) override
@@ -1015,7 +1088,8 @@ namespace Eugenix::Vulkan
             constexpr auto known = static_cast<std::uint32_t>(RHI::TextureUsage::Sampled) |
                                    static_cast<std::uint32_t>(RHI::TextureUsage::TransferDst) |
                                    static_cast<std::uint32_t>(RHI::TextureUsage::TransferSrc);
-            if (!desc.extent.width || !desc.extent.height || !bits || (bits & ~known))
+            if (!desc.extent.width || !desc.extent.height || !desc.mipLevels ||
+                desc.mipLevels > RHI::GetMipLevelCount(desc.extent) || !bits || (bits & ~known))
                 throw std::invalid_argument("Invalid texture extent or usage");
             VkImageUsageFlags usage = 0;
             if (bits & static_cast<std::uint32_t>(RHI::TextureUsage::Sampled))
@@ -1034,18 +1108,26 @@ namespace Eugenix::Vulkan
                                                            &imageProperties),
                   "vkGetPhysicalDeviceImageFormatProperties");
             if (desc.extent.width > imageProperties.maxExtent.width ||
-                desc.extent.height > imageProperties.maxExtent.height)
+                desc.extent.height > imageProperties.maxExtent.height ||
+                desc.mipLevels > imageProperties.maxMipLevels)
                 throw std::invalid_argument("Texture extent exceeds device limits");
             auto texture = std::make_unique<VulkanTexture>();
             texture->device = device_;
             texture->desc = desc;
+            VkFormatProperties formatProperties{};
+            vkGetPhysicalDeviceFormatProperties(physical_, format, &formatProperties);
+            constexpr auto blitFeatures = VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+                                          VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+            texture->supportsLinearBlit =
+                (formatProperties.optimalTilingFeatures & blitFeatures) == blitFeatures;
             texture->storage = std::make_shared<VulkanTextureStorage>(device_);
             auto& storage = *texture->storage;
             VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
             image.imageType = VK_IMAGE_TYPE_2D;
             image.format = format;
             image.extent = {desc.extent.width, desc.extent.height, 1};
-            image.mipLevels = 1;
+            image.mipLevels = desc.mipLevels;
             image.arrayLayers = 1;
             image.samples = VK_SAMPLE_COUNT_1_BIT;
             image.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -1080,7 +1162,7 @@ namespace Eugenix::Vulkan
                 view.image = storage.image;
                 view.viewType = VK_IMAGE_VIEW_TYPE_2D;
                 view.format = format;
-                view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, desc.mipLevels, 0, 1};
                 Check(vkCreateImageView(device_, &view, nullptr, &storage.view),
                       "vkCreateImageView");
             }
@@ -1121,11 +1203,15 @@ namespace Eugenix::Vulkan
             VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
             info.minFilter = convertFilter(desc.minFilter);
             info.magFilter = convertFilter(desc.magFilter);
-            info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            if (!std::isfinite(desc.maxLod) || desc.maxLod < 0)
+                throw std::invalid_argument("Invalid sampler max LOD");
+            info.mipmapMode = convertFilter(desc.mipFilter) == VK_FILTER_LINEAR
+                                  ? VK_SAMPLER_MIPMAP_MODE_LINEAR
+                                  : VK_SAMPLER_MIPMAP_MODE_NEAREST;
             info.addressModeU = address;
             info.addressModeV = address;
             info.addressModeW = address;
-            info.maxLod = 0.0f;
+            info.maxLod = desc.maxLod;
             Check(vkCreateSampler(device_, &info, nullptr, &sampler->storage->sampler),
                   "vkCreateSampler");
             return sampler;

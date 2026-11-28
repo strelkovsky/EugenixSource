@@ -16,9 +16,9 @@ target_include_directories(EugenixRHI INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/Engi
 target_compile_features(EugenixRHI INTERFACE cxx_std_23)
 
 if(EUGENIX_BUILD_APP)
+    include(FetchContent)
     find_package(SDL3 3.2 CONFIG QUIET)
     if(NOT SDL3_FOUND)
-        include(FetchContent)
         set(SDL_SHARED OFF CACHE BOOL "Build SDL shared library" FORCE)
         set(SDL_STATIC ON CACHE BOOL "Build SDL static library" FORCE)
         set(SDL_TEST_LIBRARY OFF CACHE BOOL "Build SDL test library" FORCE)
@@ -29,6 +29,15 @@ if(EUGENIX_BUILD_APP)
     endif()
     add_library(EugenixPlatform STATIC Engine/Platform/SDLPlatform.cpp)
     target_link_libraries(EugenixPlatform PUBLIC EugenixCore SDL3::SDL3)
+    FetchContent_Declare(stb
+        URL https://codeload.github.com/nothings/stb/tar.gz/6b5799bae8a1fe3792691ef4b72ae26434c3e799
+        URL_HASH SHA256=87e9ecd2d2e0cb8fa35bf5a93ea6ca3999595ea4f0a4738ed1aac0a34cbd4da9
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(stb)
+    add_library(EugenixImages STATIC Engine/Graphics/ImageLoader.cpp)
+    target_include_directories(EugenixImages SYSTEM PRIVATE "${stb_SOURCE_DIR}")
+    target_link_libraries(EugenixImages PUBLIC EugenixRHI)
+
     find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
     foreach(STAGE IN ITEMS vert frag)
         set(SPIRV_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/triangle.${STAGE}.spv")
@@ -43,9 +52,16 @@ if(EUGENIX_BUILD_APP)
     endforeach()
     add_library(EugenixVulkan STATIC Engine/Graphics/Vulkan/VulkanBackend.cpp Engine/Graphics/Vulkan/VulkanRenderer.cpp ${EUGENIX_SHADER_HEADERS})
     target_include_directories(EugenixVulkan PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-    target_link_libraries(EugenixVulkan PUBLIC EugenixPlatform EugenixRHI Vulkan::Vulkan)
+    target_link_libraries(EugenixVulkan PUBLIC EugenixPlatform EugenixRHI Vulkan::Vulkan PRIVATE EugenixImages)
     add_executable(Eugenix Game/main.cpp)
     target_link_libraries(Eugenix PRIVATE EugenixVulkan)
+    add_custom_target(EugenixAssets
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Eugenix>/Assets"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker.png"
+            "$<TARGET_FILE_DIR:Eugenix>/Assets/checker.png"
+        VERBATIM)
+    add_dependencies(Eugenix EugenixAssets)
 endif()
 
 if(BUILD_TESTING)
@@ -57,7 +73,8 @@ endif()
 option(EUGENIX_VULKAN_SMOKE_TEST "Enable Vulkan integration test (requires a display and Vulkan 1.3 GPU)" OFF)
 if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     add_executable(EugenixVulkanSmoke Tests/VulkanSmoke.cpp)
-    target_link_libraries(EugenixVulkanSmoke PRIVATE EugenixVulkan)
+    target_link_libraries(EugenixVulkanSmoke PRIVATE EugenixVulkan EugenixImages)
+    add_dependencies(EugenixVulkanSmoke EugenixAssets)
     target_include_directories(EugenixVulkanSmoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_test(NAME EugenixVulkanSmoke COMMAND EugenixVulkanSmoke)
 endif()
