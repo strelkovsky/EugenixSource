@@ -23,6 +23,23 @@ namespace Eugenix::Vulkan
                                          std::to_string(result) + ")");
         }
 
+        VkFormat GetOwnedTextureFormat(RHI::Format format)
+        {
+            switch (format)
+            {
+            case RHI::Format::RGBA8_UNorm:
+                return VK_FORMAT_R8G8B8A8_UNORM;
+            case RHI::Format::RGBA8_SRGB:
+                return VK_FORMAT_R8G8B8A8_SRGB;
+            case RHI::Format::RGBA16_Float:
+                return VK_FORMAT_R16G16B16A16_SFLOAT;
+            case RHI::Format::D32_Float:
+                return VK_FORMAT_D32_SFLOAT;
+            default:
+                throw std::invalid_argument("Unsupported texture format");
+            }
+        }
+
         struct VulkanBufferStorage
         {
             explicit VulkanBufferStorage(VkDevice device) : device(device)
@@ -411,6 +428,9 @@ namespace Eugenix::Vulkan
                         case RHI::ResourceState::DepthWrite:
                             return (usage & static_cast<std::uint32_t>(
                                                 RHI::TextureUsage::DepthAttachment)) != 0;
+                        case RHI::ResourceState::RenderTarget:
+                            return (usage & static_cast<std::uint32_t>(
+                                                RHI::TextureUsage::ColorAttachment)) != 0;
                         default:
                             return false;
                         }
@@ -434,7 +454,7 @@ namespace Eugenix::Vulkan
                                             levelCount,
                                             0,
                                             1};
-                if (b.before == RHI::ResourceState::Undefined &&
+                if (!texture->storage && b.before == RHI::ResourceState::Undefined &&
                     b.after == RHI::ResourceState::RenderTarget)
                 {
                     barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -484,6 +504,10 @@ namespace Eugenix::Vulkan
                             return {VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+                        case RHI::ResourceState::RenderTarget:
+                            return {VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
                         case RHI::ResourceState::DepthWrite:
                             return {VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                                     VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
@@ -574,7 +598,10 @@ namespace Eugenix::Vulkan
                                 RHI::DepthAttachment depth) override
             {
                 auto* texture = dynamic_cast<VulkanTexture*>(&target);
-                if (!texture || texture->device != device || texture->storage)
+                if (!texture || texture->device != device ||
+                    (texture->storage &&
+                     !(static_cast<std::uint32_t>(texture->desc.usage) &
+                       static_cast<std::uint32_t>(RHI::TextureUsage::ColorAttachment))))
                     throw std::invalid_argument("Invalid Vulkan color attachment");
                 BeginRenderingAttachments(texture, color, depth);
             }
@@ -634,6 +661,8 @@ namespace Eugenix::Vulkan
                     depthAttachmentFormat = depthTexture->desc.format;
                     info.pDepthAttachment = &depthInfo;
                 }
+                if (colorTexture && colorTexture->storage)
+                    retainedResources.push_back(colorTexture->storage);
                 vkCmdBeginRendering(buffer, &info);
                 attachmentFormat =
                     colorTexture ? colorTexture->desc.format : RHI::Format::Undefined;
@@ -824,8 +853,10 @@ namespace Eugenix::Vulkan
                 if (mipLevel >= texture->desc.mipLevels)
                     throw std::out_of_range("Invalid texture copy mip level");
                 const auto extent = RHI::GetMipExtent(texture->desc.extent, mipLevel);
-                const auto bytes = static_cast<std::uint64_t>(extent.width) * extent.height * 4;
-                if (offset % 4 != 0 || offset > linear->GetDesc().size ||
+                const auto texelSize = texture->desc.format == RHI::Format::RGBA16_Float ? 8u : 4u;
+                const auto bytes =
+                    static_cast<std::uint64_t>(extent.width) * extent.height * texelSize;
+                if (offset % texelSize != 0 || offset > linear->GetDesc().size ||
                     bytes > linear->GetDesc().size - offset)
                     throw std::invalid_argument("Invalid texture copy buffer range");
                 retainedResources.push_back(linear->storage);
@@ -1158,32 +1189,31 @@ namespace Eugenix::Vulkan
         }
         std::unique_ptr<RHI::Texture> VulkanDevice::CreateTexture(const RHI::TextureDesc& desc)
         {
-            VkFormat format = VK_FORMAT_UNDEFINED;
-            if (desc.format == RHI::Format::RGBA8_UNorm)
-                format = VK_FORMAT_R8G8B8A8_UNORM;
-            else if (desc.format == RHI::Format::RGBA8_SRGB)
-                format = VK_FORMAT_R8G8B8A8_SRGB;
-            else if (desc.format == RHI::Format::D32_Float)
-                format = VK_FORMAT_D32_SFLOAT;
-            else
-                throw std::invalid_argument("Unsupported texture format");
+            const auto format = GetOwnedTextureFormat(desc.format);
             const bool depth = desc.format == RHI::Format::D32_Float;
             const auto bits = static_cast<std::uint32_t>(desc.usage);
             const bool depthUsage =
                 (bits & static_cast<std::uint32_t>(RHI::TextureUsage::DepthAttachment)) != 0;
+            const bool colorUsage =
+                (bits & static_cast<std::uint32_t>(RHI::TextureUsage::ColorAttachment)) != 0;
             constexpr auto allowedDepthUsage = static_cast<std::uint32_t>(
                 RHI::TextureUsage::DepthAttachment | RHI::TextureUsage::Sampled);
             if (depth != depthUsage ||
                 (depth && ((bits & ~allowedDepthUsage) || desc.mipLevels != 1)))
                 throw std::invalid_argument("Depth textures require D32_Float and one mip");
+            if (colorUsage && desc.mipLevels != 1)
+                throw std::invalid_argument("Color attachments require one mip");
             constexpr auto known = static_cast<std::uint32_t>(RHI::TextureUsage::Sampled) |
                                    static_cast<std::uint32_t>(RHI::TextureUsage::TransferDst) |
                                    static_cast<std::uint32_t>(RHI::TextureUsage::TransferSrc) |
-                                   static_cast<std::uint32_t>(RHI::TextureUsage::DepthAttachment);
+                                   static_cast<std::uint32_t>(RHI::TextureUsage::DepthAttachment) |
+                                   static_cast<std::uint32_t>(RHI::TextureUsage::ColorAttachment);
             if (!desc.extent.width || !desc.extent.height || !desc.mipLevels ||
                 desc.mipLevels > RHI::GetMipLevelCount(desc.extent) || !bits || (bits & ~known))
                 throw std::invalid_argument("Invalid texture extent or usage");
             VkImageUsageFlags usage = depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : 0;
+            if (colorUsage)
+                usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
             if (bits & static_cast<std::uint32_t>(RHI::TextureUsage::Sampled))
                 usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
             if (bits & static_cast<std::uint32_t>(RHI::TextureUsage::TransferDst))
@@ -1248,7 +1278,8 @@ namespace Eugenix::Vulkan
                   "vkAllocateMemory");
             Check(vkBindImageMemory(device_, storage.image, storage.memory, 0),
                   "vkBindImageMemory");
-            if (depth || (bits & static_cast<std::uint32_t>(RHI::TextureUsage::Sampled)))
+            if (depth || colorUsage ||
+                (bits & static_cast<std::uint32_t>(RHI::TextureUsage::Sampled)))
             {
                 VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
                 view.image = storage.image;
@@ -1437,11 +1468,7 @@ namespace Eugenix::Vulkan
                         throw std::invalid_argument("Invalid sampled texture binding");
                     if (sampler->storage->linear)
                     {
-                        VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
-                        if (texture->desc.format == RHI::Format::RGBA8_SRGB)
-                            format = VK_FORMAT_R8G8B8A8_SRGB;
-                        else if (texture->desc.format == RHI::Format::D32_Float)
-                            format = VK_FORMAT_D32_SFLOAT;
+                        const auto format = GetOwnedTextureFormat(texture->desc.format);
                         VkFormatProperties props{};
                         vkGetPhysicalDeviceFormatProperties(physical_, format, &props);
                         if (!(props.optimalTilingFeatures &
@@ -1525,6 +1552,9 @@ namespace Eugenix::Vulkan
                 break;
             case RHI::Format::RGBA8_SRGB:
                 colorFormat = VK_FORMAT_R8G8B8A8_SRGB;
+                break;
+            case RHI::Format::RGBA16_Float:
+                colorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
                 break;
             case RHI::Format::BGRA8_UNorm:
                 colorFormat = VK_FORMAT_B8G8R8A8_UNORM;

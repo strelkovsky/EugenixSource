@@ -7,8 +7,8 @@ layout(location = 0) out vec4 outColor;
 void main()
 {
     float radius = length(markerPosition);
-    // У маркера светлое ядро и тёплый край цвета источника.
+    // Ядро ярче экранного белого. Этот запас яркости питает ореол в HDR-проходе.
     float core = 1.0 - smoothstep(0.12, 0.8, radius);
-    vec3 glow = mix(lightColor * 0.8, vec3(1.0, 0.98, 0.85), core);
+    vec3 glow = mix(lightColor * 0.95, vec3(5.25, 4.72, 3.50), core);
     outColor = vec4(glow, 1.0);
 }

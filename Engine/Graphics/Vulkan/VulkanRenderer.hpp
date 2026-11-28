@@ -30,9 +30,21 @@ namespace Eugenix
             std::unique_ptr<RHI::BindingSet> bindings;
         };
 
-        struct FrameResources
+        struct RenderTargets
         {
             std::unique_ptr<RHI::Texture> depth;
+            std::unique_ptr<RHI::Texture> sceneColor;
+            std::unique_ptr<RHI::Texture> bloom;
+            std::unique_ptr<RHI::Texture> bloomScratch;
+            std::unique_ptr<RHI::BindingSet> sceneInput;
+            std::unique_ptr<RHI::BindingSet> bloomInput;
+            std::unique_ptr<RHI::BindingSet> bloomScratchInput;
+            std::unique_ptr<RHI::BindingSet> compositeInput;
+        };
+
+        struct FrameResources
+        {
+            RenderTargets targets;
             std::unique_ptr<RHI::Texture> shadowDepth;
             std::unique_ptr<RHI::Texture> pointShadowDepth;
             std::unique_ptr<RHI::BindingSet> materialAndShadows;
@@ -47,6 +59,7 @@ namespace Eugenix
 
         SampledTexture PrepareTexture(const ImageData& image, RHI::Format format, const char* name);
         static void UploadTexture(RHI::CommandList& commands, SampledTexture& sampled);
+        RenderTargets CreateRenderTargets(RHI::Extent2D extent);
 
         std::filesystem::path texturePath_;
         std::filesystem::path normalMapPath_;
@@ -55,12 +68,13 @@ namespace Eugenix
         std::filesystem::path metallicMapPath_;
         std::filesystem::path aoMapPath_;
         Vulkan::Context context_;
-        std::unique_ptr<RHI::Shader> vertexShader_;
-        std::unique_ptr<RHI::Shader> fragmentShader_;
-        std::unique_ptr<RHI::GraphicsPipeline> pipeline_;
+        std::unique_ptr<RHI::GraphicsPipeline> scenePipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> shadowPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> pointShadowPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> lightMarkerPipeline_;
+        std::unique_ptr<RHI::GraphicsPipeline> bloomExtractPipeline_;
+        std::unique_ptr<RHI::GraphicsPipeline> bloomBlurPipeline_;
+        std::unique_ptr<RHI::GraphicsPipeline> compositePipeline_;
         std::unique_ptr<RHI::Buffer> vertexBuffer_;
         std::unique_ptr<RHI::Buffer> vertexStaging_;
         std::unique_ptr<RHI::Buffer> indexBuffer_;
@@ -70,8 +84,10 @@ namespace Eugenix
         SampledTexture reflectionMap_;
         std::unique_ptr<RHI::Sampler> sampler_;
         std::unique_ptr<RHI::Sampler> shadowSampler_;
+        std::unique_ptr<RHI::Sampler> postSampler_;
         std::unique_ptr<RHI::BindingLayout> textureLayout_;
         std::unique_ptr<RHI::BindingLayout> materialAndShadowsLayout_;
+        std::unique_ptr<RHI::BindingLayout> compositeLayout_;
         std::unique_ptr<RHI::BindingSet> albedoBindings_;
         std::unique_ptr<RHI::BindingSet> normalBindings_;
         std::unique_ptr<RHI::BindingLayout> objectLayout_;
@@ -80,6 +96,6 @@ namespace Eugenix
         float animationSeconds_ = 0.0f;
         float cameraYaw_ = 0.0f;
         float cameraPitch_ = 0.0f;
-        RHI::Format pipelineFormat_ = RHI::Format::Undefined;
+        RHI::Format compositeFormat_ = RHI::Format::Undefined;
     };
 } // namespace Eugenix

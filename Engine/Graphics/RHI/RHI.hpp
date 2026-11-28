@@ -29,7 +29,8 @@ namespace Eugenix::RHI
         RG32_Float,
         RGB32_Float,
         D32_Float,
-        RGBA32_Float
+        RGBA32_Float,
+        RGBA16_Float
     };
 
     enum class BufferUsage : std::uint32_t
@@ -117,7 +118,8 @@ namespace Eugenix::RHI
         Sampled = 1,
         TransferDst = 2,
         TransferSrc = 4,
-        DepthAttachment = 8
+        DepthAttachment = 8,
+        ColorAttachment = 16
     };
 
     constexpr TextureUsage operator|(TextureUsage a, TextureUsage b) noexcept
@@ -126,7 +128,7 @@ namespace Eugenix::RHI
                                          static_cast<std::uint32_t>(b));
     }
 
-    // 2D textures have one array layer. Depth attachments use a single mip.
+    // 2D textures have one array layer. Attachments use a single mip.
     struct TextureDesc
     {
         Extent2D extent;
@@ -337,8 +339,8 @@ namespace Eugenix::RHI
                                 std::uint64_t size,
                                 std::uint64_t sourceOffset = 0,
                                 std::uint64_t destinationOffset = 0) = 0;
-        // Copies one entire tightly packed RGBA8 mip level. Buffer
-        // offsets must be four-byte aligned; the caller supplies image barriers.
+        // Copies one entire tightly packed RGBA8 or RGBA16_Float mip level.
+        // Buffer offsets must be aligned to the texel size; the caller supplies image barriers.
         virtual void CopyBufferToTexture(Buffer& source,
                                          Texture& destination,
                                          std::uint64_t sourceOffset = 0,
