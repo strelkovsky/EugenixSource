@@ -1,6 +1,7 @@
 #include "DemoScene.hpp"
 #include "Graphics/CubeGeometry.hpp"
 #include "Graphics/GltfLoader.hpp"
+#include "Scene/SceneLighting.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
@@ -18,128 +19,9 @@ namespace Eugenix
         constexpr std::array<float, 3> DemoCubePosition{0.0f, 0.96f, 0.0f};
         constexpr std::size_t DemoCubeIndex = 2;
 
-        constexpr std::array<float, 3> DemoLightDirection{-0.52f, 1.10f, 0.22f};
-
-        const std::array<float, 16> DemoLightViewProjection = []
-        {
-            const auto& [x, y, z] = DemoLightDirection;
-            const float length = std::sqrt(x * x + y * y + z * z);
-            const float horizontal = std::sqrt(x * x + z * z);
-            const std::array<float, 3> back{x / length, y / length, z / length};
-            const std::array<float, 3> right{z / horizontal, 0.0f, -x / horizontal};
-            const std::array<float, 3> up{
-                back[1] * right[2], back[2] * right[0] - back[0] * right[2], -back[1] * right[0]};
-
-            // Объём направленной тени охватывает пол и весь путь вращающегося куба.
-            constexpr float halfWidth = 5.6f;
-            constexpr float halfHeight = 5.1f;
-            constexpr float distance = 10.0f;
-            constexpr float nearPlane = 4.0f;
-            constexpr float farPlane = 16.0f;
-            constexpr float depthScale = 1.0f / (nearPlane - farPlane);
-            return std::array<float, 16>{
-                right[0] / halfWidth,
-                -up[0] / halfHeight,
-                back[0] * depthScale,
-                0,
-                right[1] / halfWidth,
-                -up[1] / halfHeight,
-                back[1] * depthScale,
-                0,
-                right[2] / halfWidth,
-                -up[2] / halfHeight,
-                back[2] * depthScale,
-                0,
-                0,
-                0,
-                (nearPlane - distance) * depthScale,
-                1,
-            };
-        }();
-
-        struct CameraBasis
-        {
-            std::array<float, 3> right;
-            std::array<float, 3> up;
-            std::array<float, 3> back;
-        };
-
-        CameraBasis MakeCameraBasis(float yaw, float pitch)
-        {
-            const float cy = std::cos(yaw);
-            const float sy = std::sin(yaw);
-            const float cp = std::cos(pitch);
-            const float sp = std::sin(pitch);
-            return {{cy, 0.0f, -sy}, {-sy * sp, cp, -cy * sp}, {sy * cp, sp, cy * cp}};
-        }
-
-        float CameraAspect(RHI::Extent2D extent)
-        {
-            return static_cast<float>(extent.width) / static_cast<float>(extent.height);
-        }
-
-        float OrbitDistance(RHI::Extent2D extent)
-        {
-            return 8.5f * std::max(1.0f, 1.55f / CameraAspect(extent));
-        }
-
-        std::array<float, 3> OrbitPosition(RHI::Extent2D extent, const CameraBasis& basis)
-        {
-            constexpr float targetHeight = 0.25f;
-            const float distance = OrbitDistance(extent);
-            return {distance * basis.back[0],
-                    targetHeight + distance * basis.back[1],
-                    distance * basis.back[2]};
-        }
-
-        SceneCamera MakeDemoCamera(RHI::Extent2D extent,
-                                   const std::array<float, 3>& position,
-                                   const CameraBasis& basis)
-        {
-            const float aspect = CameraAspect(extent);
-            const float focal = 1.0f / std::tan(0.5f);
-            constexpr float nearPlane = 0.1f;
-            const float farPlane = std::max(100.0f, OrbitDistance(extent) + 10.0f);
-            const float depth = farPlane / (nearPlane - farPlane);
-            const auto translation = [&position](const std::array<float, 3>& axis)
-            { return -(position[0] * axis[0] + position[1] * axis[1] + position[2] * axis[2]); };
-            const auto& [right, up, back] = basis;
-            return {
-                {right[0],
-                 up[0],
-                 back[0],
-                 0,
-                 right[1],
-                 up[1],
-                 back[1],
-                 0,
-                 right[2],
-                 up[2],
-                 back[2],
-                 0,
-                 translation(right),
-                 translation(up),
-                 translation(back),
-                 1},
-                // Переворачиваем Y для положительной высоты viewport Vulkan.
-                {focal / aspect,
-                 0,
-                 0,
-                 0,
-                 0,
-                 -focal,
-                 0,
-                 0,
-                 0,
-                 0,
-                 depth,
-                 -1,
-                 0,
-                 0,
-                 nearPlane * depth,
-                 0},
-            };
-        }
+        // Объём направленной тени охватывает пол и весь путь вращающегося куба.
+        const auto DemoDirectionalLight =
+            MakeDirectionalLight({-0.52f, 1.10f, 0.22f}, 2.6f, {}, {5.6f, 5.1f, 6.0f});
 
         PointLight MakeDemoPointLight(float seconds)
         {
@@ -388,25 +270,15 @@ namespace Eugenix
                                {0.32f, 0.32f, 0.32f}}});
         }
 
-        auto model =
-            LoadGltf(modelPath_.empty() ? AssetsDirectory() / "demo_beacon.glb" : modelPath_);
-        const auto meshBase = assets_.meshes.size();
-        const auto materialBase = assets_.materials.size();
-        for (auto& mesh : model.assets.meshes)
-            assets_.meshes.push_back(std::move(mesh));
-        for (auto& material : model.assets.materials)
-            assets_.materials.push_back(std::move(material));
-        for (auto& instance : model.instances)
+        auto model = AppendGltf(
+            assets_, modelPath_.empty() ? AssetsDirectory() / "demo_beacon.glb" : modelPath_);
+        for (auto& instance : model)
         {
-            instance.mesh += meshBase;
-            instance.material += materialBase;
             instance.transform.position = {2.02f, -1.28f, 1.94f};
             instance.transform.yaw = 0.22f;
             instances_.push_back(std::move(instance));
         }
-        orbitYaw_ = freeYaw_ = 0.16f;
-        orbitPitch_ = freePitch_ = 0.38f;
-        freePosition_.reset();
+        camera_.Reset({.yaw = 0.16f, .pitch = 0.38f});
         return true;
     }
 
@@ -421,48 +293,6 @@ namespace Eugenix
         return assets_;
     }
 
-    SceneCamera DemoScene::UpdateCamera(const SceneFrameInput& input)
-    {
-        const auto& controls = input.camera;
-        constexpr float fullTurn = 2.0f * std::numbers::pi_v<float>;
-        if (controls.mode == CameraMode::Orbit)
-        {
-            constexpr float orbitSpeed = 1.1f;
-            constexpr float pitchLimit = 1.35f;
-            orbitYaw_ = std::remainder(
-                orbitYaw_ + controls.orbitHorizontal * orbitSpeed * input.deltaSeconds, fullTurn);
-            orbitPitch_ =
-                std::clamp(orbitPitch_ + controls.orbitVertical * orbitSpeed * input.deltaSeconds,
-                           -pitchLimit,
-                           pitchLimit);
-            const auto basis = MakeCameraBasis(orbitYaw_, orbitPitch_);
-            return MakeDemoCamera(input.extent, OrbitPosition(input.extent, basis), basis);
-        }
-
-        // Свободная камера начинает с того же ракурса, что и прежняя орбитальная.
-        if (!freePosition_)
-            freePosition_ = OrbitPosition(input.extent, MakeCameraBasis(freeYaw_, freePitch_));
-
-        constexpr float mouseSensitivity = 0.0025f;
-        constexpr float pitchLimit = 1.55334f;
-        freeYaw_ = std::remainder(freeYaw_ - controls.mouseX * mouseSensitivity, fullTurn);
-        freePitch_ =
-            std::clamp(freePitch_ + controls.mouseY * mouseSensitivity, -pitchLimit, pitchLimit);
-        const auto basis = MakeCameraBasis(freeYaw_, freePitch_);
-
-        const float forward = static_cast<float>(controls.moveForward);
-        const float right = static_cast<float>(controls.moveRight);
-        constexpr float moveSpeed = 3.0f;
-        // Делим на длину ввода, чтобы два нажатия не ускоряли движение по диагонали.
-        const float step =
-            moveSpeed * input.deltaSeconds / std::max(1.0f, std::hypot(forward, right));
-        for (std::size_t axis = 0; axis < freePosition_->size(); ++axis)
-            (*freePosition_)[axis] +=
-                (basis.right[axis] * right - basis.back[axis] * forward) * step;
-
-        return MakeDemoCamera(input.extent, *freePosition_, basis);
-    }
-
     SceneFrame DemoScene::Update(const SceneFrameInput& input)
     {
         // Центральный куб вращается. Свет и камера обновляются тем же кадром сцены.
@@ -470,8 +300,8 @@ namespace Eugenix
         cube.yaw = 0.5f + input.animationSeconds * 1.1f;
         cube.pitch = 0.4f + input.animationSeconds * 0.7f;
         return {instances_,
-                UpdateCamera(input),
-                {DemoLightDirection, DemoLightViewProjection, 2.6f},
+                camera_.Update(input),
+                DemoDirectionalLight,
                 MakeDemoPointLight(input.animationSeconds)};
     }
 } // namespace Eugenix

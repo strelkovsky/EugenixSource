@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -472,5 +473,25 @@ namespace Eugenix
         {
             throw std::runtime_error("glTF " + label + ": " + error.what());
         }
+    }
+    std::vector<RenderInstance> AppendGltf(SceneAssets& assets, const std::filesystem::path& path)
+    {
+        auto model = LoadGltf(path);
+        const auto meshBase = assets.meshes.size();
+        const auto materialBase = assets.materials.size();
+        assets.meshes.reserve(meshBase + model.assets.meshes.size());
+        assets.materials.reserve(materialBase + model.assets.materials.size());
+        assets.meshes.insert(assets.meshes.end(),
+                             std::make_move_iterator(model.assets.meshes.begin()),
+                             std::make_move_iterator(model.assets.meshes.end()));
+        assets.materials.insert(assets.materials.end(),
+                                std::make_move_iterator(model.assets.materials.begin()),
+                                std::make_move_iterator(model.assets.materials.end()));
+        for (auto& instance : model.instances)
+        {
+            instance.mesh += meshBase;
+            instance.material += materialBase;
+        }
+        return std::move(model.instances);
     }
 } // namespace Eugenix

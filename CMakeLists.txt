@@ -46,6 +46,18 @@ if(EUGENIX_BUILD_APP)
     target_include_directories(EugenixGltf SYSTEM PRIVATE "${cgltf_SOURCE_DIR}")
     target_link_libraries(EugenixGltf PUBLIC EugenixImages)
 
+    FetchContent_Declare(nlohmann_json
+        URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.12.0
+        URL_HASH SHA256=4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(nlohmann_json)
+    add_library(EugenixScene STATIC
+        Engine/Scene/LevelLoader.cpp
+        Engine/Scene/LevelScene.cpp
+        Engine/Scene/SceneCameraController.cpp
+        Engine/Scene/SceneLighting.cpp)
+    target_link_libraries(EugenixScene PUBLIC EugenixRHI PRIVATE EugenixGltf nlohmann_json::nlohmann_json)
+
     find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
     foreach(SHADER IN ITEMS triangle.vert triangle.frag mesh.vert mesh.frag shadow.vert
                             point_shadow.vert light_marker.vert light_marker.frag fullscreen.vert
@@ -89,11 +101,11 @@ if(EUGENIX_BUILD_APP)
     target_link_libraries(EugenixVulkan PUBLIC EugenixPlatform EugenixRHI Vulkan::Vulkan)
     add_library(EugenixDemoScene STATIC Game/DemoScene.cpp)
     target_include_directories(EugenixDemoScene PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Game")
-    target_link_libraries(EugenixDemoScene PUBLIC EugenixImages PRIVATE EugenixGltf SDL3::SDL3)
+    target_link_libraries(EugenixDemoScene PUBLIC EugenixScene EugenixImages PRIVATE EugenixGltf SDL3::SDL3)
     add_executable(Eugenix Game/main.cpp)
     target_link_libraries(Eugenix PRIVATE EugenixVulkan EugenixDemoScene)
     add_custom_target(EugenixAssets
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Eugenix>/Assets"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Eugenix>/Assets/Levels"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker.png"
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_normal.png"
@@ -104,6 +116,10 @@ if(EUGENIX_BUILD_APP)
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/demo_beacon.glb"
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/studio.hdr"
             "$<TARGET_FILE_DIR:Eugenix>/Assets"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/showcase.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/showcase_floor.gltf"
+            "$<TARGET_FILE_DIR:Eugenix>/Assets/Levels"
         VERBATIM)
     add_dependencies(Eugenix EugenixAssets)
 endif()
@@ -127,6 +143,8 @@ if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     target_include_directories(EugenixVulkanSmoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_test(NAME EugenixVulkanSmoke COMMAND EugenixVulkanSmoke)
     add_test(NAME EugenixVulkanCubeSmoke COMMAND EugenixVulkanSmoke --cube)
-    set_tests_properties(EugenixVulkanSmoke EugenixVulkanCubeSmoke PROPERTIES
+    add_test(NAME EugenixVulkanLevelSmoke COMMAND EugenixVulkanSmoke --level
+        "$<TARGET_FILE_DIR:Eugenix>/Assets/Levels/showcase.json")
+    set_tests_properties(EugenixVulkanSmoke EugenixVulkanCubeSmoke EugenixVulkanLevelSmoke PROPERTIES
         FAIL_REGULAR_EXPRESSION "Validation Error|SYNC-HAZARD")
 endif()

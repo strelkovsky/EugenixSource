@@ -1,0 +1,44 @@
+{
+    "version": 1,
+    "environment": "../studio.hdr",
+    "camera": {
+        "position": [1.7, 2.6, 6.0],
+        "yawDegrees": 16,
+        "pitchDegrees": 19,
+        "orbitDistance": 6.4
+    },
+    "directionalLight": {
+        "direction": [-0.55, 1.0, 0.38],
+        "intensity": 2.25,
+        "shadowCenter": [0.0, 0.4, 0.0],
+        "shadowHalfExtent": [5.6, 4.7, 7.0]
+    },
+    "pointLight": {
+        "position": [1.45, 1.8, 1.6],
+        "range": 4.7,
+        "color": [0.38, 0.72, 1.0],
+        "intensity": 6.5
+    },
+    "models": [
+        {
+            "path": "showcase_floor.gltf"
+        },
+        {
+            "path": "../demo_beacon.glb",
+            "position": [-1.65, 0.0, -0.55],
+            "yawDegrees": -20
+        },
+        {
+            "path": "../demo_beacon.glb",
+            "position": [0.0, 0.0, 0.45],
+            "scale": [0.8, 1.25, 0.8],
+            "yawDegrees": 25
+        },
+        {
+            "path": "../demo_beacon.glb",
+            "position": [1.7, 0.0, -1.1],
+            "scale": [0.82, 0.82, 0.82],
+            "yawDegrees": 45
+        }
+    ]
+}

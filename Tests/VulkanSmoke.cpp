@@ -4,12 +4,14 @@
 #include "Platform/SDLPlatform.hpp"
 #include "Graphics/TriangleGeometry.hpp"
 #include "Graphics/ImageLoader.hpp"
+#include "Scene/LevelScene.hpp"
 #include "DemoScene.hpp"
 #include <SDL3/SDL.h>
 #include "triangle_vert.hpp"
 #include "triangle_frag.hpp"
 #include <iostream>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <array>
@@ -18,7 +20,7 @@
 
 namespace
 {
-    void RunSceneDemo()
+    void RunSceneDemo(const std::filesystem::path& levelPath)
     {
         Eugenix::SystemRegistry systems;
         auto& platform =
@@ -26,7 +28,10 @@ namespace
                 .width = 320,
                 .height = 240,
                 .flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN});
-        systems.Register<Eugenix::IScene, Eugenix::DemoScene>();
+        if (levelPath.empty())
+            systems.Register<Eugenix::IScene, Eugenix::DemoScene>();
+        else
+            systems.Register<Eugenix::IScene, Eugenix::LevelScene>(levelPath);
         auto& renderer = systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>();
         if (!systems.Initialize())
             throw std::runtime_error("Could not initialize scene demo");
@@ -54,11 +59,13 @@ namespace
 
 int main(int argc, char** argv)
 {
-    if (argc == 2 && std::string_view(argv[1]) == "--cube")
+    const bool demo = argc == 2 && std::string_view(argv[1]) == "--cube";
+    const bool level = argc == 3 && std::string_view(argv[1]) == "--level";
+    if (demo || level)
     {
         try
         {
-            RunSceneDemo();
+            RunSceneDemo(level ? std::filesystem::path(argv[2]) : std::filesystem::path{});
             return 0;
         }
         catch (const std::exception& error)
