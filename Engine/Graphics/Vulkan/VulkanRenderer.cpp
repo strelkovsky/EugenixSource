@@ -1,12 +1,10 @@
 #include "VulkanRenderer.hpp"
 #include "Core/SystemRegistry.hpp"
-#include "Graphics/CubeGeometry.hpp"
-#include "Graphics/DemoScene.hpp"
-#include "Graphics/ImageLoader.hpp"
+#include "Graphics/Scene.hpp"
 #include "Platform/IPlatform.hpp"
 #include "Platform/SDLPlatform.hpp"
-#include "cube_vert.hpp"
-#include "cube_frag.hpp"
+#include "mesh_vert.hpp"
+#include "mesh_frag.hpp"
 #include "shadow_vert.hpp"
 #include "point_shadow_vert.hpp"
 #include "light_marker_vert.hpp"
@@ -19,7 +17,7 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
-#include <numbers>
+#include <limits>
 #include <stdexcept>
 #include <cstring>
 #include <string>
@@ -36,73 +34,131 @@ namespace Eugenix
             ExposureMeterExtent.width * ExposureMeterExtent.height * 4;
         constexpr float ExposureLimitEv = 4.0f;
 
-        std::uint8_t SampleRed(const ImageData& image,
-                               RHI::Extent2D outputExtent,
-                               std::uint32_t x,
-                               std::uint32_t y)
-        {
-            const auto& extent = image.extent;
-            const auto red = [&](std::uint32_t column, std::uint32_t row)
-            { return image.pixels[(static_cast<std::size_t>(row) * extent.width + column) * 4]; };
-            if (extent.width == outputExtent.width && extent.height == outputExtent.height)
-                return red(x, y);
+        constexpr RHI::Extent2D DirectionalShadowExtent{2048, 2048};
+        constexpr RHI::Extent2D PointShadowGrid{3, 2};
+        constexpr RHI::Extent2D PointShadowFaceExtent{512, 512};
+        constexpr RHI::Extent2D PointShadowExtent{
+            .width = PointShadowGrid.width * PointShadowFaceExtent.width,
+            .height = PointShadowGrid.height * PointShadowFaceExtent.height};
 
-            // Match the sampler's linear filtering and clamp-to-edge behavior in UV space.
-            const double u = std::clamp((x + 0.5) * extent.width / outputExtent.width - 0.5,
-                                        0.0,
-                                        static_cast<double>(extent.width - 1));
-            const double v = std::clamp((y + 0.5) * extent.height / outputExtent.height - 0.5,
-                                        0.0,
-                                        static_cast<double>(extent.height - 1));
-            const auto left = static_cast<std::uint32_t>(u);
-            const auto top = static_cast<std::uint32_t>(v);
-            const auto right = std::min(left + 1, extent.width - 1);
-            const auto bottom = std::min(top + 1, extent.height - 1);
-            const auto topValue = std::lerp(red(left, top), red(right, top), u - left);
-            const auto bottomValue = std::lerp(red(left, bottom), red(right, bottom), u - left);
-            return static_cast<std::uint8_t>(
-                std::lround(std::lerp(topValue, bottomValue, v - top)));
+        // В std140 столбец mat4 и вектор vec4 занимают по 16 байт.
+        struct alignas(16) SceneUniforms
+        {
+            std::array<float, 16> model;
+            std::array<float, 16> view;
+            std::array<float, 16> projection;
+            std::array<float, 16> lightViewProjection;
+            std::array<float, 4> lightDirection;
+            std::array<float, 4> surface; // Оттенок RGB и масштаб UV.
+            std::array<float, 4> pointLightPositionRange;
+            std::array<float, 4> pointLightColorIntensity;
+        };
+
+        static_assert(offsetof(SceneUniforms, view) == 64);
+        static_assert(offsetof(SceneUniforms, projection) == 128);
+        static_assert(offsetof(SceneUniforms, lightViewProjection) == 192);
+        static_assert(offsetof(SceneUniforms, lightDirection) == 256);
+        static_assert(offsetof(SceneUniforms, surface) == 272);
+        static_assert(offsetof(SceneUniforms, pointLightPositionRange) == 288);
+        static_assert(offsetof(SceneUniforms, pointLightColorIntensity) == 304);
+        static_assert(sizeof(SceneUniforms) == 320);
+
+        struct alignas(16) LightMarkerUniforms
+        {
+            std::array<float, 16> view;
+            std::array<float, 16> projection;
+            std::array<float, 4> pointLightPositionRange;
+            std::array<float, 4> pointLightColorIntensity;
+        };
+
+        static_assert(offsetof(LightMarkerUniforms, pointLightPositionRange) == 128);
+        static_assert(offsetof(LightMarkerUniforms, pointLightColorIntensity) == 144);
+        static_assert(sizeof(LightMarkerUniforms) == 160);
+
+        std::array<float, 4> WithW(const std::array<float, 3>& xyz, float w)
+        {
+            return {xyz[0], xyz[1], xyz[2], w};
         }
 
-        ImageData PackReflectionMaps(const ImageData& specular,
-                                     const ImageData& roughness,
-                                     const ImageData& metallic,
-                                     const ImageData& ao)
+        template <class T> void WriteUniform(RHI::Buffer& buffer, const T& data)
         {
-            // Use the largest source by texel count. All channels share one texture and mip chain.
-            const auto* largest = std::max({&specular, &roughness, &metallic, &ao},
-                                           [](const ImageData* a, const ImageData* b)
-                                           { return a->pixels.size() < b->pixels.size(); });
-            ImageData packed;
-            packed.extent = largest->extent;
-            packed.pixels.resize(largest->pixels.size());
-            for (std::uint32_t y = 0; y < packed.extent.height; ++y)
-            {
-                for (std::uint32_t x = 0; x < packed.extent.width; ++x)
-                {
-                    const auto i = (static_cast<std::size_t>(y) * packed.extent.width + x) * 4;
-                    packed.pixels[i] = SampleRed(specular, packed.extent, x, y);
-                    packed.pixels[i + 1] = SampleRed(roughness, packed.extent, x, y);
-                    packed.pixels[i + 2] = SampleRed(metallic, packed.extent, x, y);
-                    packed.pixels[i + 3] = SampleRed(ao, packed.extent, x, y);
-                }
-            }
-            return packed;
+            std::memcpy(buffer.Map(), &data, sizeof(data));
+            buffer.Flush(0, sizeof(data));
+            buffer.Unmap();
+        }
+
+        SceneUniforms MakeSceneUniforms(const RenderInstance& instance, const SceneFrame& scene)
+        {
+            const auto& transform = instance.transform;
+            const float cx = std::cos(transform.pitch);
+            const float sx = std::sin(transform.pitch);
+            const float cy = std::cos(transform.yaw);
+            const float sy = std::sin(transform.yaw);
+            const auto& [scaleX, scaleY, scaleZ] = transform.scale;
+            return {
+                {cy * scaleX,
+                 0,
+                 -sy * scaleX,
+                 0,
+                 sy * sx * scaleY,
+                 cx * scaleY,
+                 cy * sx * scaleY,
+                 0,
+                 sy * cx * scaleZ,
+                 -sx * scaleZ,
+                 cy * cx * scaleZ,
+                 0,
+                 transform.position[0],
+                 transform.position[1],
+                 transform.position[2],
+                 1},
+                scene.camera.view,
+                scene.camera.projection,
+                scene.directionalLight.viewProjection,
+                WithW(scene.directionalLight.direction, 0.0f),
+                WithW(instance.tint, instance.uvScale),
+                WithW(scene.pointLight.position, scene.pointLight.range),
+                WithW(scene.pointLight.color, scene.pointLight.intensity),
+            };
+        }
+
+        RHI::GraphicsPipelineDesc MakeMeshPipelineDesc(RHI::Shader& vertex,
+                                                       RHI::Shader& fragment,
+                                                       RHI::Format format,
+                                                       RHI::BindingLayout& material,
+                                                       RHI::BindingLayout& object,
+                                                       RHI::BindingLayout& shadows)
+        {
+            RHI::GraphicsPipelineDesc desc;
+            desc.vertexShader = &vertex;
+            desc.fragmentShader = &fragment;
+            desc.colorFormat = format;
+            desc.depthFormat = RHI::Format::D32_Float;
+            desc.vertexBindings = {{0, sizeof(MeshVertex), false}};
+            desc.vertexAttributes = {
+                {0, 0, RHI::Format::RGB32_Float, offsetof(MeshVertex, position)},
+                {1, 0, RHI::Format::RGB32_Float, offsetof(MeshVertex, normal)},
+                {2, 0, RHI::Format::RG32_Float, offsetof(MeshVertex, uv)},
+                {3, 0, RHI::Format::RGBA32_Float, offsetof(MeshVertex, tangent)},
+            };
+            desc.bindingLayouts = {&material, &object, &shadows};
+            return desc;
+        }
+
+        RHI::GraphicsPipelineDesc MakeShadowPipelineDesc(RHI::Shader& vertex,
+                                                         RHI::BindingLayout& object)
+        {
+            RHI::GraphicsPipelineDesc desc;
+            desc.vertexShader = &vertex;
+            desc.depthFormat = RHI::Format::D32_Float;
+            desc.vertexBindings = {{0, sizeof(MeshVertex), false}};
+            desc.vertexAttributes = {
+                {0, 0, RHI::Format::RGB32_Float, offsetof(MeshVertex, position)},
+            };
+            desc.bindingLayouts = {&object};
+            return desc;
         }
     } // namespace
-
-    VulkanRenderer::VulkanRenderer(std::filesystem::path texturePath,
-                                   std::filesystem::path normalMapPath,
-                                   std::filesystem::path specularMapPath,
-                                   std::filesystem::path roughnessMapPath,
-                                   std::filesystem::path metallicMapPath,
-                                   std::filesystem::path aoMapPath)
-        : texturePath_(std::move(texturePath)), normalMapPath_(std::move(normalMapPath)),
-          specularMapPath_(std::move(specularMapPath)),
-          roughnessMapPath_(std::move(roughnessMapPath)),
-          metallicMapPath_(std::move(metallicMapPath)), aoMapPath_(std::move(aoMapPath))
-    {
-    }
 
     bool VulkanRenderer::Initialize(SystemRegistry& systems)
     {
@@ -112,85 +168,30 @@ namespace Eugenix
         windowTitle_ = SDL_GetWindowTitle(platform->GetWindow());
         window_ = platform->GetWindow();
         context_ = Vulkan::CreateContext(window_);
-        vertexBuffer_ =
-            context_.device->CreateBuffer({sizeof(CubeVertices),
-                                           RHI::BufferUsage::Vertex | RHI::BufferUsage::TransferDst,
-                                           RHI::MemoryUsage::GPUOnly,
-                                           "Cube vertices"});
-        vertexStaging_ = context_.device->CreateBuffer({sizeof(CubeVertices),
-                                                        RHI::BufferUsage::TransferSrc,
-                                                        RHI::MemoryUsage::CPUToGPU,
-                                                        "Cube staging"});
-        std::memcpy(vertexStaging_->Map(), CubeVertices.data(), sizeof(CubeVertices));
-        vertexStaging_->Flush(0, sizeof(CubeVertices));
-        vertexStaging_->Unmap();
-        indexBuffer_ =
-            context_.device->CreateBuffer({sizeof(CubeIndices),
-                                           RHI::BufferUsage::Index | RHI::BufferUsage::TransferDst,
-                                           RHI::MemoryUsage::GPUOnly,
-                                           "Cube indices"});
-        indexStaging_ = context_.device->CreateBuffer({sizeof(CubeIndices),
-                                                       RHI::BufferUsage::TransferSrc,
-                                                       RHI::MemoryUsage::CPUToGPU,
-                                                       "Cube index staging"});
-        std::memcpy(indexStaging_->Map(), CubeIndices.data(), sizeof(CubeIndices));
-        indexStaging_->Flush(0, sizeof(CubeIndices));
-        indexStaging_->Unmap();
-        auto albedoPath = texturePath_;
-        auto normalPath = normalMapPath_;
-        auto specularPath = specularMapPath_;
-        auto roughnessPath = roughnessMapPath_;
-        auto metallicPath = metallicMapPath_;
-        auto aoPath = aoMapPath_;
-        if (albedoPath.empty())
-        {
-            const char* basePath = SDL_GetBasePath();
-            if (!basePath)
-                throw std::runtime_error(std::string("Cannot locate demo assets: ") +
-                                         SDL_GetError());
-            const auto assets =
-                std::filesystem::path(std::u8string(basePath, basePath + std::strlen(basePath))) /
-                "Assets";
-            albedoPath = assets / "checker.png";
-            if (normalPath.empty())
-                normalPath = assets / "checker_normal.png";
-            if (specularPath.empty())
-                specularPath = assets / "checker_specular.png";
-            if (roughnessPath.empty())
-                roughnessPath = assets / "checker_roughness.png";
-            if (metallicPath.empty())
-                metallicPath = assets / "checker_metallic.png";
-            if (aoPath.empty())
-                aoPath = assets / "checker_ao.png";
-        }
+        scene_ = &systems.Get<IScene>();
+        const auto& assets = scene_->GetAssets();
+        meshes_.reserve(assets.meshes.size());
+        for (const auto& mesh : assets.meshes)
+            meshes_.push_back(PrepareMesh(mesh));
 
-        const auto albedo = LoadImage(albedoPath);
-        const auto normals =
-            normalPath.empty() ? ImageData{{1, 1}, {128, 128, 255, 255}} : LoadImage(normalPath);
-        const auto specular = specularPath.empty() ? ImageData{{1, 1}, {255, 255, 255, 255}}
-                                                   : LoadImage(specularPath);
-        // 107 / 255 reproduces the old Blinn-Phong exponent of approximately 40.
-        const auto roughness = roughnessPath.empty() ? ImageData{{1, 1}, {107, 107, 107, 255}}
-                                                     : LoadImage(roughnessPath);
-        const auto metallic =
-            metallicPath.empty() ? ImageData{{1, 1}, {0, 0, 0, 255}} : LoadImage(metallicPath);
-        const auto ao =
-            aoPath.empty() ? ImageData{{1, 1}, {255, 255, 255, 255}} : LoadImage(aoPath);
-        const auto reflection = PackReflectionMaps(specular, roughness, metallic, ao);
-        const auto maxMipLevels = std::max({RHI::GetMipLevelCount(albedo.extent),
-                                            RHI::GetMipLevelCount(normals.extent),
-                                            RHI::GetMipLevelCount(reflection.extent)});
+        std::uint32_t maxMipLevels = 1;
+        for (const auto& material : assets.materials)
+            maxMipLevels = std::max({maxMipLevels,
+                                     RHI::GetMipLevelCount(material.albedo.extent),
+                                     RHI::GetMipLevelCount(material.normal.extent),
+                                     RHI::GetMipLevelCount(material.surface.extent)});
         sampler_ = context_.device->CreateSampler({.addressMode = RHI::AddressMode::Repeat,
                                                    .mipFilter = RHI::Filter::Linear,
                                                    .maxLod = static_cast<float>(maxMipLevels - 1)});
         textureLayout_ = context_.device->CreateBindingLayout({0});
-        albedo_ = PrepareTexture(albedo, RHI::Format::RGBA8_SRGB, "Cube albedo");
-        normalMap_ = PrepareTexture(normals, RHI::Format::RGBA8_UNorm, "Cube normal map");
-        reflectionMap_ =
-            PrepareTexture(reflection, RHI::Format::RGBA8_UNorm, "Cube reflection maps");
+        materialLayout_ = context_.device->CreateBindingLayout({.descriptorCount = 3});
+        shadowLayout_ = context_.device->CreateBindingLayout({.descriptorCount = 2});
+        materials_.reserve(assets.materials.size());
+        for (const auto& material : assets.materials)
+            materials_.push_back(PrepareMaterial(material));
+
         objectLayout_ = context_.device->CreateBindingLayout(
             {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Vertex});
-        materialAndShadowsLayout_ = context_.device->CreateBindingLayout({.descriptorCount = 3});
         compositeLayout_ = context_.device->CreateBindingLayout({.descriptorCount = 2});
         exposureLayout_ = context_.device->CreateBindingLayout(
             {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Fragment});
@@ -198,10 +199,6 @@ namespace Eugenix
             {RHI::Filter::Nearest, RHI::Filter::Nearest, RHI::AddressMode::ClampToEdge});
         postSampler_ =
             context_.device->CreateSampler({.addressMode = RHI::AddressMode::ClampToEdge});
-        albedoBindings_ = context_.device->CreateBindingSet(
-            {textureLayout_.get(), albedo_.texture.get(), sampler_.get()});
-        normalBindings_ = context_.device->CreateBindingSet(
-            {textureLayout_.get(), normalMap_.texture.get(), sampler_.get()});
         const auto shadowShader =
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::shadow_vert});
         shadowPipeline_ = context_.device->CreateGraphicsPipeline(
@@ -211,17 +208,17 @@ namespace Eugenix
         pointShadowPipeline_ = context_.device->CreateGraphicsPipeline(
             MakeShadowPipelineDesc(*pointShadowShader, *objectLayout_));
 
-        const auto cubeVertex =
-            context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::cube_vert});
-        const auto cubeFragment =
-            context_.device->CreateShader({RHI::ShaderStage::Fragment, Shaders::cube_frag});
-        scenePipeline_ = context_.device->CreateGraphicsPipeline(
-            MakeCubePipelineDesc(*cubeVertex,
-                                 *cubeFragment,
-                                 SceneColorFormat,
-                                 *textureLayout_,
-                                 *objectLayout_,
-                                 *materialAndShadowsLayout_));
+        const auto meshVertex =
+            context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::mesh_vert});
+        const auto meshFragment =
+            context_.device->CreateShader({RHI::ShaderStage::Fragment, Shaders::mesh_frag});
+        scenePipeline_ =
+            context_.device->CreateGraphicsPipeline(MakeMeshPipelineDesc(*meshVertex,
+                                                                         *meshFragment,
+                                                                         SceneColorFormat,
+                                                                         *materialLayout_,
+                                                                         *objectLayout_,
+                                                                         *shadowLayout_));
         const auto markerVertex =
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::light_marker_vert});
         const auto markerFragment =
@@ -257,8 +254,6 @@ namespace Eugenix
 
         previousFrameTime_ = std::chrono::steady_clock::now();
         animationSeconds_ = 0.0f;
-        cameraYaw_ = DemoCameraYaw;
-        cameraPitch_ = DemoCameraPitch;
         exposureEv_ = 0.0f;
         targetExposureEv_ = 0.0f;
         exposureDirection_ = 0;
@@ -364,9 +359,79 @@ namespace Eugenix
             UpdateExposureTitle();
     }
 
+    VulkanRenderer::MeshResources VulkanRenderer::PrepareMesh(const Mesh& mesh)
+    {
+        if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3 != 0 ||
+            mesh.indices.size() > std::numeric_limits<std::uint32_t>::max() ||
+            std::any_of(mesh.indices.begin(),
+                        mesh.indices.end(),
+                        [&](std::uint32_t index) { return index >= mesh.vertices.size(); }))
+            throw std::invalid_argument("Scene mesh requires valid indexed triangles");
+
+        const auto prepare =
+            [&](std::span<const std::byte> bytes, RHI::BufferUsage usage, const char* name)
+        {
+            StagedBuffer data;
+            data.buffer = context_.device->CreateBuffer({bytes.size(),
+                                                         usage | RHI::BufferUsage::TransferDst,
+                                                         RHI::MemoryUsage::GPUOnly,
+                                                         name});
+            data.staging = context_.device->CreateBuffer({bytes.size(),
+                                                          RHI::BufferUsage::TransferSrc,
+                                                          RHI::MemoryUsage::CPUToGPU,
+                                                          std::string(name) + " staging"});
+            std::memcpy(data.staging->Map(), bytes.data(), bytes.size());
+            data.staging->Flush(0, bytes.size());
+            data.staging->Unmap();
+            return data;
+        };
+        return {
+            prepare(
+                std::as_bytes(std::span{mesh.vertices}), RHI::BufferUsage::Vertex, "Mesh vertices"),
+            prepare(
+                std::as_bytes(std::span{mesh.indices}), RHI::BufferUsage::Index, "Mesh indices"),
+            static_cast<std::uint32_t>(mesh.indices.size())};
+    }
+
+    void VulkanRenderer::UploadBuffer(RHI::CommandList& commands,
+                                      StagedBuffer& data,
+                                      RHI::ResourceState state)
+    {
+        if (!data.staging)
+            return;
+        commands.CopyBuffer(*data.staging, *data.buffer, data.buffer->GetDesc().size);
+        commands.Barrier(
+            RHI::BufferBarrier{data.buffer.get(), RHI::ResourceState::CopyDestination, state});
+        data.staging.reset();
+    }
+
+    VulkanRenderer::MaterialResources VulkanRenderer::PrepareMaterial(const Material& material)
+    {
+        MaterialResources resources;
+        resources.albedo =
+            PrepareTexture(material.albedo, RHI::Format::RGBA8_SRGB, "Material albedo");
+        resources.normal =
+            PrepareTexture(material.normal, RHI::Format::RGBA8_UNorm, "Material normal map");
+        resources.surface =
+            PrepareTexture(material.surface, RHI::Format::RGBA8_UNorm, "Material surface maps");
+        const std::array<RHI::SampledTextureBinding, 3> inputs{{
+            {resources.albedo.texture.get(), sampler_.get()},
+            {resources.normal.texture.get(), sampler_.get()},
+            {resources.surface.texture.get(), sampler_.get()},
+        }};
+        resources.bindings = context_.device->CreateBindingSet(
+            {.layout = materialLayout_.get(), .sampledTextures = inputs});
+        return resources;
+    }
+
     VulkanRenderer::SampledTexture
     VulkanRenderer::PrepareTexture(const ImageData& image, RHI::Format format, const char* name)
     {
+        const auto [width, height] = image.extent;
+        if (!width || !height || image.pixels.size() % 4 != 0 ||
+            static_cast<std::uint64_t>(width) * height != image.pixels.size() / 4)
+            throw std::invalid_argument("Scene material requires tightly packed RGBA8 images");
+
         SampledTexture sampled;
         sampled.texture = context_.device->CreateTexture(
             {.extent = image.extent,
@@ -434,6 +499,17 @@ namespace Eugenix
         return targets;
     }
 
+    VulkanRenderer::ObjectResources VulkanRenderer::CreateObjectResources(std::uint64_t size,
+                                                                          const char* name)
+    {
+        ObjectResources object;
+        object.uniforms = context_.device->CreateBuffer(
+            {size, RHI::BufferUsage::Uniform, RHI::MemoryUsage::CPUToGPU, name});
+        object.bindings = context_.device->CreateBindingSet(
+            {.layout = objectLayout_.get(), .buffer = object.uniforms.get()});
+        return object;
+    }
+
     void VulkanRenderer::Shutdown() noexcept
     {
         if (context_.device)
@@ -456,25 +532,20 @@ namespace Eugenix
         shadowPipeline_.reset();
         pointShadowPipeline_.reset();
         frames_.clear();
-        normalBindings_.reset();
-        albedoBindings_.reset();
-        materialAndShadowsLayout_.reset();
+        materials_.clear();
+        meshes_.clear();
+        materialLayout_.reset();
+        shadowLayout_.reset();
         compositeLayout_.reset();
         exposureLayout_.reset();
         objectLayout_.reset();
-        reflectionMap_ = {};
-        normalMap_ = {};
-        albedo_ = {};
         textureLayout_.reset();
         shadowSampler_.reset();
         postSampler_.reset();
         sampler_.reset();
-        vertexStaging_.reset();
-        vertexBuffer_.reset();
-        indexStaging_.reset();
-        indexBuffer_.reset();
         context_.device.reset();
         context_.swapchain = nullptr;
+        scene_ = nullptr;
         compositeFormat_ = RHI::Format::Undefined;
         if (window_)
         {
@@ -498,19 +569,12 @@ namespace Eugenix
 
         const bool* keys = SDL_GetKeyboardState(nullptr);
         const bool focused = SDL_GetKeyboardFocus() == window_;
-        if (focused)
-        {
-            constexpr float orbitSpeed = 1.1f; // Радианы в секунду.
-            constexpr float pitchLimit = 1.35f;
-            const int horizontal = static_cast<int>(keys[SDL_SCANCODE_RIGHT]) -
-                                   static_cast<int>(keys[SDL_SCANCODE_LEFT]);
-            const int vertical =
-                static_cast<int>(keys[SDL_SCANCODE_UP]) - static_cast<int>(keys[SDL_SCANCODE_DOWN]);
-            cameraYaw_ = std::remainder(cameraYaw_ + horizontal * orbitSpeed * delta,
-                                        2.0f * std::numbers::pi_v<float>);
-            cameraPitch_ =
-                std::clamp(cameraPitch_ + vertical * orbitSpeed * delta, -pitchLimit, pitchLimit);
-        }
+        const int horizontal = focused ? static_cast<int>(keys[SDL_SCANCODE_RIGHT]) -
+                                             static_cast<int>(keys[SDL_SCANCODE_LEFT])
+                                       : 0;
+        const int vertical = focused ? static_cast<int>(keys[SDL_SCANCODE_UP]) -
+                                           static_cast<int>(keys[SDL_SCANCODE_DOWN])
+                                     : 0;
         UpdateExposureControls(keys, focused, delta);
         if (!focused || !keys[SDL_SCANCODE_SPACE])
             animationSeconds_ += delta;
@@ -534,41 +598,39 @@ namespace Eugenix
             compositeFormat_ = format;
         }
         const auto extent = target.GetDesc().extent;
+        const auto scene = scene_->Update({extent, animationSeconds_, delta, horizontal, vertical});
+        for (const auto& instance : scene.instances)
+        {
+            if (instance.mesh >= meshes_.size() || instance.material >= materials_.size())
+                throw std::invalid_argument(
+                    "Scene instance references an unknown mesh or material");
+        }
         if (frame->frameIndex >= frames_.size())
             frames_.resize(static_cast<std::size_t>(frame->frameIndex) + 1);
         auto& resources = frames_[frame->frameIndex];
-        while (resources.objects.size() < DemoScene.size())
-        {
-            ObjectResources object;
-            object.uniforms = context_.device->CreateBuffer({sizeof(SceneUniforms),
-                                                             RHI::BufferUsage::Uniform,
-                                                             RHI::MemoryUsage::CPUToGPU,
-                                                             "Scene object uniforms"});
-            object.bindings = context_.device->CreateBindingSet(
-                {.layout = objectLayout_.get(), .buffer = object.uniforms.get()});
-            resources.objects.push_back(std::move(object));
-        }
+        while (resources.objects.size() < scene.instances.size())
+            resources.objects.push_back(
+                CreateObjectResources(sizeof(SceneUniforms), "Scene object uniforms"));
 
         auto shadowBefore = RHI::ResourceState::ShaderResource;
         if (!resources.shadowDepth)
         {
             auto shadowDepth = context_.device->CreateTexture(
-                {.extent = DemoShadowExtent,
+                {.extent = DirectionalShadowExtent,
                  .format = RHI::Format::D32_Float,
                  .debugName = "Directional light shadow map",
                  .usage = RHI::TextureUsage::DepthAttachment | RHI::TextureUsage::Sampled});
             auto pointShadowDepth = context_.device->CreateTexture(
-                {.extent = DemoPointShadowExtent,
+                {.extent = PointShadowExtent,
                  .format = RHI::Format::D32_Float,
                  .debugName = "Point light shadow atlas",
                  .usage = RHI::TextureUsage::DepthAttachment | RHI::TextureUsage::Sampled});
-            const std::array<RHI::SampledTextureBinding, 3> textures{{
-                {reflectionMap_.texture.get(), sampler_.get()},
+            const std::array<RHI::SampledTextureBinding, 2> textures{{
                 {shadowDepth.get(), shadowSampler_.get()},
                 {pointShadowDepth.get(), shadowSampler_.get()},
             }};
-            resources.materialAndShadows = context_.device->CreateBindingSet(
-                {.layout = materialAndShadowsLayout_.get(), .sampledTextures = textures});
+            resources.shadows = context_.device->CreateBindingSet(
+                {.layout = shadowLayout_.get(), .sampledTextures = textures});
             resources.shadowDepth = std::move(shadowDepth);
             resources.pointShadowDepth = std::move(pointShadowDepth);
             shadowBefore = RHI::ResourceState::Undefined;
@@ -600,54 +662,52 @@ namespace Eugenix
                 {.layout = exposureLayout_.get(), .buffer = uniform.get()});
             resources.exposureUniform = std::move(uniform);
         }
-        std::memcpy(resources.exposureUniform->Map(), exposure.data(), sizeof(exposure));
-        resources.exposureUniform->Flush(0, sizeof(exposure));
-        resources.exposureUniform->Unmap();
+        WriteUniform(*resources.exposureUniform, exposure);
 
-        const auto camera = MakeDemoCamera(extent, cameraYaw_, cameraPitch_);
-        const auto pointLightPositionRange = MakeDemoPointLightPositionRange(animationSeconds_);
-        for (std::size_t i = 0; i < DemoScene.size(); ++i)
+        for (std::size_t i = 0; i < scene.instances.size(); ++i)
+            WriteUniform(*resources.objects[i].uniforms,
+                         MakeSceneUniforms(scene.instances[i], scene));
+
+        const bool showLightMarker = scene.pointLight.intensity > 0.0f;
+        if (showLightMarker)
         {
-            const auto uniforms =
-                MakeSceneUniforms(DemoScene[i], camera, animationSeconds_, pointLightPositionRange);
-            auto& buffer = *resources.objects[i].uniforms;
-            std::memcpy(buffer.Map(), &uniforms, sizeof(uniforms));
-            buffer.Flush(0, sizeof(uniforms));
-            buffer.Unmap();
+            if (!resources.lightMarker.uniforms)
+                resources.lightMarker =
+                    CreateObjectResources(sizeof(LightMarkerUniforms), "Light marker uniforms");
+            WriteUniform(
+                *resources.lightMarker.uniforms,
+                LightMarkerUniforms{scene.camera.view,
+                                    scene.camera.projection,
+                                    WithW(scene.pointLight.position, scene.pointLight.range),
+                                    WithW(scene.pointLight.color, scene.pointLight.intensity)});
         }
 
         auto& commands = *frame->commands;
-        if (vertexStaging_)
+        for (auto& mesh : meshes_)
         {
-            commands.CopyBuffer(*vertexStaging_, *vertexBuffer_, sizeof(CubeVertices));
-            commands.Barrier(RHI::BufferBarrier{vertexBuffer_.get(),
-                                                RHI::ResourceState::CopyDestination,
-                                                RHI::ResourceState::VertexBuffer});
-            vertexStaging_.reset();
+            UploadBuffer(commands, mesh.vertices, RHI::ResourceState::VertexBuffer);
+            UploadBuffer(commands, mesh.indices, RHI::ResourceState::IndexBuffer);
         }
-        if (indexStaging_)
+        for (auto& material : materials_)
         {
-            commands.CopyBuffer(*indexStaging_, *indexBuffer_, sizeof(CubeIndices));
-            commands.Barrier(RHI::BufferBarrier{indexBuffer_.get(),
-                                                RHI::ResourceState::CopyDestination,
-                                                RHI::ResourceState::IndexBuffer});
-            indexStaging_.reset();
+            UploadTexture(commands, material.albedo);
+            UploadTexture(commands, material.normal);
+            UploadTexture(commands, material.surface);
         }
-        UploadTexture(commands, albedo_);
-        UploadTexture(commands, normalMap_);
-        UploadTexture(commands, reflectionMap_);
-        const auto bindSceneGeometry = [&]
+
+        // Все проходы используют один список и один буфер трансформации на экземпляр.
+        const auto drawScene = [&](bool shaded, std::uint32_t firstInstance = 0)
         {
-            commands.BindVertexBuffer(0, *vertexBuffer_);
-            commands.BindIndexBuffer(*indexBuffer_, RHI::IndexType::UInt32);
-        };
-        const auto drawScene = [&](std::uint32_t objectSet, std::uint32_t firstInstance = 0)
-        {
-            for (const auto& object : resources.objects)
+            for (std::size_t i = 0; i < scene.instances.size(); ++i)
             {
-                commands.BindResourceSet(objectSet, *object.bindings);
-                commands.DrawIndexed(
-                    static_cast<std::uint32_t>(CubeIndices.size()), 0, 0, firstInstance);
+                const auto& instance = scene.instances[i];
+                const auto& mesh = meshes_[instance.mesh];
+                commands.BindVertexBuffer(0, *mesh.vertices.buffer);
+                commands.BindIndexBuffer(*mesh.indices.buffer, RHI::IndexType::UInt32);
+                if (shaded)
+                    commands.BindResourceSet(0, *materials_[instance.material].bindings);
+                commands.BindResourceSet(shaded ? 1 : 0, *resources.objects[i].bindings);
+                commands.DrawIndexed(mesh.indexCount, 0, 0, firstInstance);
             }
         };
         const auto beginShadowPass = [&](RHI::Texture& map, RHI::GraphicsPipeline& pipeline)
@@ -656,7 +716,6 @@ namespace Eugenix
                 RHI::TextureBarrier{&map, shadowBefore, RHI::ResourceState::DepthWrite});
             commands.BeginDepthRendering({.texture = &map, .store = true});
             commands.BindPipeline(pipeline);
-            bindSceneGeometry();
         };
         const auto endShadowPass = [&](RHI::Texture& map)
         {
@@ -666,19 +725,17 @@ namespace Eugenix
         };
 
         beginShadowPass(*resources.shadowDepth, *shadowPipeline_);
-        commands.SetViewportAndScissor(DemoShadowExtent);
-        drawScene(0);
+        commands.SetViewportAndScissor(DirectionalShadowExtent);
+        drawScene(false);
         endShadowPass(*resources.shadowDepth);
 
         beginShadowPass(*resources.pointShadowDepth, *pointShadowPipeline_);
-        for (std::uint32_t face = 0; face < DemoPointShadowGrid.width * DemoPointShadowGrid.height;
-             ++face)
+        for (std::uint32_t face = 0; face < PointShadowGrid.width * PointShadowGrid.height; ++face)
         {
-            const RHI::Offset2D tile{
-                (face % DemoPointShadowGrid.width) * DemoPointShadowFaceExtent.width,
-                (face / DemoPointShadowGrid.width) * DemoPointShadowFaceExtent.height};
-            commands.SetViewportAndScissor(DemoPointShadowFaceExtent, tile);
-            drawScene(0, face);
+            const RHI::Offset2D tile{(face % PointShadowGrid.width) * PointShadowFaceExtent.width,
+                                     (face / PointShadowGrid.width) * PointShadowFaceExtent.height};
+            commands.SetViewportAndScissor(PointShadowFaceExtent, tile);
+            drawScene(false, face);
         }
         endShadowPass(*resources.pointShadowDepth);
 
@@ -691,15 +748,15 @@ namespace Eugenix
             *targets.sceneColor, {0.04f, 0.10f, 0.18f, 1.0f}, {targets.depth.get()});
         commands.SetViewportAndScissor(extent);
         commands.BindPipeline(*scenePipeline_);
-        commands.BindResourceSet(0, *albedoBindings_);
-        commands.BindResourceSet(2, *normalBindings_);
-        commands.BindResourceSet(3, *resources.materialAndShadows);
-        bindSceneGeometry();
-        drawScene(1);
+        commands.BindResourceSet(2, *resources.shadows);
+        drawScene(true);
 
-        commands.BindPipeline(*lightMarkerPipeline_);
-        commands.BindResourceSet(0, *resources.objects.front().bindings);
-        commands.Draw(24 * 3);
+        if (showLightMarker)
+        {
+            commands.BindPipeline(*lightMarkerPipeline_);
+            commands.BindResourceSet(0, *resources.lightMarker.bindings);
+            commands.Draw(24 * 3);
+        }
         commands.EndRendering();
         const auto makeSampled = [&](RHI::Texture& texture)
         {

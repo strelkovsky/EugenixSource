@@ -4,6 +4,7 @@
 #include "Platform/SDLPlatform.hpp"
 #include "Graphics/TriangleGeometry.hpp"
 #include "Graphics/ImageLoader.hpp"
+#include "DemoScene.hpp"
 #include <SDL3/SDL.h>
 #include "triangle_vert.hpp"
 #include "triangle_frag.hpp"
@@ -17,7 +18,7 @@
 
 namespace
 {
-    void RunCubeDemo()
+    void RunSceneDemo()
     {
         Eugenix::SystemRegistry systems;
         auto& platform =
@@ -25,9 +26,10 @@ namespace
                 .width = 320,
                 .height = 240,
                 .flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN});
+        systems.Register<Eugenix::IScene, Eugenix::DemoScene>();
         auto& renderer = systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>();
         if (!systems.Initialize())
-            throw std::runtime_error("Could not initialize cube demo");
+            throw std::runtime_error("Could not initialize scene demo");
 
         auto render = [&]()
         {
@@ -45,7 +47,7 @@ namespace
             throw std::runtime_error(SDL_GetError());
         const auto extent = platform.GetFramebufferSize();
         if (extent.width != 480 || extent.height != 280)
-            throw std::runtime_error("Cube demo window did not resize");
+            throw std::runtime_error("Scene demo window did not resize");
         render();
     }
 } // namespace
@@ -56,7 +58,7 @@ int main(int argc, char** argv)
     {
         try
         {
-            RunCubeDemo();
+            RunSceneDemo();
             return 0;
         }
         catch (const std::exception& error)

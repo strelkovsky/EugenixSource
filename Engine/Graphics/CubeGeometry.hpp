@@ -1,18 +1,10 @@
 #pragma once
-#include "Graphics/RHI/RHI.hpp"
+#include "Graphics/Scene.hpp"
 #include <array>
 #include <cstddef>
 
 namespace Eugenix
 {
-    struct CubeVertex
-    {
-        std::array<float, 3> position;
-        std::array<float, 3> normal;
-        std::array<float, 2> uv;
-        std::array<float, 4> tangent;
-    };
-
     constexpr auto MakeCubeVertices()
     {
         constexpr std::array<std::array<float, 3>, 8> corners = {{
@@ -46,14 +38,14 @@ namespace Eugenix
             {0, 1},
         }};
 
-        std::array<CubeVertex, 24> vertices{};
+        std::array<MeshVertex, 24> vertices{};
         for (std::size_t face = 0; face < faces.size(); ++face)
         {
             const auto& side = faces[face];
             const auto& origin = corners[side.corners[0]];
             const auto& uCorner = corners[side.corners[1]];
             const auto& vCorner = corners[side.corners[3]];
-            // UV spans [0, 1] along these two edges, each two units long.
+            // UV проходит от 0 до 1 вдоль рёбер длиной две единицы.
             const std::array<float, 3> tangent = {
                 (uCorner[0] - origin[0]) * 0.5f,
                 (uCorner[1] - origin[1]) * 0.5f,
@@ -95,39 +87,4 @@ namespace Eugenix
     inline constexpr auto CubeVertices = MakeCubeVertices();
     inline constexpr auto CubeIndices = MakeCubeIndices();
 
-    inline RHI::GraphicsPipelineDesc MakeCubePipelineDesc(RHI::Shader& vertex,
-                                                          RHI::Shader& fragment,
-                                                          RHI::Format format,
-                                                          RHI::BindingLayout& sampledTexture,
-                                                          RHI::BindingLayout& object,
-                                                          RHI::BindingLayout& materialAndShadows)
-    {
-        RHI::GraphicsPipelineDesc desc;
-        desc.vertexShader = &vertex;
-        desc.fragmentShader = &fragment;
-        desc.colorFormat = format;
-        desc.depthFormat = RHI::Format::D32_Float;
-        desc.vertexBindings = {{0, sizeof(CubeVertex), false}};
-        desc.vertexAttributes = {
-            {0, 0, RHI::Format::RGB32_Float, offsetof(CubeVertex, position)},
-            {1, 0, RHI::Format::RGB32_Float, offsetof(CubeVertex, normal)},
-            {2, 0, RHI::Format::RG32_Float, offsetof(CubeVertex, uv)},
-            {3, 0, RHI::Format::RGBA32_Float, offsetof(CubeVertex, tangent)},
-        };
-        desc.bindingLayouts = {&sampledTexture, &object, &sampledTexture, &materialAndShadows};
-        return desc;
-    }
-    inline RHI::GraphicsPipelineDesc MakeShadowPipelineDesc(RHI::Shader& vertex,
-                                                            RHI::BindingLayout& object)
-    {
-        RHI::GraphicsPipelineDesc desc;
-        desc.vertexShader = &vertex;
-        desc.depthFormat = RHI::Format::D32_Float;
-        desc.vertexBindings = {{0, sizeof(CubeVertex), false}};
-        desc.vertexAttributes = {
-            {0, 0, RHI::Format::RGB32_Float, offsetof(CubeVertex, position)},
-        };
-        desc.bindingLayouts = {&object};
-        return desc;
-    }
 } // namespace Eugenix

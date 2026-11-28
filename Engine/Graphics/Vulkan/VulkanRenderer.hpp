@@ -2,23 +2,18 @@
 #include "Graphics/IRenderer.hpp"
 #include "VulkanBackend.hpp"
 #include <chrono>
-#include <filesystem>
 #include <string>
 #include <vector>
 namespace Eugenix
 {
     struct ImageData;
+    struct Mesh;
+    struct Material;
+    class IScene;
 
     class VulkanRenderer final : public IRenderer
     {
     public:
-        explicit VulkanRenderer(std::filesystem::path texturePath = {},
-                                std::filesystem::path normalMapPath = {},
-                                std::filesystem::path specularMapPath = {},
-                                std::filesystem::path roughnessMapPath = {},
-                                std::filesystem::path metallicMapPath = {},
-                                std::filesystem::path aoMapPath = {});
-
         bool Initialize(SystemRegistry&) override;
         void Shutdown() noexcept override;
         void RenderFrame() override;
@@ -48,13 +43,14 @@ namespace Eugenix
             RenderTargets targets;
             std::unique_ptr<RHI::Texture> shadowDepth;
             std::unique_ptr<RHI::Texture> pointShadowDepth;
-            std::unique_ptr<RHI::BindingSet> materialAndShadows;
+            std::unique_ptr<RHI::BindingSet> shadows;
             std::unique_ptr<RHI::Buffer> exposureUniform;
             std::unique_ptr<RHI::BindingSet> exposureBinding;
             std::unique_ptr<RHI::Texture> exposureMeter;
             std::unique_ptr<RHI::Buffer> exposureReadback;
             bool exposureSamplePending = false;
             std::vector<ObjectResources> objects;
+            ObjectResources lightMarker;
         };
 
         struct SampledTexture
@@ -63,19 +59,40 @@ namespace Eugenix
             std::unique_ptr<RHI::Buffer> staging;
         };
 
+        struct MaterialResources
+        {
+            SampledTexture albedo;
+            SampledTexture normal;
+            SampledTexture surface;
+            std::unique_ptr<RHI::BindingSet> bindings;
+        };
+
+        struct StagedBuffer
+        {
+            std::unique_ptr<RHI::Buffer> buffer;
+            std::unique_ptr<RHI::Buffer> staging;
+        };
+
+        struct MeshResources
+        {
+            StagedBuffer vertices;
+            StagedBuffer indices;
+            std::uint32_t indexCount;
+        };
+
+        MeshResources PrepareMesh(const Mesh& mesh);
+        MaterialResources PrepareMaterial(const Material& material);
         SampledTexture PrepareTexture(const ImageData& image, RHI::Format format, const char* name);
         static void UploadTexture(RHI::CommandList& commands, SampledTexture& sampled);
+        static void
+        UploadBuffer(RHI::CommandList& commands, StagedBuffer& data, RHI::ResourceState state);
         RenderTargets CreateRenderTargets(RHI::Extent2D extent);
+        ObjectResources CreateObjectResources(std::uint64_t size, const char* name);
         void UpdateExposureControls(const bool* keys, bool focused, float delta);
         void UpdateAutoExposure(FrameResources& resources, float delta);
         void UpdateExposureTitle() const;
 
-        std::filesystem::path texturePath_;
-        std::filesystem::path normalMapPath_;
-        std::filesystem::path specularMapPath_;
-        std::filesystem::path roughnessMapPath_;
-        std::filesystem::path metallicMapPath_;
-        std::filesystem::path aoMapPath_;
+        IScene* scene_ = nullptr;
         SDL_Window* window_ = nullptr;
         std::string windowTitle_;
         Vulkan::Context context_;
@@ -87,28 +104,20 @@ namespace Eugenix
         std::unique_ptr<RHI::GraphicsPipeline> bloomBlurPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> compositePipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> exposureMeterPipeline_;
-        std::unique_ptr<RHI::Buffer> vertexBuffer_;
-        std::unique_ptr<RHI::Buffer> vertexStaging_;
-        std::unique_ptr<RHI::Buffer> indexBuffer_;
-        std::unique_ptr<RHI::Buffer> indexStaging_;
-        SampledTexture albedo_;
-        SampledTexture normalMap_;
-        SampledTexture reflectionMap_;
+        std::vector<MeshResources> meshes_;
+        std::vector<MaterialResources> materials_;
         std::unique_ptr<RHI::Sampler> sampler_;
         std::unique_ptr<RHI::Sampler> shadowSampler_;
         std::unique_ptr<RHI::Sampler> postSampler_;
         std::unique_ptr<RHI::BindingLayout> textureLayout_;
-        std::unique_ptr<RHI::BindingLayout> materialAndShadowsLayout_;
+        std::unique_ptr<RHI::BindingLayout> materialLayout_;
+        std::unique_ptr<RHI::BindingLayout> shadowLayout_;
         std::unique_ptr<RHI::BindingLayout> compositeLayout_;
         std::unique_ptr<RHI::BindingLayout> exposureLayout_;
-        std::unique_ptr<RHI::BindingSet> albedoBindings_;
-        std::unique_ptr<RHI::BindingSet> normalBindings_;
         std::unique_ptr<RHI::BindingLayout> objectLayout_;
         std::vector<FrameResources> frames_;
         std::chrono::steady_clock::time_point previousFrameTime_;
         float animationSeconds_ = 0.0f;
-        float cameraYaw_ = 0.0f;
-        float cameraPitch_ = 0.0f;
         float exposureEv_ = 0.0f;
         float targetExposureEv_ = 0.0f;
         int exposureDirection_ = 0;

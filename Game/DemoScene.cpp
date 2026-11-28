@@ -1,0 +1,332 @@
+#include "DemoScene.hpp"
+#include "Graphics/CubeGeometry.hpp"
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <numbers>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace Eugenix
+{
+    namespace
+    {
+        constexpr std::array<float, 3> DemoCubePosition{0.0f, 0.96f, 0.0f};
+        constexpr std::size_t DemoCubeIndex = 2;
+
+        constexpr std::array<float, 3> DemoLightDirection{-0.52f, 1.10f, 0.22f};
+
+        const std::array<float, 16> DemoLightViewProjection = []
+        {
+            const auto& [x, y, z] = DemoLightDirection;
+            const float length = std::sqrt(x * x + y * y + z * z);
+            const float horizontal = std::sqrt(x * x + z * z);
+            const std::array<float, 3> back{x / length, y / length, z / length};
+            const std::array<float, 3> right{z / horizontal, 0.0f, -x / horizontal};
+            const std::array<float, 3> up{
+                back[1] * right[2], back[2] * right[0] - back[0] * right[2], -back[1] * right[0]};
+
+            // Объём направленной тени охватывает пол и весь путь вращающегося куба.
+            constexpr float halfWidth = 5.6f;
+            constexpr float halfHeight = 5.1f;
+            constexpr float distance = 10.0f;
+            constexpr float nearPlane = 4.0f;
+            constexpr float farPlane = 16.0f;
+            constexpr float depthScale = 1.0f / (nearPlane - farPlane);
+            return std::array<float, 16>{
+                right[0] / halfWidth,
+                -up[0] / halfHeight,
+                back[0] * depthScale,
+                0,
+                right[1] / halfWidth,
+                -up[1] / halfHeight,
+                back[1] * depthScale,
+                0,
+                right[2] / halfWidth,
+                -up[2] / halfHeight,
+                back[2] * depthScale,
+                0,
+                0,
+                0,
+                (nearPlane - distance) * depthScale,
+                1,
+            };
+        }();
+
+        SceneCamera MakeDemoCamera(RHI::Extent2D extent, float yaw, float pitch)
+        {
+            const float aspect =
+                static_cast<float>(extent.width) / static_cast<float>(extent.height);
+            const float focal = 1.0f / std::tan(0.5f);
+            const float distance = 8.5f * std::max(1.0f, 1.55f / aspect);
+            constexpr float targetHeight = 0.25f;
+            constexpr float nearPlane = 0.1f;
+            const float farPlane = std::max(100.0f, distance + 10.0f);
+            const float depth = farPlane / (nearPlane - farPlane);
+
+            const float cy = std::cos(yaw);
+            const float sy = std::sin(yaw);
+            const float cp = std::cos(pitch);
+            const float sp = std::sin(pitch);
+            return {
+                {cy,
+                 -sy * sp,
+                 sy * cp,
+                 0,
+                 0,
+                 cp,
+                 sp,
+                 0,
+                 -sy,
+                 -cy * sp,
+                 cy * cp,
+                 0,
+                 0,
+                 -targetHeight * cp,
+                 -distance - targetHeight * sp,
+                 1},
+                // Проекция переворачивает Y для положительной высоты viewport. Глубина NDC лежит в
+                // [0, 1].
+                {focal / aspect,
+                 0,
+                 0,
+                 0,
+                 0,
+                 -focal,
+                 0,
+                 0,
+                 0,
+                 0,
+                 depth,
+                 -1,
+                 0,
+                 0,
+                 nearPlane * depth,
+                 0},
+            };
+        }
+
+        PointLight MakeDemoPointLight(float seconds)
+        {
+            constexpr float orbitPeriod = 7.0f;
+            constexpr float angularSpeed = 2.0f * std::numbers::pi_v<float> / orbitPeriod;
+            constexpr float startX = 1.60f;
+            constexpr float startZ = 2.05f;
+            const float angle = seconds * angularSpeed;
+            const float cosine = std::cos(angle);
+            const float sine = std::sin(angle);
+            return {{DemoCubePosition[0] + startX * cosine - startZ * sine,
+                     DemoCubePosition[1] + 1.10f + 0.22f * sine,
+                     DemoCubePosition[2] + startX * sine + startZ * cosine},
+                    5.40f,
+                    {1.0f, 0.55f, 0.25f},
+                    4.5f};
+        }
+
+        std::uint8_t SampleRed(const ImageData& image,
+                               RHI::Extent2D outputExtent,
+                               std::uint32_t x,
+                               std::uint32_t y)
+        {
+            const auto& extent = image.extent;
+            const auto red = [&](std::uint32_t column, std::uint32_t row)
+            { return image.pixels[(static_cast<std::size_t>(row) * extent.width + column) * 4]; };
+            if (extent.width == outputExtent.width && extent.height == outputExtent.height)
+                return red(x, y);
+
+            // Повторяем линейную фильтрацию с прижатием координат к краю.
+            const double u = std::clamp((x + 0.5) * extent.width / outputExtent.width - 0.5,
+                                        0.0,
+                                        static_cast<double>(extent.width - 1));
+            const double v = std::clamp((y + 0.5) * extent.height / outputExtent.height - 0.5,
+                                        0.0,
+                                        static_cast<double>(extent.height - 1));
+            const auto left = static_cast<std::uint32_t>(u);
+            const auto top = static_cast<std::uint32_t>(v);
+            const auto right = std::min(left + 1, extent.width - 1);
+            const auto bottom = std::min(top + 1, extent.height - 1);
+            const auto topValue = std::lerp(red(left, top), red(right, top), u - left);
+            const auto bottomValue = std::lerp(red(left, bottom), red(right, bottom), u - left);
+            return static_cast<std::uint8_t>(
+                std::lround(std::lerp(topValue, bottomValue, v - top)));
+        }
+
+        ImageData PackReflectionMaps(const ImageData& specular,
+                                     const ImageData& roughness,
+                                     const ImageData& metallic,
+                                     const ImageData& ao)
+        {
+            // Размер самой крупной карты определяет общую цепочку mip-уровней.
+            const auto* largest = std::max({&specular, &roughness, &metallic, &ao},
+                                           [](const ImageData* a, const ImageData* b)
+                                           { return a->pixels.size() < b->pixels.size(); });
+            ImageData packed;
+            packed.extent = largest->extent;
+            packed.pixels.resize(largest->pixels.size());
+            for (std::uint32_t y = 0; y < packed.extent.height; ++y)
+            {
+                for (std::uint32_t x = 0; x < packed.extent.width; ++x)
+                {
+                    const auto i = (static_cast<std::size_t>(y) * packed.extent.width + x) * 4;
+                    packed.pixels[i] = SampleRed(specular, packed.extent, x, y);
+                    packed.pixels[i + 1] = SampleRed(roughness, packed.extent, x, y);
+                    packed.pixels[i + 2] = SampleRed(metallic, packed.extent, x, y);
+                    packed.pixels[i + 3] = SampleRed(ao, packed.extent, x, y);
+                }
+            }
+            return packed;
+        }
+
+        Material LoadTiles(DemoMaterialPaths paths)
+        {
+            if (paths.albedo.empty())
+            {
+                const char* basePath = SDL_GetBasePath();
+                if (!basePath)
+                    throw std::runtime_error(std::string("Cannot locate demo assets: ") +
+                                             SDL_GetError());
+                const auto assets = std::filesystem::path(
+                                        std::u8string(basePath, basePath + std::strlen(basePath))) /
+                                    "Assets";
+                paths.albedo = assets / "checker.png";
+                if (paths.normal.empty())
+                    paths.normal = assets / "checker_normal.png";
+                if (paths.specular.empty())
+                    paths.specular = assets / "checker_specular.png";
+                if (paths.roughness.empty())
+                    paths.roughness = assets / "checker_roughness.png";
+                if (paths.metallic.empty())
+                    paths.metallic = assets / "checker_metallic.png";
+                if (paths.ao.empty())
+                    paths.ao = assets / "checker_ao.png";
+            }
+
+            auto albedo = LoadImage(paths.albedo);
+            auto normal = paths.normal.empty() ? ImageData{{1, 1}, {128, 128, 255, 255}}
+                                               : LoadImage(paths.normal);
+            const auto specular = paths.specular.empty() ? ImageData{{1, 1}, {255, 255, 255, 255}}
+                                                         : LoadImage(paths.specular);
+            // Шероховатость 107 / 255 даёт показатель Блинна–Фонга около 40.
+            const auto roughness = paths.roughness.empty() ? ImageData{{1, 1}, {107, 107, 107, 255}}
+                                                           : LoadImage(paths.roughness);
+            const auto metallic = paths.metallic.empty() ? ImageData{{1, 1}, {0, 0, 0, 255}}
+                                                         : LoadImage(paths.metallic);
+            const auto ao =
+                paths.ao.empty() ? ImageData{{1, 1}, {255, 255, 255, 255}} : LoadImage(paths.ao);
+            return {std::move(albedo),
+                    std::move(normal),
+                    PackReflectionMaps(specular, roughness, metallic, ao)};
+        }
+
+        Mesh MakeOctahedron()
+        {
+            constexpr std::array<float, 3> top{0.0f, 1.0f, 0.0f};
+            constexpr std::array<float, 3> bottom{0.0f, -1.0f, 0.0f};
+            constexpr std::array<std::array<float, 3>, 4> equator{{
+                {1.0f, 0.0f, 0.0f},
+                {0.0f, 0.0f, -1.0f},
+                {-1.0f, 0.0f, 0.0f},
+                {0.0f, 0.0f, 1.0f},
+            }};
+            Mesh mesh;
+            mesh.vertices.reserve(24);
+            mesh.indices.reserve(24);
+            const auto addFace = [&](const auto& tip, const auto& left, const auto& right)
+            {
+                // Все грани равносторонние. Тангент идёт вдоль основания, V — от вершины к нему.
+                constexpr float normalScale = 0.577350269f;
+                constexpr float tangentScale = 0.707106781f;
+                const std::array<float, 3> normal{(left[0] + right[0]) * normalScale,
+                                                  tip[1] * normalScale,
+                                                  (left[2] + right[2]) * normalScale};
+                const std::array<float, 4> tangent{(right[0] - left[0]) * tangentScale,
+                                                   0.0f,
+                                                   (right[2] - left[2]) * tangentScale,
+                                                   -1.0f};
+                auto index = static_cast<std::uint32_t>(mesh.vertices.size());
+                mesh.vertices.push_back({tip, normal, {0.5f, 0.0f}, tangent});
+                mesh.vertices.push_back({left, normal, {0.0f, 1.0f}, tangent});
+                mesh.vertices.push_back({right, normal, {1.0f, 1.0f}, tangent});
+                mesh.indices.insert(mesh.indices.end(), {index, index + 1, index + 2});
+            };
+            for (std::size_t i = 0; i < equator.size(); ++i)
+            {
+                const auto& a = equator[i];
+                const auto& b = equator[(i + 1) % equator.size()];
+                addFace(top, a, b);
+                addFace(bottom, b, a);
+            }
+            return mesh;
+        }
+    } // namespace
+
+    DemoScene::DemoScene(DemoMaterialPaths paths) : paths_(std::move(paths))
+    {
+    }
+
+    bool DemoScene::Initialize(SystemRegistry&)
+    {
+        assets_.meshes.push_back(
+            {{CubeVertices.begin(), CubeVertices.end()}, {CubeIndices.begin(), CubeIndices.end()}});
+        assets_.meshes.push_back(MakeOctahedron());
+        assets_.materials.push_back(LoadTiles(paths_));
+        assets_.materials.push_back({{{1, 1}, {61, 217, 197, 255}},
+                                     {{1, 1}, {128, 128, 255, 255}},
+                                     {{1, 1}, {255, 75, 56, 255}}});
+
+        instances_ = {
+            {.transform = {{0.0f, -1.40f, 0.0f}, {4.1f, 0.12f, 2.9f}},
+             .tint = {0.34f, 0.43f, 0.55f},
+             .uvScale = 3.0f},
+            {.transform = {{0.0f, -0.98f, 0.0f}, {1.30f, 0.30f, 1.15f}},
+             .tint = {0.63f, 0.72f, 0.82f}},
+            {.transform = {DemoCubePosition, {0.84f, 0.84f, 0.84f}}},
+            {.transform = {{-2.48f, -0.57f, -0.40f}, {0.63f, 0.71f, 0.63f}, 0.22f},
+             .tint = {0.70f, 0.88f, 1.0f}},
+            {.transform = {{2.42f, -0.87f, 0.42f}, {0.75f, 0.41f, 0.75f}, -0.16f},
+             .tint = {0.71f, 0.60f, 0.53f}},
+            {.transform = {{2.42f, -0.12f, 0.42f}, {0.49f, 0.34f, 0.49f}, -0.16f},
+             .tint = {1.0f, 0.83f, 0.71f}},
+            {.mesh = 1,
+             .material = 1,
+             .transform = {{-2.05f, -0.38f, 1.46f}, {0.72f, 0.90f, 0.72f}, 0.36f}},
+        };
+        yaw_ = 0.16f;
+        pitch_ = 0.38f;
+        return true;
+    }
+
+    void DemoScene::Shutdown() noexcept
+    {
+        instances_.clear();
+        assets_ = {};
+    }
+
+    const SceneAssets& DemoScene::GetAssets() const noexcept
+    {
+        return assets_;
+    }
+
+    SceneFrame DemoScene::Update(const SceneFrameInput& input)
+    {
+        constexpr float orbitSpeed = 1.1f;
+        constexpr float pitchLimit = 1.35f;
+        yaw_ = std::remainder(yaw_ + input.orbitHorizontal * orbitSpeed * input.deltaSeconds,
+                              2.0f * std::numbers::pi_v<float>);
+        pitch_ = std::clamp(pitch_ + input.orbitVertical * orbitSpeed * input.deltaSeconds,
+                            -pitchLimit,
+                            pitchLimit);
+
+        // Центральный куб вращается. Свет и камера обновляются тем же кадром сцены.
+        auto& cube = instances_[DemoCubeIndex].transform;
+        cube.yaw = 0.5f + input.animationSeconds * 1.1f;
+        cube.pitch = 0.4f + input.animationSeconds * 0.7f;
+        return {instances_,
+                MakeDemoCamera(input.extent, yaw_, pitch_),
+                {DemoLightDirection, DemoLightViewProjection},
+                MakeDemoPointLight(input.animationSeconds)};
+    }
+} // namespace Eugenix

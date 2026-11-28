@@ -6,18 +6,17 @@ layout(location = 2) in vec2 uv;
 // xyz направлен вдоль роста U. Знак w определяет ориентацию базиса UV.
 layout(location = 3) in vec4 tangent;
 
-// Каждая грань куба использует свой базис, одинаковый для всех её вершин.
-layout(location = 0) flat out vec3 viewNormal;
+// Интерполяция нормали и тангента поддерживает сглаженные вершины.
+layout(location = 0) out vec3 viewNormal;
 layout(location = 1) out vec2 textureCoordinate;
 layout(location = 2) out vec3 viewPosition;
 layout(location = 3) flat out vec3 viewLightDirection;
-layout(location = 4) flat out vec4 viewTangent;
+layout(location = 4) out vec4 viewTangent;
 layout(location = 5) flat out vec3 materialTint;
 layout(location = 6) out vec4 lightClipPosition;
 layout(location = 7) flat out vec4 viewPointLightPositionRange;
 layout(location = 8) flat out vec4 pointLightColorIntensity;
 layout(location = 9) out vec3 fromPointLight;
-layout(location = 10) flat out vec3 worldNormal;
 
 layout(std140, set = 1, binding = 0) uniform SceneObject
 {
@@ -43,7 +42,7 @@ void main()
     mat3 viewRotation = mat3(object.view);
     mat3 model = mat3(object.model);
     // Нормаль преобразуем обратной транспонированной матрицей, чтобы учесть разный масштаб по осям.
-    worldNormal = transpose(inverse(model)) * normal;
+    vec3 worldNormal = transpose(inverse(model)) * normal;
     viewNormal = viewRotation * worldNormal;
     // Тангент направлен вдоль поверхности, поэтому к нему применяем обычное преобразование.
     viewTangent = vec4(viewRotation * (model * tangent.xyz), tangent.w);
