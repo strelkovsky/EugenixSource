@@ -62,6 +62,7 @@ if(EUGENIX_BUILD_APP)
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker.png"
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_normal.png"
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_specular.png"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_roughness.png"
             "$<TARGET_FILE_DIR:Eugenix>/Assets"
         VERBATIM)
     add_dependencies(Eugenix EugenixAssets)

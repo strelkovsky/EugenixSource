@@ -16,11 +16,64 @@
 
 namespace Eugenix
 {
+    namespace
+    {
+        std::uint8_t SampleRed(const ImageData& image,
+                               RHI::Extent2D outputExtent,
+                               std::uint32_t x,
+                               std::uint32_t y)
+        {
+            const auto& extent = image.extent;
+            const auto red = [&](std::uint32_t column, std::uint32_t row)
+            { return image.pixels[(static_cast<std::size_t>(row) * extent.width + column) * 4]; };
+            if (extent.width == outputExtent.width && extent.height == outputExtent.height)
+                return red(x, y);
+
+            // Match the sampler's linear filtering and clamp-to-edge behavior in UV space.
+            const double u = std::clamp((x + 0.5) * extent.width / outputExtent.width - 0.5,
+                                        0.0,
+                                        static_cast<double>(extent.width - 1));
+            const double v = std::clamp((y + 0.5) * extent.height / outputExtent.height - 0.5,
+                                        0.0,
+                                        static_cast<double>(extent.height - 1));
+            const auto left = static_cast<std::uint32_t>(u);
+            const auto top = static_cast<std::uint32_t>(v);
+            const auto right = std::min(left + 1, extent.width - 1);
+            const auto bottom = std::min(top + 1, extent.height - 1);
+            const auto topValue = std::lerp(red(left, top), red(right, top), u - left);
+            const auto bottomValue = std::lerp(red(left, bottom), red(right, bottom), u - left);
+            return static_cast<std::uint8_t>(
+                std::lround(std::lerp(topValue, bottomValue, v - top)));
+        }
+
+        ImageData PackReflectionMaps(const ImageData& specular, const ImageData& roughness)
+        {
+            // Use the larger source by texel count. Both channels share one texture and mip chain.
+            ImageData packed;
+            packed.extent = specular.pixels.size() >= roughness.pixels.size() ? specular.extent
+                                                                              : roughness.extent;
+            packed.pixels.resize(std::max(specular.pixels.size(), roughness.pixels.size()));
+            for (std::uint32_t y = 0; y < packed.extent.height; ++y)
+            {
+                for (std::uint32_t x = 0; x < packed.extent.width; ++x)
+                {
+                    const auto i = (static_cast<std::size_t>(y) * packed.extent.width + x) * 4;
+                    packed.pixels[i] = SampleRed(specular, packed.extent, x, y);
+                    packed.pixels[i + 1] = SampleRed(roughness, packed.extent, x, y);
+                    packed.pixels[i + 3] = 255;
+                }
+            }
+            return packed;
+        }
+    } // namespace
+
     VulkanRenderer::VulkanRenderer(std::filesystem::path texturePath,
                                    std::filesystem::path normalMapPath,
-                                   std::filesystem::path specularMapPath)
+                                   std::filesystem::path specularMapPath,
+                                   std::filesystem::path roughnessMapPath)
         : texturePath_(std::move(texturePath)), normalMapPath_(std::move(normalMapPath)),
-          specularMapPath_(std::move(specularMapPath))
+          specularMapPath_(std::move(specularMapPath)),
+          roughnessMapPath_(std::move(roughnessMapPath))
     {
     }
 
@@ -61,6 +114,7 @@ namespace Eugenix
         auto albedoPath = texturePath_;
         auto normalPath = normalMapPath_;
         auto specularPath = specularMapPath_;
+        auto roughnessPath = roughnessMapPath_;
         if (albedoPath.empty())
         {
             const char* basePath = SDL_GetBasePath();
@@ -75,6 +129,8 @@ namespace Eugenix
                 normalPath = assets / "checker_normal.png";
             if (specularPath.empty())
                 specularPath = assets / "checker_specular.png";
+            if (roughnessPath.empty())
+                roughnessPath = assets / "checker_roughness.png";
         }
 
         const auto albedo = LoadImage(albedoPath);
@@ -82,16 +138,21 @@ namespace Eugenix
             normalPath.empty() ? ImageData{{1, 1}, {128, 128, 255, 255}} : LoadImage(normalPath);
         const auto specular = specularPath.empty() ? ImageData{{1, 1}, {255, 255, 255, 255}}
                                                    : LoadImage(specularPath);
+        // 107 / 255 reproduces the old Blinn-Phong exponent of approximately 40.
+        const auto roughness = roughnessPath.empty() ? ImageData{{1, 1}, {107, 107, 107, 255}}
+                                                     : LoadImage(roughnessPath);
+        const auto reflection = PackReflectionMaps(specular, roughness);
         const auto maxMipLevels = std::max({RHI::GetMipLevelCount(albedo.extent),
                                             RHI::GetMipLevelCount(normals.extent),
-                                            RHI::GetMipLevelCount(specular.extent)});
+                                            RHI::GetMipLevelCount(reflection.extent)});
         sampler_ = context_.device->CreateSampler({.addressMode = RHI::AddressMode::ClampToEdge,
                                                    .mipFilter = RHI::Filter::Linear,
                                                    .maxLod = static_cast<float>(maxMipLevels - 1)});
         textureLayout_ = context_.device->CreateBindingLayout({0});
         albedo_ = PrepareTexture(albedo, RHI::Format::RGBA8_SRGB, "Cube albedo");
         normalMap_ = PrepareTexture(normals, RHI::Format::RGBA8_UNorm, "Cube normal map");
-        specularMap_ = PrepareTexture(specular, RHI::Format::RGBA8_UNorm, "Cube specular map");
+        reflectionMap_ =
+            PrepareTexture(reflection, RHI::Format::RGBA8_UNorm, "Cube reflection maps");
         matrixLayout_ = context_.device->CreateBindingLayout(
             {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Vertex});
         previousFrameTime_ = std::chrono::steady_clock::now();
@@ -152,7 +213,7 @@ namespace Eugenix
         pipeline_.reset();
         frames_.clear();
         matrixLayout_.reset();
-        specularMap_ = {};
+        reflectionMap_ = {};
         normalMap_ = {};
         albedo_ = {};
         textureLayout_.reset();
@@ -262,7 +323,7 @@ namespace Eugenix
         }
         UploadTexture(commands, albedo_);
         UploadTexture(commands, normalMap_);
-        UploadTexture(commands, specularMap_);
+        UploadTexture(commands, reflectionMap_);
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::Undefined, RHI::ResourceState::RenderTarget});
         commands.Barrier(RHI::TextureBarrier{
@@ -273,7 +334,7 @@ namespace Eugenix
         commands.BindResourceSet(0, *albedo_.bindings);
         commands.BindResourceSet(1, *resources.matrixBindings);
         commands.BindResourceSet(2, *normalMap_.bindings);
-        commands.BindResourceSet(3, *specularMap_.bindings);
+        commands.BindResourceSet(3, *reflectionMap_.bindings);
         commands.BindVertexBuffer(0, *vertexBuffer_);
         commands.BindIndexBuffer(*indexBuffer_, RHI::IndexType::UInt32);
         commands.DrawIndexed(static_cast<std::uint32_t>(CubeIndices.size()));

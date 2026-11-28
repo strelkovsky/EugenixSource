@@ -8,14 +8,13 @@ layout(location = 4) flat in vec4 viewTangent;
 layout(set = 0, binding = 0) uniform sampler2D colorTexture;
 // Каналы карты нормалей хранят компоненты вектора. Читаем их без преобразования sRGB.
 layout(set = 2, binding = 0) uniform sampler2D normalTexture;
-// Красный канал хранит линейную силу блика. Ноль соответствует матовому шву.
-layout(set = 3, binding = 0) uniform sampler2D specularTexture;
+// Красный канал задаёт силу блика, зелёный хранит шероховатость. Оба канала линейные.
+layout(set = 3, binding = 0) uniform sampler2D reflectionTexture;
 layout(location = 0) out vec4 outColor;
 
 void main()
 {
     const float ambient = 0.20;
-    const float shininess = 40.0;
     const float specularStrength = 0.65;
 
     // Строим базис для перевода нормали в координаты камеры. Знак направляет битангент вдоль роста V.
@@ -33,6 +32,10 @@ void main()
     float diffuse = max(dot(normal, toLight), 0.0);
     float lighting = ambient + (1.0 - ambient) * diffuse;
 
+    vec2 reflection = texture(reflectionTexture, textureCoordinate).rg;
+    // Чем выше шероховатость, тем меньше показатель степени и тем шире блик.
+    float shininess = exp2(mix(7.0, 3.0, reflection.g));
+
     // Нормаль из карты влияет и на рассеянное освещение, и на блик Блинна–Фонга.
     float specular = 0.0;
     if (diffuse > 0.0 && dot(normal, toCamera) > 0.0)
@@ -42,7 +45,6 @@ void main()
     }
 
     // Маска ослабляет только зеркальный вклад. Рассеянный свет остаётся и в швах.
-    float specularMask = texture(specularTexture, textureCoordinate).r;
     vec4 albedo = texture(colorTexture, textureCoordinate);
-    outColor = vec4(albedo.rgb * lighting + vec3(specular * specularMask), albedo.a);
+    outColor = vec4(albedo.rgb * lighting + vec3(specular * reflection.r), albedo.a);
 }
