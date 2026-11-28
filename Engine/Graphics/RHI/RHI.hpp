@@ -1,0 +1,214 @@
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+// Initial backend-independent contracts. Resource pointers are non-owning and
+// must remain alive through command recording and GPU execution. The device must
+// outlive all resources; wait for GPU completion before destroying them.
+namespace Eugenix::RHI
+{
+    enum class Backend : std::uint8_t
+    {
+        Vulkan,
+        OpenGL
+    };
+
+    enum class Format : std::uint8_t
+    {
+        Undefined,
+        RGBA8_UNorm,
+        RGBA8_SRGB,
+        BGRA8_UNorm,
+        BGRA8_SRGB,
+        D32_Float
+    };
+
+    enum class BufferUsage : std::uint32_t
+    {
+        None = 0,
+        Vertex = 1,
+        Index = 2,
+        Uniform = 4,
+        Storage = 8,
+        TransferSrc = 16,
+        TransferDst = 32
+    };
+
+    constexpr BufferUsage operator|(BufferUsage a, BufferUsage b) noexcept
+    {
+        return static_cast<BufferUsage>(static_cast<std::uint32_t>(a) |
+                                        static_cast<std::uint32_t>(b));
+    }
+
+    enum class MemoryUsage : std::uint8_t
+    {
+        GPUOnly,
+        CPUToGPU,
+        GPUToCPU
+    };
+
+    enum class ResourceState : std::uint8_t
+    {
+        Undefined,
+        CopySource,
+        CopyDestination,
+        VertexBuffer,
+        IndexBuffer,
+        UniformBuffer,
+        ShaderResource,
+        StorageRead,
+        StorageWrite,
+        StorageReadWrite,
+        RenderTarget,
+        DepthWrite,
+        DepthRead,
+        Present
+    };
+
+    struct Extent2D
+    {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+    };
+
+    struct BufferDesc
+    {
+        std::uint64_t size = 0;
+        BufferUsage usage = BufferUsage::None;
+        MemoryUsage memory = MemoryUsage::GPUOnly;
+        std::string debugName;
+    };
+
+    struct TextureDesc
+    {
+        Extent2D extent;
+        Format format = Format::Undefined;
+        std::string debugName;
+    };
+
+    class Resource
+    {
+    public:
+        virtual ~Resource() = default;
+        Resource(const Resource&) = delete;
+        Resource& operator=(const Resource&) = delete;
+
+    protected:
+        Resource() = default;
+    };
+
+    class Buffer : public Resource
+    {
+    public:
+        [[nodiscard]] virtual const BufferDesc& GetDesc() const noexcept = 0;
+        [[nodiscard]] virtual void* Map() = 0;
+        virtual void Unmap() = 0;
+        virtual void Flush(std::uint64_t offset, std::uint64_t size) = 0;
+        virtual void Invalidate(std::uint64_t offset, std::uint64_t size) = 0;
+    };
+
+    class Texture : public Resource
+    {
+    public:
+        [[nodiscard]] virtual const TextureDesc& GetDesc() const noexcept = 0;
+    };
+
+    enum class ShaderStage : std::uint8_t
+    {
+        Vertex,
+        Fragment
+    };
+
+    struct ShaderDesc
+    {
+        ShaderStage stage;
+        std::span<const std::uint32_t> bytecode;
+    };
+
+    class Shader : public Resource
+    {
+    public:
+        [[nodiscard]] virtual ShaderStage GetStage() const noexcept = 0;
+    };
+
+    struct GraphicsPipelineDesc
+    {
+        Shader* vertexShader = nullptr;
+        Shader* fragmentShader = nullptr;
+        Format colorFormat = Format::Undefined;
+    };
+
+    class GraphicsPipeline : public Resource
+    {
+    };
+
+    struct TextureBarrier
+    {
+        Texture* texture = nullptr;
+        ResourceState before = ResourceState::Undefined;
+        ResourceState after = ResourceState::ShaderResource;
+    };
+
+    struct BufferBarrier
+    {
+        Buffer* buffer = nullptr;
+        ResourceState before = ResourceState::Undefined;
+        ResourceState after = ResourceState::VertexBuffer;
+    };
+
+    struct ClearColor
+    {
+        float r = 0;
+        float g = 0;
+        float b = 0;
+        float a = 1;
+    };
+
+    class CommandList
+    {
+    public:
+        virtual ~CommandList() = default;
+        // The attachment must already be in RenderTarget state.
+        virtual void BeginRendering(Texture&, ClearColor) = 0;
+        virtual void EndRendering() = 0;
+        virtual void SetViewportAndScissor(Extent2D extent) = 0;
+        virtual void BindPipeline(GraphicsPipeline&) = 0;
+        virtual void Draw(std::uint32_t vertexCount, std::uint32_t firstVertex = 0) = 0;
+        virtual void Barrier(const TextureBarrier&) = 0;
+        virtual void Barrier(const BufferBarrier&) = 0;
+    };
+
+    struct FrameContext
+    {
+        std::uint32_t frameIndex = 0;
+        std::uint64_t frameNumber = 0;
+        CommandList* commands = nullptr;
+        Texture* backbuffer = nullptr;
+    };
+
+    class Swapchain
+    {
+    public:
+        virtual ~Swapchain() = default;
+        [[nodiscard]] virtual Extent2D GetExtent() const noexcept = 0;
+    };
+
+    class Device
+    {
+    public:
+        virtual ~Device() = default;
+        [[nodiscard]] virtual Backend GetBackend() const noexcept = 0;
+        [[nodiscard]] virtual std::unique_ptr<Buffer> CreateBuffer(const BufferDesc&) = 0;
+        [[nodiscard]] virtual std::unique_ptr<Texture> CreateTexture(const TextureDesc&) = 0;
+        [[nodiscard]] virtual std::unique_ptr<Shader> CreateShader(const ShaderDesc&) = 0;
+        [[nodiscard]] virtual std::unique_ptr<GraphicsPipeline>
+        CreateGraphicsPipeline(const GraphicsPipelineDesc&) = 0;
+        // A null result means this frame should be skipped.
+        virtual FrameContext* BeginFrame(Swapchain&) = 0;
+        virtual void EndFrame(Swapchain&, FrameContext&) = 0;
+        virtual void WaitIdle() = 0;
+    };
+} // namespace Eugenix::RHI

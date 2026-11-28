@@ -1,0 +1,63 @@
+cmake_minimum_required(VERSION 3.25)
+project(Eugenix VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(EUGENIX_BUILD_APP "Build the SDL application" ON)
+include(CTest)
+
+add_library(EugenixCore STATIC Engine/Core/Application.cpp)
+target_include_directories(EugenixCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Engine)
+target_compile_features(EugenixCore PUBLIC cxx_std_23)
+add_library(EugenixRHI INTERFACE)
+target_include_directories(EugenixRHI INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/Engine)
+target_compile_features(EugenixRHI INTERFACE cxx_std_23)
+
+if(EUGENIX_BUILD_APP)
+    find_package(SDL3 3.2 CONFIG QUIET)
+    if(NOT SDL3_FOUND)
+        include(FetchContent)
+        set(SDL_SHARED OFF CACHE BOOL "Build SDL shared library" FORCE)
+        set(SDL_STATIC ON CACHE BOOL "Build SDL static library" FORCE)
+        set(SDL_TEST_LIBRARY OFF CACHE BOOL "Build SDL test library" FORCE)
+        FetchContent_Declare(SDL3
+            URL https://github.com/libsdl-org/SDL/releases/download/release-3.2.10/SDL3-3.2.10.tar.gz
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+        FetchContent_MakeAvailable(SDL3)
+    endif()
+    add_library(EugenixPlatform STATIC Engine/Platform/SDLPlatform.cpp)
+    target_link_libraries(EugenixPlatform PUBLIC EugenixCore SDL3::SDL3)
+    find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
+    foreach(STAGE IN ITEMS vert frag)
+        set(SPIRV_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/triangle.${STAGE}.spv")
+        set(HEADER_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/triangle_${STAGE}.hpp")
+        add_custom_command(OUTPUT "${HEADER_FILE}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+            COMMAND Vulkan::glslc --target-env=vulkan1.3 "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/triangle.${STAGE}" -o "${SPIRV_FILE}"
+            COMMAND ${CMAKE_COMMAND} "-DINPUT=${SPIRV_FILE}" "-DOUTPUT=${HEADER_FILE}" "-DNAME=triangle_${STAGE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/triangle.${STAGE}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake" Vulkan::glslc
+            BYPRODUCTS "${SPIRV_FILE}" VERBATIM)
+        list(APPEND EUGENIX_SHADER_HEADERS "${HEADER_FILE}")
+    endforeach()
+    add_library(EugenixVulkan STATIC Engine/Graphics/Vulkan/VulkanBackend.cpp Engine/Graphics/Vulkan/VulkanRenderer.cpp ${EUGENIX_SHADER_HEADERS})
+    target_include_directories(EugenixVulkan PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_link_libraries(EugenixVulkan PUBLIC EugenixPlatform EugenixRHI Vulkan::Vulkan)
+    add_executable(Eugenix Game/main.cpp)
+    target_link_libraries(Eugenix PRIVATE EugenixVulkan)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(EugenixCoreTests Tests/CoreTests.cpp)
+    target_link_libraries(EugenixCoreTests PRIVATE EugenixCore EugenixRHI)
+    add_test(NAME EugenixCoreTests COMMAND EugenixCoreTests)
+endif()
+
+option(EUGENIX_VULKAN_SMOKE_TEST "Enable Vulkan integration test (requires a display and Vulkan 1.3 GPU)" OFF)
+if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
+    add_executable(EugenixVulkanSmoke Tests/VulkanSmoke.cpp)
+    target_link_libraries(EugenixVulkanSmoke PRIVATE EugenixVulkan)
+    target_include_directories(EugenixVulkanSmoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    add_test(NAME EugenixVulkanSmoke COMMAND EugenixVulkanSmoke)
+endif()
