@@ -2,6 +2,10 @@
 
 layout(location = 0) in vec3 screen;
 layout(set = 0, binding = 0) uniform sampler2D sceneColor;
+layout(std140, set = 1, binding = 0) uniform Exposure
+{
+    float multiplier;
+} exposure;
 layout(location = 0) out vec4 outColor;
 
 vec3 ExtractHighlights(vec3 color)
@@ -23,7 +27,11 @@ void main()
     for (int y = -1; y <= 1; y += 2)
     {
         for (int x = -1; x <= 1; x += 2)
-            highlights += ExtractHighlights(texture(sceneColor, screen.xy + vec2(x, y) * texel).rgb);
+        {
+            vec3 color = texture(sceneColor, screen.xy + vec2(x, y) * texel).rgb;
+            // Порог применяется к экспонированному цвету. При снижении EV слабые блики гаснут.
+            highlights += ExtractHighlights(color * exposure.multiplier);
+        }
     }
     outColor = vec4(highlights * 0.25, 1.0);
 }

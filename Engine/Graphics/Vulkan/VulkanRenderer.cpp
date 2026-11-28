@@ -103,7 +103,9 @@ namespace Eugenix
         auto* platform = dynamic_cast<SDLPlatform*>(&systems.Get<IPlatform>());
         if (!platform || !platform->GetWindow())
             throw std::runtime_error("Vulkan renderer requires an SDL window");
-        context_ = Vulkan::CreateContext(platform->GetWindow());
+        windowTitle_ = SDL_GetWindowTitle(platform->GetWindow());
+        window_ = platform->GetWindow();
+        context_ = Vulkan::CreateContext(window_);
         vertexBuffer_ =
             context_.device->CreateBuffer({sizeof(CubeVertices),
                                            RHI::BufferUsage::Vertex | RHI::BufferUsage::TransferDst,
@@ -184,6 +186,8 @@ namespace Eugenix
             {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Vertex});
         materialAndShadowsLayout_ = context_.device->CreateBindingLayout({.descriptorCount = 3});
         compositeLayout_ = context_.device->CreateBindingLayout({.descriptorCount = 2});
+        exposureLayout_ = context_.device->CreateBindingLayout(
+            {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Fragment});
         shadowSampler_ = context_.device->CreateSampler(
             {RHI::Filter::Nearest, RHI::Filter::Nearest, RHI::AddressMode::ClampToEdge});
         postSampler_ =
@@ -225,24 +229,37 @@ namespace Eugenix
 
         const auto fullscreenVertex =
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::fullscreen_vert});
-        const auto makeBloomPipeline = [&](std::span<const std::uint32_t> bytecode)
+        const auto makeBloomPipeline =
+            [&](std::span<const std::uint32_t> bytecode, std::vector<RHI::BindingLayout*> layouts)
         {
             const auto fragment =
                 context_.device->CreateShader({RHI::ShaderStage::Fragment, bytecode});
-            return context_.device->CreateGraphicsPipeline(
-                {.vertexShader = fullscreenVertex.get(),
-                 .fragmentShader = fragment.get(),
-                 .colorFormat = SceneColorFormat,
-                 .bindingLayouts = {textureLayout_.get()}});
+            return context_.device->CreateGraphicsPipeline({.vertexShader = fullscreenVertex.get(),
+                                                            .fragmentShader = fragment.get(),
+                                                            .colorFormat = SceneColorFormat,
+                                                            .bindingLayouts = std::move(layouts)});
         };
-        bloomExtractPipeline_ = makeBloomPipeline(Shaders::bloom_extract_frag);
-        bloomBlurPipeline_ = makeBloomPipeline(Shaders::bloom_blur_frag);
+        bloomExtractPipeline_ = makeBloomPipeline(Shaders::bloom_extract_frag,
+                                                  {textureLayout_.get(), exposureLayout_.get()});
+        bloomBlurPipeline_ = makeBloomPipeline(Shaders::bloom_blur_frag, {textureLayout_.get()});
 
         previousFrameTime_ = std::chrono::steady_clock::now();
         animationSeconds_ = 0.0f;
         cameraYaw_ = DemoCameraYaw;
         cameraPitch_ = DemoCameraPitch;
+        exposureEv_ = 0.0f;
+        exposureDirection_ = 0;
+        UpdateExposureTitle();
         return true;
+    }
+
+    void VulkanRenderer::UpdateExposureTitle() const
+    {
+        char suffix[32];
+        SDL_snprintf(suffix, sizeof(suffix), " | Exposure %+.1f EV", exposureEv_);
+        const auto title = windowTitle_ + suffix;
+        if (title != SDL_GetWindowTitle(window_))
+            SDL_SetWindowTitle(window_, title.c_str());
     }
 
     VulkanRenderer::SampledTexture
@@ -340,6 +357,7 @@ namespace Eugenix
         albedoBindings_.reset();
         materialAndShadowsLayout_.reset();
         compositeLayout_.reset();
+        exposureLayout_.reset();
         objectLayout_.reset();
         reflectionMap_ = {};
         normalMap_ = {};
@@ -355,6 +373,11 @@ namespace Eugenix
         context_.device.reset();
         context_.swapchain = nullptr;
         compositeFormat_ = RHI::Format::Undefined;
+        if (window_)
+        {
+            SDL_SetWindowTitle(window_, windowTitle_.c_str());
+            window_ = nullptr;
+        }
     }
 
     void VulkanRenderer::WaitIdle()
@@ -371,7 +394,7 @@ namespace Eugenix
         const float delta = std::min(seconds, 0.1f);
 
         const bool* keys = SDL_GetKeyboardState(nullptr);
-        const bool focused = SDL_GetKeyboardFocus() != nullptr;
+        const bool focused = SDL_GetKeyboardFocus() == window_;
         if (focused)
         {
             constexpr float orbitSpeed = 1.1f; // Radians per second.
@@ -384,7 +407,26 @@ namespace Eugenix
                                         2.0f * std::numbers::pi_v<float>);
             cameraPitch_ =
                 std::clamp(cameraPitch_ + vertical * orbitSpeed * delta, -pitchLimit, pitchLimit);
+
+            const bool brighter = keys[SDL_SCANCODE_EQUALS] || keys[SDL_SCANCODE_KP_PLUS];
+            const bool darker = keys[SDL_SCANCODE_MINUS] || keys[SDL_SCANCODE_KP_MINUS];
+            const int direction = static_cast<int>(brighter) - static_cast<int>(darker);
+            const float previousExposure = exposureEv_;
+            if (keys[SDL_SCANCODE_0] || keys[SDL_SCANCODE_KP_0])
+                exposureEv_ = 0.0f;
+            else if (direction != 0)
+            {
+                constexpr float tapStep = 1.0f / 3.0f;
+                constexpr float evPerSecond = 1.0f;
+                const float step = direction == exposureDirection_ ? evPerSecond * delta : tapStep;
+                exposureEv_ = std::clamp(exposureEv_ + direction * step, -4.0f, 4.0f);
+            }
+            exposureDirection_ = direction;
+            if (exposureEv_ != previousExposure)
+                UpdateExposureTitle();
         }
+        else
+            exposureDirection_ = 0;
         if (!focused || !keys[SDL_SCANCODE_SPACE])
             animationSeconds_ += delta;
 
@@ -403,13 +445,28 @@ namespace Eugenix
                 {.vertexShader = vertex.get(),
                  .fragmentShader = fragment.get(),
                  .colorFormat = format,
-                 .bindingLayouts = {compositeLayout_.get()}});
+                 .bindingLayouts = {compositeLayout_.get(), exposureLayout_.get()}});
             compositeFormat_ = format;
         }
         const auto extent = target.GetDesc().extent;
         if (frame->frameIndex >= frames_.size())
             frames_.resize(static_cast<std::size_t>(frame->frameIndex) + 1);
         auto& resources = frames_[frame->frameIndex];
+        const std::array<float, 4> exposure{std::exp2(exposureEv_), 0.0f, 0.0f, 0.0f};
+        if (!resources.exposureUniform)
+        {
+            auto uniform = context_.device->CreateBuffer({sizeof(exposure),
+                                                          RHI::BufferUsage::Uniform,
+                                                          RHI::MemoryUsage::CPUToGPU,
+                                                          "Exposure uniforms"});
+            resources.exposureBinding = context_.device->CreateBindingSet(
+                {.layout = exposureLayout_.get(), .buffer = uniform.get()});
+            resources.exposureUniform = std::move(uniform);
+        }
+        std::memcpy(resources.exposureUniform->Map(), exposure.data(), sizeof(exposure));
+        resources.exposureUniform->Flush(0, sizeof(exposure));
+        resources.exposureUniform->Unmap();
+
         while (resources.objects.size() < DemoScene.size())
         {
             ObjectResources object;
@@ -566,17 +623,25 @@ namespace Eugenix
                                         ResourceState before,
                                         RHI::GraphicsPipeline& pipeline,
                                         RHI::BindingSet& inputs,
-                                        bool alternate = false)
+                                        bool alternate = false,
+                                        RHI::BindingSet* exposureBinding = nullptr)
         {
             commands.Barrier(RHI::TextureBarrier{&output, before, ResourceState::RenderTarget});
             commands.BeginRendering(output, {});
             commands.SetViewportAndScissor(output.GetDesc().extent);
             commands.BindPipeline(pipeline);
             commands.BindResourceSet(0, inputs);
+            if (exposureBinding)
+                commands.BindResourceSet(1, *exposureBinding);
             commands.Draw(3, alternate ? 3 : 0);
             commands.EndRendering();
         };
-        drawFullscreen(*targets.bloom, colorBefore, *bloomExtractPipeline_, *targets.sceneInput);
+        drawFullscreen(*targets.bloom,
+                       colorBefore,
+                       *bloomExtractPipeline_,
+                       *targets.sceneInput,
+                       false,
+                       resources.exposureBinding.get());
         makeSampled(*targets.bloom);
         drawFullscreen(
             *targets.bloomScratch, colorBefore, *bloomBlurPipeline_, *targets.bloomInput);
@@ -594,7 +659,8 @@ namespace Eugenix
                        ResourceState::Undefined,
                        *compositePipeline_,
                        *targets.compositeInput,
-                       encodeSrgb);
+                       encodeSrgb,
+                       resources.exposureBinding.get());
         commands.Barrier(
             RHI::TextureBarrier{&target, ResourceState::RenderTarget, ResourceState::Present});
         context_.device->EndFrame(*context_.swapchain, *frame);

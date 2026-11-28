@@ -3,6 +3,7 @@
 #include "VulkanBackend.hpp"
 #include <chrono>
 #include <filesystem>
+#include <string>
 #include <vector>
 namespace Eugenix
 {
@@ -48,6 +49,8 @@ namespace Eugenix
             std::unique_ptr<RHI::Texture> shadowDepth;
             std::unique_ptr<RHI::Texture> pointShadowDepth;
             std::unique_ptr<RHI::BindingSet> materialAndShadows;
+            std::unique_ptr<RHI::Buffer> exposureUniform;
+            std::unique_ptr<RHI::BindingSet> exposureBinding;
             std::vector<ObjectResources> objects;
         };
 
@@ -60,6 +63,7 @@ namespace Eugenix
         SampledTexture PrepareTexture(const ImageData& image, RHI::Format format, const char* name);
         static void UploadTexture(RHI::CommandList& commands, SampledTexture& sampled);
         RenderTargets CreateRenderTargets(RHI::Extent2D extent);
+        void UpdateExposureTitle() const;
 
         std::filesystem::path texturePath_;
         std::filesystem::path normalMapPath_;
@@ -67,6 +71,8 @@ namespace Eugenix
         std::filesystem::path roughnessMapPath_;
         std::filesystem::path metallicMapPath_;
         std::filesystem::path aoMapPath_;
+        SDL_Window* window_ = nullptr;
+        std::string windowTitle_;
         Vulkan::Context context_;
         std::unique_ptr<RHI::GraphicsPipeline> scenePipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> shadowPipeline_;
@@ -88,6 +94,7 @@ namespace Eugenix
         std::unique_ptr<RHI::BindingLayout> textureLayout_;
         std::unique_ptr<RHI::BindingLayout> materialAndShadowsLayout_;
         std::unique_ptr<RHI::BindingLayout> compositeLayout_;
+        std::unique_ptr<RHI::BindingLayout> exposureLayout_;
         std::unique_ptr<RHI::BindingSet> albedoBindings_;
         std::unique_ptr<RHI::BindingSet> normalBindings_;
         std::unique_ptr<RHI::BindingLayout> objectLayout_;
@@ -96,6 +103,8 @@ namespace Eugenix
         float animationSeconds_ = 0.0f;
         float cameraYaw_ = 0.0f;
         float cameraPitch_ = 0.0f;
+        float exposureEv_ = 0.0f;
+        int exposureDirection_ = 0;
         RHI::Format compositeFormat_ = RHI::Format::Undefined;
     };
 } // namespace Eugenix
