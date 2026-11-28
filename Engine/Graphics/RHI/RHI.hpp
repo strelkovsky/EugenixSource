@@ -9,7 +9,7 @@
 
 // Resource wrappers may be released after recording a command: the backend retains
 // recorded buffers, textures, binding sets and pipelines until submission completes.
-// A binding set retains its layout, texture and sampler. The device must outlive
+// A binding set retains its layout and bound resources. The device must outlive
 // all resource wrappers. The API is currently single-threaded.
 namespace Eugenix::RHI
 {
@@ -109,7 +109,8 @@ namespace Eugenix::RHI
     {
         Sampled = 1,
         TransferDst = 2,
-        TransferSrc = 4
+        TransferSrc = 4,
+        DepthAttachment = 8
     };
 
     constexpr TextureUsage operator|(TextureUsage a, TextureUsage b) noexcept
@@ -118,7 +119,7 @@ namespace Eugenix::RHI
                                          static_cast<std::uint32_t>(b));
     }
 
-    // Initial textures are 2D RGBA8, with one array layer.
+    // 2D textures have one array layer. Depth attachments use a single mip.
     struct TextureDesc
     {
         Extent2D extent;
@@ -182,34 +183,44 @@ namespace Eugenix::RHI
     {
     };
 
-    // Initial binding support: one combined sampled texture/sampler per set,
-    // visible in the fragment shader. The binding number is specified here.
+    enum class ShaderStage : std::uint8_t
+    {
+        Vertex,
+        Fragment
+    };
+
+    enum class BindingType : std::uint8_t
+    {
+        CombinedImageSampler,
+        UniformBuffer
+    };
+
+    // Each set contains one descriptor, at the specified binding.
     struct BindingLayoutDesc
     {
         std::uint32_t binding = 0;
+        BindingType type = BindingType::CombinedImageSampler;
+        ShaderStage stage = ShaderStage::Fragment;
     };
 
     class BindingLayout : public Resource
     {
     };
 
-    // Sets are immutable and must use the exact layout supplied to the pipeline.
-    // Texture state transitions are the caller's responsibility.
+    // Use the exact layout supplied to the pipeline. The layout selects which
+    // resource fields are required. Buffer offsets must meet device alignment.
     struct BindingSetDesc
     {
         BindingLayout* layout = nullptr;
         Texture* texture = nullptr;
         Sampler* sampler = nullptr;
+        Buffer* buffer = nullptr;
+        std::uint64_t bufferOffset = 0;
+        std::uint64_t bufferRange = 0; // Zero covers the rest of the buffer.
     };
 
     class BindingSet : public Resource
     {
-    };
-
-    enum class ShaderStage : std::uint8_t
-    {
-        Vertex,
-        Fragment
     };
 
     struct ShaderDesc
@@ -248,6 +259,8 @@ namespace Eugenix::RHI
         std::vector<VertexAttribute> vertexAttributes;
         // Set index corresponds to the layout's position in this array.
         std::vector<BindingLayout*> bindingLayouts;
+        // A depth format enables depth testing (less) and depth writes.
+        Format depthFormat = Format::Undefined;
     };
 
     class GraphicsPipeline : public Resource
@@ -278,12 +291,19 @@ namespace Eugenix::RHI
         float a = 1;
     };
 
+    struct DepthAttachment
+    {
+        Texture* texture = nullptr;
+        float clearDepth = 1.0f;
+    };
+
     class CommandList
     {
     public:
         virtual ~CommandList() = default;
-        // The attachment must already be in RenderTarget state.
-        virtual void BeginRendering(Texture&, ClearColor) = 0;
+        // Attachments must be in RenderTarget and DepthWrite respectively.
+        // Depth contents are cleared at begin and discarded at end.
+        virtual void BeginRendering(Texture&, ClearColor, DepthAttachment depth = {}) = 0;
         virtual void EndRendering() = 0;
         virtual void SetViewportAndScissor(Extent2D extent) = 0;
         virtual void BindPipeline(GraphicsPipeline&) = 0;
@@ -325,6 +345,7 @@ namespace Eugenix::RHI
 
     struct FrameContext
     {
+        // A successfully acquired slot is idle and its CPU-visible data may be updated.
         std::uint32_t frameIndex = 0;
         std::uint64_t frameNumber = 0;
         CommandList* commands = nullptr;

@@ -39,14 +39,15 @@ if(EUGENIX_BUILD_APP)
     target_link_libraries(EugenixImages PUBLIC EugenixRHI)
 
     find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
-    foreach(STAGE IN ITEMS vert frag)
-        set(SPIRV_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/triangle.${STAGE}.spv")
-        set(HEADER_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/triangle_${STAGE}.hpp")
+    foreach(SHADER IN ITEMS triangle.vert triangle.frag cube.vert)
+        string(REPLACE "." "_" SHADER_NAME "${SHADER}")
+        set(SPIRV_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER}.spv")
+        set(HEADER_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER_NAME}.hpp")
         add_custom_command(OUTPUT "${HEADER_FILE}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
-            COMMAND Vulkan::glslc --target-env=vulkan1.3 "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/triangle.${STAGE}" -o "${SPIRV_FILE}"
-            COMMAND ${CMAKE_COMMAND} "-DINPUT=${SPIRV_FILE}" "-DOUTPUT=${HEADER_FILE}" "-DNAME=triangle_${STAGE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/triangle.${STAGE}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake" Vulkan::glslc
+            COMMAND Vulkan::glslc --target-env=vulkan1.3 "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${SHADER}" -o "${SPIRV_FILE}"
+            COMMAND ${CMAKE_COMMAND} "-DINPUT=${SPIRV_FILE}" "-DOUTPUT=${HEADER_FILE}" "-DNAME=${SHADER_NAME}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${SHADER}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake" Vulkan::glslc
             BYPRODUCTS "${SPIRV_FILE}" VERBATIM)
         list(APPEND EUGENIX_SHADER_HEADERS "${HEADER_FILE}")
     endforeach()
@@ -77,4 +78,7 @@ if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     add_dependencies(EugenixVulkanSmoke EugenixAssets)
     target_include_directories(EugenixVulkanSmoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_test(NAME EugenixVulkanSmoke COMMAND EugenixVulkanSmoke)
+    add_test(NAME EugenixVulkanCubeSmoke COMMAND EugenixVulkanSmoke --cube)
+    set_tests_properties(EugenixVulkanSmoke EugenixVulkanCubeSmoke PROPERTIES
+        FAIL_REGULAR_EXPRESSION "Validation Error|SYNC-HAZARD")
 endif()

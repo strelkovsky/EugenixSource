@@ -1,10 +1,10 @@
 #include "VulkanRenderer.hpp"
 #include "Core/SystemRegistry.hpp"
-#include "Graphics/TriangleGeometry.hpp"
+#include "Graphics/CubeGeometry.hpp"
 #include "Graphics/ImageLoader.hpp"
 #include "Platform/IPlatform.hpp"
 #include "Platform/SDLPlatform.hpp"
-#include "triangle_vert.hpp"
+#include "cube_vert.hpp"
 #include "triangle_frag.hpp"
 #include <stdexcept>
 #include <cstring>
@@ -25,32 +25,32 @@ namespace Eugenix
             throw std::runtime_error("Vulkan renderer requires an SDL window");
         context_ = Vulkan::CreateContext(platform->GetWindow());
         vertexShader_ =
-            context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::triangle_vert});
+            context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::cube_vert});
         fragmentShader_ =
             context_.device->CreateShader({RHI::ShaderStage::Fragment, Shaders::triangle_frag});
         vertexBuffer_ =
-            context_.device->CreateBuffer({sizeof(TriangleVertices),
+            context_.device->CreateBuffer({sizeof(CubeVertices),
                                            RHI::BufferUsage::Vertex | RHI::BufferUsage::TransferDst,
                                            RHI::MemoryUsage::GPUOnly,
-                                           "Triangle vertices"});
-        vertexStaging_ = context_.device->CreateBuffer({sizeof(TriangleVertices),
+                                           "Cube vertices"});
+        vertexStaging_ = context_.device->CreateBuffer({sizeof(CubeVertices),
                                                         RHI::BufferUsage::TransferSrc,
                                                         RHI::MemoryUsage::CPUToGPU,
-                                                        "Triangle staging"});
-        std::memcpy(vertexStaging_->Map(), TriangleVertices.data(), sizeof(TriangleVertices));
-        vertexStaging_->Flush(0, sizeof(TriangleVertices));
+                                                        "Cube staging"});
+        std::memcpy(vertexStaging_->Map(), CubeVertices.data(), sizeof(CubeVertices));
+        vertexStaging_->Flush(0, sizeof(CubeVertices));
         vertexStaging_->Unmap();
         indexBuffer_ =
-            context_.device->CreateBuffer({sizeof(TriangleIndices),
+            context_.device->CreateBuffer({sizeof(CubeIndices),
                                            RHI::BufferUsage::Index | RHI::BufferUsage::TransferDst,
                                            RHI::MemoryUsage::GPUOnly,
-                                           "Triangle indices"});
-        indexStaging_ = context_.device->CreateBuffer({sizeof(TriangleIndices),
+                                           "Cube indices"});
+        indexStaging_ = context_.device->CreateBuffer({sizeof(CubeIndices),
                                                        RHI::BufferUsage::TransferSrc,
                                                        RHI::MemoryUsage::CPUToGPU,
-                                                       "Triangle index staging"});
-        std::memcpy(indexStaging_->Map(), TriangleIndices.data(), sizeof(TriangleIndices));
-        indexStaging_->Flush(0, sizeof(TriangleIndices));
+                                                       "Cube index staging"});
+        std::memcpy(indexStaging_->Map(), CubeIndices.data(), sizeof(CubeIndices));
+        indexStaging_->Flush(0, sizeof(CubeIndices));
         indexStaging_->Unmap();
         auto path = texturePath_;
         if (path.empty())
@@ -67,7 +67,7 @@ namespace Eugenix
         const auto mipLevels = RHI::GetMipLevelCount(image.extent);
         texture_ = context_.device->CreateTexture({.extent = image.extent,
                                                    .format = RHI::Format::RGBA8_SRGB,
-                                                   .debugName = "Triangle texture",
+                                                   .debugName = "Cube texture",
                                                    .usage = RHI::TextureUsage::Sampled |
                                                             RHI::TextureUsage::TransferSrc |
                                                             RHI::TextureUsage::TransferDst,
@@ -85,6 +85,9 @@ namespace Eugenix
         textureLayout_ = context_.device->CreateBindingLayout({0});
         textureBindings_ = context_.device->CreateBindingSet(
             {textureLayout_.get(), texture_.get(), sampler_.get()});
+        matrixLayout_ = context_.device->CreateBindingLayout(
+            {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Vertex});
+        animationStart_ = std::chrono::steady_clock::now();
         return true;
     }
 
@@ -102,6 +105,8 @@ namespace Eugenix
             }
         }
         pipeline_.reset();
+        frames_.clear();
+        matrixLayout_.reset();
         textureBindings_.reset();
         textureLayout_.reset();
         sampler_.reset();
@@ -135,14 +140,47 @@ namespace Eugenix
         {
             if (pipeline_)
                 context_.device->WaitIdle();
-            pipeline_ = context_.device->CreateGraphicsPipeline(MakeTrianglePipelineDesc(
-                *vertexShader_, *fragmentShader_, format, *textureLayout_));
+            pipeline_ = context_.device->CreateGraphicsPipeline(MakeCubePipelineDesc(
+                *vertexShader_, *fragmentShader_, format, *textureLayout_, *matrixLayout_));
             pipelineFormat_ = format;
         }
+        const auto extent = target.GetDesc().extent;
+        if (frame->frameIndex >= frames_.size())
+            frames_.resize(static_cast<std::size_t>(frame->frameIndex) + 1);
+        auto& resources = frames_[frame->frameIndex];
+        if (!resources.matrices)
+        {
+            resources.matrices = context_.device->CreateBuffer({sizeof(CubeMatrices),
+                                                                RHI::BufferUsage::Uniform,
+                                                                RHI::MemoryUsage::CPUToGPU,
+                                                                "Cube matrices"});
+            resources.matrixBindings = context_.device->CreateBindingSet(
+                {.layout = matrixLayout_.get(), .buffer = resources.matrices.get()});
+        }
+
+        auto depthBefore = RHI::ResourceState::DepthWrite;
+        if (!resources.depth || resources.depth->GetDesc().extent.width != extent.width ||
+            resources.depth->GetDesc().extent.height != extent.height)
+        {
+            resources.depth =
+                context_.device->CreateTexture({.extent = extent,
+                                                .format = RHI::Format::D32_Float,
+                                                .debugName = "Cube depth",
+                                                .usage = RHI::TextureUsage::DepthAttachment});
+            depthBefore = RHI::ResourceState::Undefined;
+        }
+
+        const auto elapsed = std::chrono::steady_clock::now() - animationStart_;
+        const auto matrices =
+            MakeCubeMatrices(std::chrono::duration<float>(elapsed).count(), extent);
+        std::memcpy(resources.matrices->Map(), &matrices, sizeof(matrices));
+        resources.matrices->Flush(0, sizeof(matrices));
+        resources.matrices->Unmap();
+
         auto& commands = *frame->commands;
         if (vertexStaging_)
         {
-            commands.CopyBuffer(*vertexStaging_, *vertexBuffer_, sizeof(TriangleVertices));
+            commands.CopyBuffer(*vertexStaging_, *vertexBuffer_, sizeof(CubeVertices));
             commands.Barrier(RHI::BufferBarrier{vertexBuffer_.get(),
                                                 RHI::ResourceState::CopyDestination,
                                                 RHI::ResourceState::VertexBuffer});
@@ -150,7 +188,7 @@ namespace Eugenix
         }
         if (indexStaging_)
         {
-            commands.CopyBuffer(*indexStaging_, *indexBuffer_, sizeof(TriangleIndices));
+            commands.CopyBuffer(*indexStaging_, *indexBuffer_, sizeof(CubeIndices));
             commands.Barrier(RHI::BufferBarrier{indexBuffer_.get(),
                                                 RHI::ResourceState::CopyDestination,
                                                 RHI::ResourceState::IndexBuffer});
@@ -167,13 +205,16 @@ namespace Eugenix
         }
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::Undefined, RHI::ResourceState::RenderTarget});
-        commands.BeginRendering(target, {0.04f, 0.10f, 0.18f, 1.0f});
-        commands.SetViewportAndScissor(context_.swapchain->GetExtent());
+        commands.Barrier(RHI::TextureBarrier{
+            resources.depth.get(), depthBefore, RHI::ResourceState::DepthWrite});
+        commands.BeginRendering(target, {0.04f, 0.10f, 0.18f, 1.0f}, {resources.depth.get()});
+        commands.SetViewportAndScissor(extent);
         commands.BindPipeline(*pipeline_);
         commands.BindResourceSet(0, *textureBindings_);
+        commands.BindResourceSet(1, *resources.matrixBindings);
         commands.BindVertexBuffer(0, *vertexBuffer_);
         commands.BindIndexBuffer(*indexBuffer_, RHI::IndexType::UInt32);
-        commands.DrawIndexed(static_cast<std::uint32_t>(TriangleIndices.size()));
+        commands.DrawIndexed(static_cast<std::uint32_t>(CubeIndices.size()));
         commands.EndRendering();
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::RenderTarget, RHI::ResourceState::Present});

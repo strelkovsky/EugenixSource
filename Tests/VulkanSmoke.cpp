@@ -1,4 +1,7 @@
 #include "Graphics/Vulkan/VulkanBackend.hpp"
+#include "Graphics/Vulkan/VulkanRenderer.hpp"
+#include "Core/SystemRegistry.hpp"
+#include "Platform/SDLPlatform.hpp"
 #include "Graphics/TriangleGeometry.hpp"
 #include "Graphics/ImageLoader.hpp"
 #include <SDL3/SDL.h>
@@ -7,12 +10,61 @@
 #include <iostream>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <array>
 #include <span>
 #include <stdexcept>
 
-int main()
+namespace
 {
+    void RunCubeDemo()
+    {
+        Eugenix::SystemRegistry systems;
+        auto& platform =
+            systems.Register<Eugenix::IPlatform, Eugenix::SDLPlatform>(Eugenix::WindowDesc{
+                .width = 320,
+                .height = 240,
+                .flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN});
+        auto& renderer = systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>();
+        if (!systems.Initialize())
+            throw std::runtime_error("Could not initialize cube demo");
+
+        auto render = [&]()
+        {
+            for (int i = 0; i < 8; ++i)
+            {
+                platform.PollEvents();
+                renderer.RenderFrame();
+                SDL_Delay(8);
+            }
+        };
+        render();
+
+        auto* window = static_cast<Eugenix::SDLPlatform&>(platform).GetWindow();
+        if (!SDL_SetWindowSize(window, 480, 280) || !SDL_SyncWindow(window))
+            throw std::runtime_error(SDL_GetError());
+        const auto extent = platform.GetFramebufferSize();
+        if (extent.width != 480 || extent.height != 280)
+            throw std::runtime_error("Cube demo window did not resize");
+        render();
+    }
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc == 2 && std::string_view(argv[1]) == "--cube")
+    {
+        try
+        {
+            RunCubeDemo();
+            return 0;
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << error.what() << '\n';
+            return 1;
+        }
+    }
     if (!SDL_Init(SDL_INIT_VIDEO))
     {
         std::cerr << SDL_GetError() << '\n';

@@ -1,7 +1,9 @@
 #pragma once
 #include "Graphics/IRenderer.hpp"
 #include "VulkanBackend.hpp"
+#include <chrono>
 #include <filesystem>
+#include <vector>
 namespace Eugenix
 {
     class VulkanRenderer final : public IRenderer
@@ -15,6 +17,13 @@ namespace Eugenix
         void WaitIdle() override;
 
     private:
+        struct FrameResources
+        {
+            std::unique_ptr<RHI::Texture> depth;
+            std::unique_ptr<RHI::Buffer> matrices;
+            std::unique_ptr<RHI::BindingSet> matrixBindings;
+        };
+
         std::filesystem::path texturePath_;
         Vulkan::Context context_;
         std::unique_ptr<RHI::Shader> vertexShader_;
@@ -29,6 +38,9 @@ namespace Eugenix
         std::unique_ptr<RHI::Sampler> sampler_;
         std::unique_ptr<RHI::BindingLayout> textureLayout_;
         std::unique_ptr<RHI::BindingSet> textureBindings_;
+        std::unique_ptr<RHI::BindingLayout> matrixLayout_;
+        std::vector<FrameResources> frames_;
+        std::chrono::steady_clock::time_point animationStart_;
         RHI::Format pipelineFormat_ = RHI::Format::Undefined;
     };
 } // namespace Eugenix
