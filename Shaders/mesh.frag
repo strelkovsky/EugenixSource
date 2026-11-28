@@ -5,7 +5,7 @@
 layout(location = 0) in vec3 viewNormal;
 layout(location = 1) in vec2 textureCoordinate;
 layout(location = 2) in vec3 viewPosition;
-layout(location = 3) flat in vec3 viewLightDirection;
+layout(location = 3) flat in vec4 viewDirectionalLight;
 layout(location = 4) in vec4 viewTangent;
 layout(location = 5) flat in vec3 materialTint;
 layout(location = 6) in vec4 lightClipPosition;
@@ -82,24 +82,40 @@ float PointShadowVisibility(vec3 lightOffset, vec3 receiverNormal, float range)
     return lit / 9.0;
 }
 
-vec3 DirectLighting(vec3 normal, vec3 toLight, vec3 toCamera, float shininess,
-                    vec3 diffuseColor, vec3 specularColor)
+vec3 DirectLighting(vec3 normal, vec3 toLight, vec3 toCamera, float alphaSquared,
+                    vec3 diffuseColor, vec3 f0, float specularMask)
 {
-    // Нормаль из карты влияет и на рассеянный свет, и на блик Блинна–Фонга.
-    float diffuse = max(dot(normal, toLight), 0.0);
-    float specular = 0.0;
-    if (diffuse > 0.0 && dot(normal, toCamera) > 0.0)
-    {
-        vec3 halfway = normalize(toLight + toCamera);
-        specular = pow(max(dot(normal, halfway), 0.0), shininess);
-    }
-    return diffuseColor * diffuse + specularColor * specular;
+    const float pi = 3.141592654;
+    float nDotL = clamp(dot(normal, toLight), 0.0, 1.0);
+    float nDotV = clamp(dot(normal, toCamera), 0.0, 1.0);
+    if (nDotL <= 0.0 || nDotV <= 0.0)
+        return vec3(0.0);
+
+    vec3 halfway = toLight + toCamera;
+    halfway *= inversesqrt(max(dot(halfway, halfway), 1e-8));
+    float nDotH = clamp(dot(normal, halfway), 0.0, 1.0);
+    float vDotH = clamp(dot(toCamera, halfway), 0.0, 1.0);
+
+    // GGX задаёт распределение микрограней, а видимость Смита учитывает их взаимное затенение.
+    float nDotHSquared = nDotH * nDotH;
+    float denominator = (1.0 - nDotHSquared) + nDotHSquared * alphaSquared;
+    float distribution = alphaSquared / (pi * denominator * denominator);
+    float viewTerm = nDotL * sqrt(mix(alphaSquared, 1.0, nDotV * nDotV));
+    float lightTerm = nDotV * sqrt(mix(alphaSquared, 1.0, nDotL * nDotL));
+    float visibility = 0.5 / max(viewTerm + lightTerm, 1e-6);
+
+    // Френель Шлика меняет долю отражённого света с углом. Карта бликов ослабляет этот вклад.
+    float grazing = 1.0 - vDotH;
+    float grazingSquared = grazing * grazing;
+    vec3 fresnel = mix(f0, vec3(1.0), grazingSquared * grazingSquared * grazing) * specularMask;
+    vec3 diffuse = (1.0 - fresnel) * (diffuseColor / pi);
+    vec3 specular = fresnel * (distribution * visibility);
+    return (diffuse + specular) * nDotL;
 }
 
 void main()
 {
     const float ambient = 0.20;
-    const float specularStrength = 0.65;
 
     // Строим базис для перевода нормали в координаты камеры. Знак направляет битангент вдоль роста V.
     vec3 surfaceNormal = normalize(viewNormal);
@@ -111,28 +127,34 @@ void main()
     if (dot(tangentNormal, tangentNormal) < 0.000001)
         tangentNormal = vec3(0.0, 0.0, 1.0);
     vec3 normal = normalize(mat3(tangent, bitangent, surfaceNormal) * tangentNormal);
-    vec3 toDirectionalLight = normalize(viewLightDirection);
+    vec3 toDirectionalLight = normalize(viewDirectionalLight.xyz);
     // В координатах камеры её позиция совпадает с началом отсчёта.
     vec3 toCamera = normalize(-viewPosition);
-    vec4 reflection = texture(materialTextures[2], textureCoordinate);
+    vec4 properties = texture(materialTextures[2], textureCoordinate);
     vec4 albedo = texture(materialTextures[0], textureCoordinate);
     albedo.rgb *= materialTint;
 
-    // Чем выше шероховатость, тем меньше показатель степени и тем шире блик.
-    float shininess = exp2(mix(7.0, 3.0, reflection.g));
-    vec3 diffuseColor = albedo.rgb * (1.0 - ambient);
-    // У металла блик принимает оттенок материала. Карта бликов задаёт его силу.
-    vec3 specularColor = mix(vec3(1.0), albedo.rgb, reflection.b) * (specularStrength * reflection.r);
+    // Ограничиваем минимальную шероховатость, чтобы не получать вырожденный зеркальный блик.
+    float roughness = max(properties.g, 0.10);
+    float alpha = roughness * roughness;
+    float alphaSquared = alpha * alpha;
+    // У металла отражение окрашено базовым цветом, а диффузного вклада нет.
+    vec3 f0 = mix(vec3(0.04), albedo.rgb, properties.b);
+    vec3 diffuseColor = albedo.rgb * (1.0 - properties.b);
 
     // Угол для смещения берём по плоскости треугольника. Карта нормалей не меняет глубину.
     vec3 faceNormal = normalize(cross(dFdx(viewPosition), dFdy(viewPosition)));
     if (dot(faceNormal, surfaceNormal) < 0.0)
         faceNormal = -faceNormal;
-    float visibility = ShadowVisibility(lightClipPosition, dot(faceNormal, toDirectionalLight));
     // AO влияет на фон, а карта теней ослабляет вклад направленного света.
-    vec3 lighting = albedo.rgb * (ambient * reflection.a);
-    lighting += DirectLighting(normal, toDirectionalLight, toCamera, shininess,
-                               diffuseColor, specularColor) * visibility;
+    vec3 lighting = diffuseColor * (ambient * properties.a);
+    float facingDirectional = dot(faceNormal, toDirectionalLight);
+    if (facingDirectional > 0.0)
+    {
+        float visibility = ShadowVisibility(lightClipPosition, facingDirectional);
+        lighting += DirectLighting(normal, toDirectionalLight, toCamera, alphaSquared,
+                                   diffuseColor, f0, properties.r) * (viewDirectionalLight.w * visibility);
+    }
 
     vec3 pointOffset = viewPointLightPositionRange.xyz - viewPosition;
     // Для выборок атласа нужна плоскость того же треугольника в мировых координатах.
@@ -153,8 +175,8 @@ void main()
                                                            viewPointLightPositionRange.w);
             // Атлас ослабляет только подсветку и блик от точечного источника.
             vec3 radiance = pointLightColorIntensity.rgb * (pointLightColorIntensity.w * attenuation);
-            lighting += DirectLighting(normal, toPointLight, toCamera, shininess,
-                                       diffuseColor, specularColor) * radiance * pointVisibility;
+            lighting += DirectLighting(normal, toPointLight, toCamera, alphaSquared,
+                                       diffuseColor, f0, properties.r) * radiance * pointVisibility;
         }
     }
     outColor = vec4(lighting, albedo.a);

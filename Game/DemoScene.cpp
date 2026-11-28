@@ -155,7 +155,7 @@ namespace Eugenix
                      DemoCubePosition[2] + startX * sine + startZ * cosine},
                     5.40f,
                     {1.0f, 0.55f, 0.25f},
-                    4.5f};
+                    11.0f};
         }
 
         ImageData PackReflectionMaps(const ImageData& specular,
@@ -218,7 +218,7 @@ namespace Eugenix
                                                : LoadImage(paths.normal);
             const auto specular = paths.specular.empty() ? ImageData{{1, 1}, {255, 255, 255, 255}}
                                                          : LoadImage(paths.specular);
-            // Шероховатость 107 / 255 даёт показатель Блинна–Фонга около 40.
+            // Средняя шероховатость по умолчанию для пользовательской плитки.
             const auto roughness = paths.roughness.empty() ? ImageData{{1, 1}, {107, 107, 107, 255}}
                                                            : LoadImage(paths.roughness);
             const auto metallic = paths.metallic.empty() ? ImageData{{1, 1}, {0, 0, 0, 255}}
@@ -270,6 +270,46 @@ namespace Eugenix
             }
             return mesh;
         }
+
+        Mesh MakeMaterialSphere()
+        {
+            constexpr std::uint32_t sides = 40;
+            constexpr std::uint32_t rings = 20;
+            constexpr float pi = std::numbers::pi_v<float>;
+            Mesh mesh;
+            mesh.vertices.reserve((rings + 1) * (sides + 1));
+            mesh.indices.reserve(6 * (rings - 1) * sides);
+            for (std::uint32_t ring = 0; ring <= rings; ++ring)
+            {
+                const float v = static_cast<float>(ring) / rings;
+                const float latitude = pi * v;
+                const float radius = ring == 0 || ring == rings ? 0.0f : std::sin(latitude);
+                for (std::uint32_t side = 0; side <= sides; ++side)
+                {
+                    const float u = static_cast<float>(side) / sides;
+                    const float longitude = 2.0f * pi * (side == sides ? 0.0f : u);
+                    const float x = std::cos(longitude);
+                    const float z = std::sin(longitude);
+                    const std::array<float, 3> normal{radius * x, std::cos(latitude), radius * z};
+                    mesh.vertices.push_back({normal, normal, {u, v}, {-z, 0.0f, x, 1.0f}});
+                }
+            }
+            // На полюсах оставляем по одному треугольнику на сектор, чтобы не создавать нулевые
+            // площади.
+            for (std::uint32_t ring = 0; ring < rings; ++ring)
+            {
+                for (std::uint32_t side = 0; side < sides; ++side)
+                {
+                    const auto top = ring * (sides + 1) + side;
+                    const auto bottom = top + sides + 1;
+                    if (ring != 0)
+                        mesh.indices.insert(mesh.indices.end(), {top, top + 1, bottom});
+                    if (ring + 1 != rings)
+                        mesh.indices.insert(mesh.indices.end(), {top + 1, bottom + 1, bottom});
+                }
+            }
+            return mesh;
+        }
     } // namespace
 
     DemoScene::DemoScene(DemoMaterialPaths paths, std::filesystem::path modelPath)
@@ -304,6 +344,25 @@ namespace Eugenix
              .material = 1,
              .transform = {{-2.05f, -0.54f, 1.46f}, {0.72f, 0.74f, 0.72f}, -0.58f}},
         };
+        const auto sphereMesh = assets_.meshes.size();
+        assets_.meshes.push_back(MakeMaterialSphere());
+        // Общий цвет и форма помогают сравнить шероховатость и металличность по отдельности.
+        constexpr std::array<std::array<std::uint8_t, 2>, 3> samples{
+            {{64, 255}, {150, 255}, {150, 0}}};
+        for (std::size_t i = 0; i < samples.size(); ++i)
+        {
+            const auto [roughness, metallic] = samples[i];
+            const auto material = assets_.materials.size();
+            assets_.materials.push_back({{{1, 1}, {220, 153, 86, 255}},
+                                         {{1, 1}, {128, 128, 255, 255}},
+                                         {{1, 1}, {255, roughness, metallic, 255}}});
+            instances_.push_back(
+                {.mesh = sphereMesh,
+                 .material = material,
+                 .transform = {{-1.0f + static_cast<float>(i) * 0.94f, -0.96f, 2.08f},
+                               {0.32f, 0.32f, 0.32f}}});
+        }
+
         auto model =
             LoadGltf(modelPath_.empty() ? AssetsDirectory() / "demo_beacon.glb" : modelPath_);
         const auto meshBase = assets_.meshes.size();
@@ -387,7 +446,7 @@ namespace Eugenix
         cube.pitch = 0.4f + input.animationSeconds * 0.7f;
         return {instances_,
                 UpdateCamera(input),
-                {DemoLightDirection, DemoLightViewProjection},
+                {DemoLightDirection, DemoLightViewProjection, 2.6f},
                 MakeDemoPointLight(input.animationSeconds)};
     }
 } // namespace Eugenix

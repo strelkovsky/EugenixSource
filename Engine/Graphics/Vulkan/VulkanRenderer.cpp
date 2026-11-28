@@ -127,7 +127,7 @@ namespace Eugenix
                 scene.camera.view,
                 scene.camera.projection,
                 scene.directionalLight.viewProjection,
-                WithW(scene.directionalLight.direction, 0.0f),
+                WithW(scene.directionalLight.direction, scene.directionalLight.intensity),
                 WithW(instance.tint, instance.uvScale),
                 WithW(scene.pointLight.position, scene.pointLight.range),
                 WithW(scene.pointLight.color, scene.pointLight.intensity),

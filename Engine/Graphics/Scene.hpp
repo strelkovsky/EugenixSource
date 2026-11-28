@@ -67,6 +67,7 @@ namespace Eugenix
     {
         std::array<float, 3> direction;
         std::array<float, 16> viewProjection;
+        float intensity = 1.0f;
     };
 
     struct PointLight

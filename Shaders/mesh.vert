@@ -10,7 +10,7 @@ layout(location = 3) in vec4 tangent;
 layout(location = 0) out vec3 viewNormal;
 layout(location = 1) out vec2 textureCoordinate;
 layout(location = 2) out vec3 viewPosition;
-layout(location = 3) flat out vec3 viewLightDirection;
+layout(location = 3) flat out vec4 viewDirectionalLight;
 layout(location = 4) out vec4 viewTangent;
 layout(location = 5) flat out vec3 materialTint;
 layout(location = 6) out vec4 lightClipPosition;
@@ -49,8 +49,8 @@ void main()
     float handedness = determinant(model) < 0.0 ? -tangent.w : tangent.w;
     viewTangent = vec4(viewRotation * (model * tangent.xyz), handedness);
     viewPosition = point.xyz;
-    // Переводим направление неподвижного света из мировых координат в координаты камеры.
-    viewLightDirection = viewRotation * normalize(object.lightDirection.xyz);
+    // Переводим направление в координаты камеры. В W сохраняем интенсивность света.
+    viewDirectionalLight = vec4(viewRotation * normalize(object.lightDirection.xyz), object.lightDirection.w);
     // Текущую позицию точечного света переводим в координаты камеры, сохраняя радиус в W.
     vec3 viewPointLightPosition = (object.view * vec4(object.pointLightPositionRange.xyz, 1.0)).xyz;
     viewPointLightPositionRange = vec4(viewPointLightPosition, object.pointLightPositionRange.w);
