@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <numbers>
 
 namespace Eugenix
 {
@@ -17,12 +18,14 @@ namespace Eugenix
         bool rotates = false;
     };
 
+    inline constexpr std::array<float, 3> DemoCubePosition{0.0f, 0.96f, 0.0f};
+
     // Scale is the half extent of each box before rotation.
     inline constexpr std::array<SceneBox, 6> DemoScene = {{
         // Floor, central plinth and the main exhibit.
         {{0.0f, -1.40f, 0.0f}, {4.1f, 0.12f, 2.9f}, {0.34f, 0.43f, 0.55f}, 3.0f},
         {{0.0f, -0.98f, 0.0f}, {1.30f, 0.30f, 1.15f}, {0.63f, 0.72f, 0.82f}},
-        {{0.0f, 0.96f, 0.0f}, {0.84f, 0.84f, 0.84f}, {1.0f, 1.0f, 1.0f}, 1.0f, 0.5f, true},
+        {DemoCubePosition, {0.84f, 0.84f, 0.84f}, {1.0f, 1.0f, 1.0f}, 1.0f, 0.5f, true},
         // Tall block on the left and a stepped display on the right.
         {{-2.48f, -0.57f, -0.40f}, {0.63f, 0.71f, 0.63f}, {0.70f, 0.88f, 1.0f}, 1.0f, 0.22f},
         {{2.42f, -0.87f, 0.42f}, {0.75f, 0.41f, 0.75f}, {0.71f, 0.60f, 0.53f}, 1.0f, -0.16f},
@@ -34,6 +37,7 @@ namespace Eugenix
 
     inline constexpr RHI::Extent2D DemoShadowExtent{2048, 2048};
     inline constexpr std::array<float, 4> DemoLightDirection{-0.52f, 1.10f, 0.22f, 0.0f};
+    inline constexpr std::array<float, 4> DemoPointLightColorIntensity{1.0f, 0.55f, 0.25f, 2.10f};
 
     inline const std::array<float, 16> DemoLightViewProjection = []
     {
@@ -87,6 +91,8 @@ namespace Eugenix
         std::array<float, 16> lightViewProjection;
         std::array<float, 4> lightDirection;
         std::array<float, 4> surface; // RGB tint and UV scale.
+        std::array<float, 4> pointLightPositionRange;
+        std::array<float, 4> pointLightColorIntensity;
     };
 
     static_assert(offsetof(SceneUniforms, view) == 64);
@@ -94,7 +100,9 @@ namespace Eugenix
     static_assert(offsetof(SceneUniforms, lightViewProjection) == 192);
     static_assert(offsetof(SceneUniforms, lightDirection) == 256);
     static_assert(offsetof(SceneUniforms, surface) == 272);
-    static_assert(sizeof(SceneUniforms) == 288);
+    static_assert(offsetof(SceneUniforms, pointLightPositionRange) == 288);
+    static_assert(offsetof(SceneUniforms, pointLightColorIntensity) == 304);
+    static_assert(sizeof(SceneUniforms) == 320);
 
     inline SceneCamera MakeDemoCamera(RHI::Extent2D extent, float yaw, float pitch)
     {
@@ -132,8 +140,25 @@ namespace Eugenix
         };
     }
 
-    inline SceneUniforms
-    MakeSceneUniforms(const SceneBox& box, const SceneCamera& camera, float seconds)
+    inline std::array<float, 4> MakeDemoPointLightPositionRange(float seconds)
+    {
+        constexpr float orbitPeriod = 7.0f;
+        constexpr float angularSpeed = 2.0f * std::numbers::pi_v<float> / orbitPeriod;
+        constexpr float startX = 1.60f;
+        constexpr float startZ = 2.05f;
+        const float angle = seconds * angularSpeed;
+        const float cosine = std::cos(angle);
+        const float sine = std::sin(angle);
+        return {DemoCubePosition[0] + startX * cosine - startZ * sine,
+                DemoCubePosition[1] + 0.04f + 0.22f * sine,
+                DemoCubePosition[2] + startX * sine + startZ * cosine,
+                3.90f};
+    }
+
+    inline SceneUniforms MakeSceneUniforms(const SceneBox& box,
+                                           const SceneCamera& camera,
+                                           float seconds,
+                                           const std::array<float, 4>& pointLightPositionRange)
     {
         const float pitch = box.rotates ? 0.4f + seconds * 0.7f : 0.0f;
         const float yaw = box.yaw + (box.rotates ? seconds * 1.1f : 0.0f);
@@ -164,6 +189,8 @@ namespace Eugenix
             DemoLightViewProjection,
             DemoLightDirection,
             {box.tint[0], box.tint[1], box.tint[2], box.uvScale},
+            pointLightPositionRange,
+            DemoPointLightColorIntensity,
         };
     }
 } // namespace Eugenix

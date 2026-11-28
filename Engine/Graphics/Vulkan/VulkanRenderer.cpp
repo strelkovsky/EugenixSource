@@ -361,9 +361,11 @@ namespace Eugenix
         }
 
         const auto camera = MakeDemoCamera(extent, cameraYaw_, cameraPitch_);
+        const auto pointLightPositionRange = MakeDemoPointLightPositionRange(animationSeconds_);
         for (std::size_t i = 0; i < DemoScene.size(); ++i)
         {
-            const auto uniforms = MakeSceneUniforms(DemoScene[i], camera, animationSeconds_);
+            const auto uniforms =
+                MakeSceneUniforms(DemoScene[i], camera, animationSeconds_, pointLightPositionRange);
             auto& buffer = *resources.objects[i].uniforms;
             std::memcpy(buffer.Map(), &uniforms, sizeof(uniforms));
             buffer.Flush(0, sizeof(uniforms));

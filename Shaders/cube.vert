@@ -14,6 +14,8 @@ layout(location = 3) flat out vec3 viewLightDirection;
 layout(location = 4) flat out vec4 viewTangent;
 layout(location = 5) flat out vec3 materialTint;
 layout(location = 6) out vec4 lightClipPosition;
+layout(location = 7) flat out vec4 viewPointLightPositionRange;
+layout(location = 8) flat out vec4 pointLightColorIntensity;
 
 layout(std140, set = 1, binding = 0) uniform SceneObject
 {
@@ -24,6 +26,8 @@ layout(std140, set = 1, binding = 0) uniform SceneObject
     vec4 lightDirection;
     // RGB задаёт оттенок объекта, W — число повторений текстуры.
     vec4 surface;
+    vec4 pointLightPositionRange;
+    vec4 pointLightColorIntensity;
 } object;
 
 void main()
@@ -43,6 +47,10 @@ void main()
     viewPosition = point.xyz;
     // Переводим направление неподвижного света из мировых координат в координаты камеры.
     viewLightDirection = viewRotation * normalize(object.lightDirection.xyz);
+    // Текущую позицию точечного света переводим в координаты камеры, сохраняя радиус в W.
+    vec3 viewPointLightPosition = (object.view * vec4(object.pointLightPositionRange.xyz, 1.0)).xyz;
+    viewPointLightPositionRange = vec4(viewPointLightPosition, object.pointLightPositionRange.w);
+    pointLightColorIntensity = object.pointLightColorIntensity;
     textureCoordinate = uv * object.surface.w;
     materialTint = object.surface.rgb;
 }

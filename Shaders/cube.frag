@@ -7,6 +7,8 @@ layout(location = 3) flat in vec3 viewLightDirection;
 layout(location = 4) flat in vec4 viewTangent;
 layout(location = 5) flat in vec3 materialTint;
 layout(location = 6) in vec4 lightClipPosition;
+layout(location = 7) flat in vec4 viewPointLightPositionRange;
+layout(location = 8) flat in vec4 pointLightColorIntensity;
 layout(set = 0, binding = 0) uniform sampler2D colorTexture;
 // Каналы карты нормалей хранят компоненты вектора. Читаем их без преобразования sRGB.
 layout(set = 2, binding = 0) uniform sampler2D normalTexture;
@@ -40,6 +42,20 @@ float ShadowVisibility(vec4 lightClip, float facingLight)
     return lit / 9.0;
 }
 
+vec3 DirectLighting(vec3 normal, vec3 toLight, vec3 toCamera, float shininess,
+                    vec3 diffuseColor, vec3 specularColor)
+{
+    // Нормаль из карты влияет и на рассеянный свет, и на блик Блинна–Фонга.
+    float diffuse = max(dot(normal, toLight), 0.0);
+    float specular = 0.0;
+    if (diffuse > 0.0 && dot(normal, toCamera) > 0.0)
+    {
+        vec3 halfway = normalize(toLight + toCamera);
+        specular = pow(max(dot(normal, halfway), 0.0), shininess);
+    }
+    return diffuseColor * diffuse + specularColor * specular;
+}
+
 void main()
 {
     const float ambient = 0.20;
@@ -54,32 +70,39 @@ void main()
     if (dot(tangentNormal, tangentNormal) < 0.000001)
         tangentNormal = vec3(0.0, 0.0, 1.0);
     vec3 normal = normalize(mat3(tangent, bitangent, geometricNormal) * tangentNormal);
-    vec3 toLight = normalize(viewLightDirection);
+    vec3 toDirectionalLight = normalize(viewLightDirection);
     // В координатах камеры её позиция совпадает с началом отсчёта.
     vec3 toCamera = normalize(-viewPosition);
-    float diffuse = max(dot(normal, toLight), 0.0);
     vec4 reflection = texture(materialAndShadow[0], textureCoordinate);
-    // Для смещения берём нормаль геометрии. Рельеф материала не меняет глубину поверхности.
-    float visibility = ShadowVisibility(lightClipPosition, dot(geometricNormal, toLight));
-    // AO влияет на фон, а тень ослабляет прямой свет и связанный с ним блик.
-    float lighting = ambient * reflection.a + (1.0 - ambient) * diffuse * visibility;
+    vec4 albedo = texture(colorTexture, textureCoordinate);
+    albedo.rgb *= materialTint;
 
     // Чем выше шероховатость, тем меньше показатель степени и тем шире блик.
     float shininess = exp2(mix(7.0, 3.0, reflection.g));
+    vec3 diffuseColor = albedo.rgb * (1.0 - ambient);
+    // У металла блик принимает оттенок материала. Карта бликов задаёт его силу.
+    vec3 specularColor = mix(vec3(1.0), albedo.rgb, reflection.b) * (specularStrength * reflection.r);
 
-    // Нормаль из карты влияет и на рассеянное освещение, и на блик Блинна–Фонга.
-    float specular = 0.0;
-    if (diffuse > 0.0 && dot(normal, toCamera) > 0.0)
+    // Для смещения берём нормаль геометрии. Рельеф материала не меняет глубину поверхности.
+    float visibility = ShadowVisibility(lightClipPosition, dot(geometricNormal, toDirectionalLight));
+    // AO влияет на фон, а карта теней ослабляет вклад направленного света.
+    vec3 lighting = albedo.rgb * (ambient * reflection.a);
+    lighting += DirectLighting(normal, toDirectionalLight, toCamera, shininess,
+                               diffuseColor, specularColor) * visibility;
+
+    vec3 pointOffset = viewPointLightPositionRange.xyz - viewPosition;
+    float distanceSquared = dot(pointOffset, pointOffset);
+    float rangeSquared = viewPointLightPositionRange.w * viewPointLightPositionRange.w;
+    if (distanceSquared < rangeSquared)
     {
-        vec3 halfway = normalize(toLight + toCamera);
-        specular = specularStrength * pow(max(dot(normal, halfway), 0.0), shininess);
+        // Свет слабеет с расстоянием и плавно достигает нуля на границе радиуса.
+        float fade = 1.0 - distanceSquared / rangeSquared;
+        float attenuation = fade * fade / (1.0 + distanceSquared);
+        vec3 toPointLight = pointOffset * inversesqrt(max(distanceSquared, 0.000001));
+        // Тёплый цвет источника окрашивает и подсветку плиток, и отражённый блик.
+        vec3 radiance = pointLightColorIntensity.rgb * (pointLightColorIntensity.w * attenuation);
+        lighting += DirectLighting(normal, toPointLight, toCamera, shininess,
+                                   diffuseColor, specularColor) * radiance;
     }
-
-    vec4 albedo = texture(colorTexture, textureCoordinate);
-    albedo.rgb *= materialTint;
-    // У неметалла блик белый, у металла он принимает цвет материала.
-    vec3 specularTint = mix(vec3(1.0), albedo.rgb, reflection.b);
-    // Маска ослабляет только зеркальный вклад. Рассеянный свет остаётся и в швах.
-    vec3 reflectedLight = specularTint * (specular * reflection.r * visibility);
-    outColor = vec4(albedo.rgb * lighting + reflectedLight, albedo.a);
+    outColor = vec4(lighting, albedo.a);
 }
