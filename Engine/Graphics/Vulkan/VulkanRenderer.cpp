@@ -1,5 +1,6 @@
 #include "VulkanRenderer.hpp"
 #include "Core/SystemRegistry.hpp"
+#include "Input/IInputSystem.hpp"
 #include "Graphics/Scene.hpp"
 #include "Platform/IPlatform.hpp"
 #include "Platform/SDLPlatform.hpp"
@@ -220,6 +221,7 @@ namespace Eugenix
         auto* window = platform->GetWindow();
         windowTitle_ = SDL_GetWindowTitle(window);
         platform_ = platform;
+        input_ = systems.TryGet<IInputSystem>();
         context_ = Vulkan::CreateContext(window);
         scene_ = &systems.Get<IScene>();
         const auto& assets = scene_->GetAssets();
@@ -360,9 +362,6 @@ namespace Eugenix
         targetExposureEv_ = 0.0f;
         exposureDirection_ = 0;
         autoExposure_ = false;
-        exposureToggleHeld_ = false;
-        cameraMode_ = CameraMode::Free;
-        cameraToggleHeld_ = false;
         UpdateExposureTitle();
         return true;
     }
@@ -382,61 +381,9 @@ namespace Eugenix
             SDL_SetWindowTitle(window, title.c_str());
     }
 
-    SceneCameraInput VulkanRenderer::ReadCameraInput(const bool* keys, bool focused)
+    void VulkanRenderer::UpdateExposureControls(const InputFrame& input, float delta)
     {
-        const bool toggleDown = focused && keys[SDL_SCANCODE_TAB] && !keys[SDL_SCANCODE_LALT] &&
-                                !keys[SDL_SCANCODE_RALT];
-        if (toggleDown && !cameraToggleHeld_)
-            cameraMode_ = cameraMode_ == CameraMode::Free ? CameraMode::Orbit : CameraMode::Free;
-        cameraToggleHeld_ = toggleDown;
-
-        auto* window = platform_->GetWindow();
-        const bool wasCaptured = SDL_GetWindowRelativeMouseMode(window);
-        const bool capture = focused && cameraMode_ == CameraMode::Free &&
-                             !keys[SDL_SCANCODE_ESCAPE] &&
-                             (wasCaptured || platform_->WasLeftMousePressed());
-        if (wasCaptured != capture && !SDL_SetWindowRelativeMouseMode(window, capture))
-            SDL_LogWarn(
-                SDL_LOG_CATEGORY_INPUT, "Could not change mouse capture: %s", SDL_GetError());
-
-        SceneCameraInput input{.mode = cameraMode_};
-        if (!focused)
-            return input;
-
-        if (cameraMode_ == CameraMode::Free)
-        {
-            input.moveForward =
-                static_cast<int>(keys[SDL_SCANCODE_W]) - static_cast<int>(keys[SDL_SCANCODE_S]);
-            input.moveRight =
-                static_cast<int>(keys[SDL_SCANCODE_D]) - static_cast<int>(keys[SDL_SCANCODE_A]);
-            if (capture)
-            {
-                float mouseX = 0.0f;
-                float mouseY = 0.0f;
-                SDL_GetRelativeMouseState(&mouseX, &mouseY);
-                // Первый отсчёт после захвата пропускаем, чтобы взгляд не дёргался от щелчка.
-                if (wasCaptured)
-                {
-                    input.mouseX = mouseX;
-                    input.mouseY = mouseY;
-                }
-            }
-        }
-        else
-        {
-            input.orbitHorizontal = static_cast<int>(keys[SDL_SCANCODE_RIGHT]) -
-                                    static_cast<int>(keys[SDL_SCANCODE_LEFT]);
-            input.orbitVertical =
-                static_cast<int>(keys[SDL_SCANCODE_UP]) - static_cast<int>(keys[SDL_SCANCODE_DOWN]);
-        }
-        return input;
-    }
-
-    void VulkanRenderer::UpdateExposureControls(const bool* keys, bool focused, float delta)
-    {
-        const bool toggleDown = focused && keys[SDL_SCANCODE_E];
-        const bool modeChanged = toggleDown && !exposureToggleHeld_;
-        exposureToggleHeld_ = toggleDown;
+        const bool modeChanged = input.WasPressed(InputAction::ToggleExposure);
         if (modeChanged)
         {
             autoExposure_ = !autoExposure_;
@@ -446,17 +393,19 @@ namespace Eugenix
                 frame.exposureSamplePending = false;
             UpdateExposureTitle();
         }
-        if (!focused || autoExposure_ || modeChanged)
+        if (autoExposure_ || modeChanged)
         {
             exposureDirection_ = 0;
             return;
         }
 
-        const bool brighter = keys[SDL_SCANCODE_EQUALS] || keys[SDL_SCANCODE_KP_PLUS];
-        const bool darker = keys[SDL_SCANCODE_MINUS] || keys[SDL_SCANCODE_KP_MINUS];
+        const auto active = [&](InputAction action)
+        { return input.IsHeld(action) || input.WasPressed(action); };
+        const bool brighter = active(InputAction::IncreaseExposure);
+        const bool darker = active(InputAction::DecreaseExposure);
         const int direction = static_cast<int>(brighter) - static_cast<int>(darker);
         const float previousExposure = exposureEv_;
-        if (keys[SDL_SCANCODE_0] || keys[SDL_SCANCODE_KP_0])
+        if (active(InputAction::ResetExposure))
             exposureEv_ = 0.0f;
         else if (direction != 0)
         {
@@ -819,12 +768,11 @@ namespace Eugenix
         context_.device.reset();
         context_.swapchain = nullptr;
         scene_ = nullptr;
+        input_ = nullptr;
         compositeFormat_ = RHI::Format::Undefined;
         if (platform_)
         {
             auto* window = platform_->GetWindow();
-            if (SDL_GetWindowRelativeMouseMode(window))
-                SDL_SetWindowRelativeMouseMode(window, false);
             SDL_SetWindowTitle(window, windowTitle_.c_str());
             platform_ = nullptr;
         }
@@ -843,11 +791,9 @@ namespace Eugenix
         previousFrameTime_ = now;
         const float delta = std::min(seconds, 0.1f);
 
-        const bool* keys = SDL_GetKeyboardState(nullptr);
-        const bool focused = SDL_GetKeyboardFocus() == platform_->GetWindow();
-        const auto cameraInput = ReadCameraInput(keys, focused);
-        UpdateExposureControls(keys, focused, delta);
-        if (!focused || !keys[SDL_SCANCODE_SPACE])
+        if (input_)
+            UpdateExposureControls(input_->GetFrame(), delta);
+        if (!input_ || !input_->GetFrame().IsHeld(InputAction::PauseAnimation))
             animationSeconds_ += delta;
 
         auto* frame = context_.device->BeginFrame(*context_.swapchain);
@@ -869,6 +815,7 @@ namespace Eugenix
             compositeFormat_ = format;
         }
         const auto extent = target.GetDesc().extent;
+        const auto cameraInput = input_ ? input_->TakeCameraInput() : SceneCameraInput{};
         const auto scene = scene_->Update({extent, animationSeconds_, delta, cameraInput});
         for (const auto& instance : scene.instances)
         {

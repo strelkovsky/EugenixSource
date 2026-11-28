@@ -1,6 +1,7 @@
 #pragma once
 #include "Core/ISystem.hpp"
 #include "Graphics/ImageLoader.hpp"
+#include "Input/SceneCameraInput.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -77,23 +78,6 @@ namespace Eugenix
         float range;
         std::array<float, 3> color;
         float intensity;
-    };
-
-    enum class CameraMode : std::uint8_t
-    {
-        Free,
-        Orbit
-    };
-
-    struct SceneCameraInput
-    {
-        CameraMode mode = CameraMode::Free;
-        float mouseX = 0.0f;
-        float mouseY = 0.0f;
-        int moveRight = 0;
-        int moveForward = 0;
-        int orbitHorizontal = 0;
-        int orbitVertical = 0;
     };
 
     struct SceneFrameInput

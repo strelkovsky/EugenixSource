@@ -2,7 +2,9 @@
 #include "IPlatform.hpp"
 #include <SDL3/SDL.h>
 #include <filesystem>
+#include <span>
 #include <string>
+#include <vector>
 namespace Eugenix
 {
     struct WindowDesc
@@ -31,16 +33,16 @@ namespace Eugenix
         {
             return window_;
         }
-        [[nodiscard]] bool WasLeftMousePressed() const noexcept
+        [[nodiscard]] std::span<const SDL_Event> GetInputEvents() const noexcept
         {
-            return leftMousePressed_;
+            return inputEvents_;
         }
 
     private:
         WindowDesc desc_;
         SDL_Window* window_ = nullptr;
         bool shouldClose_ = false;
-        bool leftMousePressed_ = false;
+        std::vector<SDL_Event> inputEvents_;
         bool initialized_ = false;
     };
 } // namespace Eugenix

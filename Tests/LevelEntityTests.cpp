@@ -59,7 +59,7 @@ namespace
         // Один длинный кадр пересекает триггер насквозь. Дверь движется только после входа.
         input.deltaSeconds = 1.0f;
         frame = scene.Update(input);
-        const float entryTime = (z - trigger.maximum[2]) / level.player->speed;
+        const float entryTime = (z - trigger.bounds.maximum[2]) / level.player->speed;
         const float progress = (1.5f - entryTime) / door.openSeconds;
         const float eased = progress * progress * (3.0f - 2.0f * progress);
         const float expected = std::lerp(door.closedPosition[1], door.openPosition[1], eased);
@@ -159,6 +159,58 @@ namespace
         throw std::runtime_error("Player could not walk through the opened gate");
     }
 
+    void TestDemoButton(const std::filesystem::path& path)
+    {
+        const auto level = LoadLevel(path);
+        Check(level.buttons.size() == 1 && level.buttons.front().targetDoor == 0,
+              "Demo button must target the gate");
+        const auto& door = level.doors.front();
+        SystemRegistry systems;
+        auto& scene = systems.Register<IScene, LevelScene>(path);
+        Check(systems.Initialize(), "Door demo initialization failed");
+        SceneFrameInput input{.extent = {640, 480}, .deltaSeconds = 0.4f};
+        input.camera.moveRight = 1;
+        (void)scene.Update(input);
+
+        input.camera.moveRight = 0;
+        input.camera.usePressed = true;
+        (void)scene.Update(input);
+        input.camera.usePressed = false;
+        auto frame = scene.Update(input);
+        const auto lift = [&] { return frame.instances[door.firstInstance].transform.position[1]; };
+        Check(lift() == door.closedPosition[1], "Button worked outside the use distance");
+
+        // Обходим напольную плиту справа, чтобы проверить только кнопку.
+        input.deltaSeconds = 0.9f;
+        input.camera.moveForward = 1;
+        frame = scene.Update(input);
+        Check(lift() == door.closedPosition[1], "Door opened without pressing Use");
+        input.deltaSeconds = 0.4f;
+        input.camera.moveForward = 0;
+        input.camera.usePressed = true;
+        input.camera.mode = CameraMode::Orbit;
+        (void)scene.Update(input);
+        input.camera.mode = CameraMode::Free;
+        input.camera.usePressed = false;
+        frame = scene.Update(input);
+        Check(lift() == door.closedPosition[1], "Button worked in orbit mode");
+
+        input.camera.usePressed = true;
+        input.camera.mouseX = 400.0f;
+        (void)scene.Update(input);
+        input.camera.usePressed = false;
+        input.camera.mouseX = -400.0f;
+        frame = scene.Update(input);
+        Check(lift() == door.closedPosition[1], "Button worked while looking away");
+
+        input.camera.usePressed = true;
+        input.camera.mouseX = 0.0f;
+        (void)scene.Update(input);
+        input.camera.usePressed = false;
+        frame = scene.Update(input);
+        Check(lift() > door.closedPosition[1], "Use did not open the gate");
+    }
+
     void ExpectLevelError(const std::filesystem::path& path,
                           std::string_view entities,
                           std::string_view expected)
@@ -217,6 +269,46 @@ namespace
                   frame.instances[right].transform.position[1] == 0.5f,
               "A spawn inside the trigger must open only the named door");
     }
+
+    void TestButtonOcclusion(const std::filesystem::path& demo, const std::filesystem::path& path)
+    {
+        const auto utf8 =
+            std::filesystem::absolute(demo.parent_path() / "door_panel.gltf").generic_u8string();
+        const std::string model(utf8.begin(), utf8.end());
+        for (const bool blocked : {false, true})
+        {
+            {
+                std::ofstream file(path);
+                file << R"({"version":1,"camera":{"position":[0,1,0]},"models":[],)";
+                if (blocked)
+                    file << R"("colliders":[{"position":[0,1,-0.5],"halfExtent":[1,1,0.05]}],)";
+                file << R"("entities":[
+                    {"type":"button","name":"far","position":[0,1,-1.8],"halfExtent":[0.2,0.2,0.1],
+                     "onUse":{"target":"left","input":"open"}},
+                    {"type":"button","name":"near","position":[0,1,-1],"halfExtent":[0.2,0.2,0.1],
+                     "onUse":{"target":"right","input":"open"}},
+                    {"type":"door","name":"left","openOffset":[0,1,0],"model":{"path":)"
+                     << std::quoted(model) << R"(,"position":[-2,0,0]}},
+                    {"type":"door","name":"right","openOffset":[0,1,0],"model":{"path":)"
+                     << std::quoted(model) << R"(,"position":[2,0,0]}}]})";
+                Check(file.good(), "Could not write button fixture");
+            }
+            const auto level = LoadLevel(path);
+            SystemRegistry systems;
+            auto& scene = systems.Register<IScene, LevelScene>(path);
+            Check(systems.Initialize(), "Button fixture initialization failed");
+            SceneFrameInput input{.extent = {640, 480}, .deltaSeconds = 0.5f};
+            input.camera.usePressed = true;
+            (void)scene.Update(input);
+            input.camera.usePressed = false;
+            const auto frame = scene.Update(input);
+            Check(frame.instances[level.doors[0].firstInstance].transform.position[1] == 0.0f,
+                  "Use selected a farther button");
+            Check(frame.instances[level.doors[1].firstInstance].transform.position[1] ==
+                      (blocked ? 0.0f : 0.5f),
+                  "Use must select the closest button only when it is unobstructed");
+        }
+    }
 } // namespace
 
 int main(int argc, char** argv)
@@ -227,9 +319,11 @@ int main(int argc, char** argv)
         TestCharacterMovement();
         TestDoor(argv[1]);
         TestWalkThroughGate(argv[1]);
+        TestDemoButton(argv[1]);
         const auto directory = std::filesystem::path(argv[2]);
         std::filesystem::create_directories(directory);
         TestNamedTarget(argv[1], directory / "two_doors.json");
+        TestButtonOcclusion(argv[1], directory / "two_buttons.json");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",
@@ -238,6 +332,10 @@ int main(int argc, char** argv)
                          R"([{"type":"trigger","name":"plate","position":[0,0,0],
                               "halfExtent":[1,1,1],"onEnter":{"target":"missing","input":"open"}}])",
                          "onEnter.target does not refer to a door");
+        ExpectLevelError(directory / "missing_button_target.json",
+                         R"([{"type":"button","name":"button","position":[0,0,0],
+                              "halfExtent":[1,1,1],"onUse":{"target":"missing","input":"open"}}])",
+                         "onUse.target does not refer to a door");
         ExpectLevelError(directory / "invalid_bounds.json",
                          R"([{"type":"trigger","name":"plate","position":[0,0,0],
                               "halfExtent":[1,0,1],"onEnter":{"target":"missing","input":"open"}}])",

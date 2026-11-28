@@ -8,6 +8,48 @@
 
 namespace Eugenix
 {
+    namespace
+    {
+        bool Contains(const AxisAlignedBox& box, const std::array<float, 3>& point)
+        {
+            for (std::size_t axis = 0; axis < point.size(); ++axis)
+            {
+                if (point[axis] < box.minimum[axis] || point[axis] > box.maximum[axis])
+                    return false;
+            }
+            return true;
+        }
+
+        std::optional<double> SegmentEntry(const AxisAlignedBox& box,
+                                           const std::array<float, 3>& from,
+                                           const std::array<float, 3>& to)
+        {
+            double enter = 0.0;
+            double leave = 1.0;
+            for (std::size_t axis = 0; axis < from.size(); ++axis)
+            {
+                const double start = from[axis];
+                const double step = static_cast<double>(to[axis]) - start;
+                const double minimum = box.minimum[axis] - start;
+                const double maximum = box.maximum[axis] - start;
+                if (step == 0.0)
+                {
+                    if (minimum > 0.0 || maximum < 0.0)
+                        return std::nullopt;
+                    continue;
+                }
+                const double firstPlane = minimum / step;
+                const double lastPlane = maximum / step;
+                const auto [first, last] = std::minmax(firstPlane, lastPlane);
+                enter = std::max(enter, first);
+                leave = std::min(leave, last);
+                if (enter > leave)
+                    return std::nullopt;
+            }
+            return enter;
+        }
+    } // namespace
+
     LevelScene::LevelScene(std::filesystem::path path, std::filesystem::path environmentOverride)
         : path_(std::move(path)), environmentOverride_(std::move(environmentOverride))
     {
@@ -19,18 +61,18 @@ namespace Eugenix
         camera_.Reset(level_.camera);
         doors_.assign(level_.doors.size(), {});
         previousTriggerPosition_.reset();
+        colliders_ = level_.colliders;
+        for (std::size_t i = 0; i < level_.doors.size(); ++i)
+        {
+            if (const auto& bounds = level_.doors[i].collider)
+            {
+                doors_[i].colliderIndex = colliders_.size();
+                colliders_.push_back(*bounds);
+            }
+        }
         if (level_.player)
         {
             player_.emplace(*level_.camera.position, *level_.player);
-            colliders_ = level_.colliders;
-            for (std::size_t i = 0; i < level_.doors.size(); ++i)
-            {
-                if (const auto& bounds = level_.doors[i].collider)
-                {
-                    doors_[i].colliderIndex = colliders_.size();
-                    colliders_.push_back(*bounds);
-                }
-            }
             const auto playerBounds = player_->GetBounds();
             if (std::any_of(colliders_.begin(),
                             colliders_.end(),
@@ -60,44 +102,53 @@ namespace Eugenix
         const auto from = previousTriggerPosition_.value_or(initialPosition);
         for (const auto& trigger : level_.triggers)
         {
-            bool insideAtStart = true;
-            double enter = 0.0;
-            double leave = 1.0;
             // Проверяем весь отрезок движения, чтобы не пропустить узкую область между кадрами.
-            for (std::size_t axis = 0; axis < position.size(); ++axis)
-            {
-                const double start = from[axis];
-                const double step = static_cast<double>(position[axis]) - start;
-                const double minimum = trigger.minimum[axis] - start;
-                const double maximum = trigger.maximum[axis] - start;
-                const bool withinAxis = minimum <= 0.0 && maximum >= 0.0;
-                insideAtStart = insideAtStart && withinAxis;
-                if (step != 0.0)
-                {
-                    const double first = minimum / step;
-                    const double last = maximum / step;
-                    enter = std::max(enter, std::min(first, last));
-                    leave = std::min(leave, std::max(first, last));
-                }
-                else if (!withinAxis)
-                {
-                    enter = 1.0;
-                    leave = 0.0;
-                    break;
-                }
-                if (enter > leave)
-                    break;
-            }
-            if (enter <= leave && (!previousTriggerPosition_ || !insideAtStart))
-            {
-                auto& state = doors_[trigger.targetDoor];
-                const float crossing = static_cast<float>(enter);
-                state.activationFraction =
-                    state.openRequested ? std::min(state.activationFraction, crossing) : crossing;
-                state.openRequested = true;
-            }
+            if (previousTriggerPosition_ && Contains(trigger.bounds, from))
+                continue;
+            if (const auto entry = SegmentEntry(trigger.bounds, from, position))
+                RequestDoorOpen(trigger.targetDoor, static_cast<float>(*entry));
         }
         previousTriggerPosition_ = position;
+    }
+
+    void LevelScene::UseButton(const SceneCamera& camera, const std::array<float, 3>& eye)
+    {
+        if (level_.buttons.empty())
+            return;
+        constexpr float reach = 2.0f;
+        auto end = eye;
+        for (std::size_t axis = 0; axis < end.size(); ++axis)
+            end[axis] -= reach * camera.view[4 * axis + 2];
+
+        // Ближайший твёрдый объём ограничивает луч. Кнопка может касаться его поверхности.
+        double limit = 1.0;
+        for (const auto& collider : colliders_)
+        {
+            if (const auto hit = SegmentEntry(collider, eye, end))
+                limit = std::min(limit, *hit);
+        }
+        const LevelButton* closest = nullptr;
+        for (const auto& button : level_.buttons)
+        {
+            const auto hit = SegmentEntry(button.bounds, eye, end);
+            if (hit && (*hit < limit || (*hit == limit && !closest)))
+            {
+                closest = &button;
+                limit = *hit;
+            }
+        }
+        // Луч строится по положению камеры в конце кадра.
+        if (closest)
+            RequestDoorOpen(closest->targetDoor, 1.0f);
+    }
+
+    void LevelScene::RequestDoorOpen(std::size_t index, float activationFraction)
+    {
+        auto& state = doors_[index];
+        state.activationFraction = state.openRequested
+                                       ? std::min(state.activationFraction, activationFraction)
+                                       : activationFraction;
+        state.openRequested = true;
     }
 
     void LevelScene::UpdateDoors(float deltaSeconds)
@@ -109,7 +160,7 @@ namespace Eugenix
             if (!state.openRequested || state.progress >= 1.0f)
                 continue;
             const auto& door = level_.doors[i];
-            // В кадре входа учитываем только время после пересечения границы триггера.
+            // В кадре активации учитываем только время после получения команды.
             const float openingTime = elapsed * (1.0f - state.activationFraction);
             const float progress = std::min(1.0f, state.progress + openingTime / door.openSeconds);
             state.activationFraction = 0.0f;
@@ -131,10 +182,14 @@ namespace Eugenix
                     next.minimum[axis] = door.collider->minimum[axis] + offset;
                     next.maximum[axis] = door.collider->maximum[axis] + offset;
                 }
-                const auto playerBounds = player_->GetBounds();
-                // Дверь ждёт, если её движение пересекло бы объём игрока.
-                if (Overlaps(next, playerBounds) || SweepBox(collider, displacement, playerBounds))
-                    continue;
+                if (player_)
+                {
+                    const auto playerBounds = player_->GetBounds();
+                    // Дверь ждёт, если её движение пересекло бы объём игрока.
+                    if (Overlaps(next, playerBounds) ||
+                        SweepBox(collider, displacement, playerBounds))
+                        continue;
+                }
                 collider = next;
             }
             state.progress = progress;
@@ -157,6 +212,11 @@ namespace Eugenix
                 CheckTriggers(player_->GetFeetPosition(), initialFeet);
             else if (const auto& position = camera_.GetFreePosition())
                 CheckTriggers(*position, level_.camera.position.value_or(*position));
+            if (input.camera.usePressed)
+            {
+                if (const auto& eye = camera_.GetFreePosition())
+                    UseButton(view, *eye);
+            }
         }
         UpdateDoors(input.deltaSeconds);
         return {level_.instances, view, level_.directionalLight, level_.pointLight};

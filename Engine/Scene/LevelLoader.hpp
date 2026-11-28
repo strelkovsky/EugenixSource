@@ -16,8 +16,13 @@ namespace Eugenix
 
     struct LevelTrigger
     {
-        std::array<float, 3> minimum;
-        std::array<float, 3> maximum;
+        AxisAlignedBox bounds;
+        std::size_t targetDoor = 0;
+    };
+
+    struct LevelButton
+    {
+        AxisAlignedBox bounds;
         std::size_t targetDoor = 0;
     };
 
@@ -30,6 +35,7 @@ namespace Eugenix
         PointLight pointLight;
         std::vector<LevelDoor> doors;
         std::vector<LevelTrigger> triggers;
+        std::vector<LevelButton> buttons;
         std::optional<PlayerMovementSettings> player;
         std::vector<AxisAlignedBox> colliders;
     };

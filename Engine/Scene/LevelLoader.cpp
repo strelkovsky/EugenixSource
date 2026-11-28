@@ -245,16 +245,18 @@ namespace Eugenix
 
         Spawns ReadEntities(const Json& entities, ModelPlacements& models)
         {
-            struct PendingTrigger
+            struct DoorLink
             {
                 std::size_t entity;
+                std::size_t source;
+                bool isButton;
                 std::string target;
             };
 
             Spawns spawns;
             std::unordered_set<std::string> names;
             std::unordered_map<std::string, std::size_t> doors;
-            std::vector<PendingTrigger> links;
+            std::vector<DoorLink> links;
             auto& level = models.level;
             ReadArray(
                 entities,
@@ -299,16 +301,26 @@ namespace Eugenix
                                                seconds,
                                                collider});
                     }
-                    else if (type == "trigger")
+                    else if (type == "trigger" || type == "button")
                     {
                         const auto center = VectorValue(object.at("position"), "position");
-                        const auto& event = object.at("onEnter");
-                        ExpectObject(event, "onEnter");
-                        if (ReadString(event.at("input"), "onEnter.input") != "open")
-                            throw std::runtime_error("Unsupported onEnter.input, expected open");
+                        const bool isButton = type == "button";
+                        const std::string eventName = isButton ? "onUse" : "onEnter";
+                        const auto& event = object.at(eventName);
+                        ExpectObject(event, eventName);
+                        if (ReadString(event.at("input"), eventName + ".input") != "open")
+                            throw std::runtime_error("Unsupported " + eventName +
+                                                     ".input, expected open");
                         const auto bounds = ReadBox(object, center);
-                        level.triggers.push_back({bounds.minimum, bounds.maximum});
-                        links.push_back({index, ReadString(event.at("target"), "onEnter.target")});
+                        const auto source = isButton ? level.buttons.size() : level.triggers.size();
+                        links.push_back({index,
+                                         source,
+                                         isButton,
+                                         ReadString(event.at("target"), eventName + ".target")});
+                        if (isButton)
+                            level.buttons.push_back({bounds});
+                        else
+                            level.triggers.push_back({bounds});
                         if (const auto model = object.find("model"); model != object.end())
                             models.Place(*model, center);
                     }
@@ -316,16 +328,18 @@ namespace Eugenix
                         throw std::runtime_error("Unknown entity type: " + type);
                 });
 
-            // Ссылки разрешаем после чтения всех сущностей, в том числе объявленных ниже триггера.
-            for (std::size_t i = 0; i < links.size(); ++i)
+            // Дверь может быть объявлена после триггера или кнопки, которые на неё ссылаются.
+            for (const auto& link : links)
             {
-                const auto& link = links[i];
                 const auto door = doors.find(link.target);
                 if (door == doors.end())
-                    throw std::runtime_error(
-                        "entities[" + std::to_string(link.entity) +
-                        "]: onEnter.target does not refer to a door: " + link.target);
-                level.triggers[i].targetDoor = door->second;
+                    throw std::runtime_error("entities[" + std::to_string(link.entity) +
+                                             "]: " + (link.isButton ? "onUse" : "onEnter") +
+                                             ".target does not refer to a door: " + link.target);
+                if (link.isButton)
+                    level.buttons[link.source].targetDoor = door->second;
+                else
+                    level.triggers[link.source].targetDoor = door->second;
             }
             return spawns;
         }

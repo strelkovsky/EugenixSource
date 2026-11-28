@@ -25,6 +25,8 @@ namespace Eugenix
 
         void CheckTriggers(const std::array<float, 3>& position,
                            const std::array<float, 3>& initialPosition);
+        void UseButton(const SceneCamera& camera, const std::array<float, 3>& eye);
+        void RequestDoorOpen(std::size_t index, float activationFraction);
         void UpdateDoors(float deltaSeconds);
 
         std::filesystem::path path_;

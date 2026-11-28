@@ -5,6 +5,7 @@
 #include "Platform/SDLPlatform.hpp"
 #include "Graphics/TriangleGeometry.hpp"
 #include "Graphics/ImageLoader.hpp"
+#include "Input/SDLInputSystem.hpp"
 #include "Scene/LevelScene.hpp"
 #include "DemoScene.hpp"
 #include <SDL3/SDL.h>
@@ -33,6 +34,7 @@ namespace
                 .width = 320,
                 .height = 240,
                 .flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN});
+        auto& input = systems.Register<Eugenix::IInputSystem, Eugenix::SDLInputSystem>();
         if (levelPath.empty())
             systems.Register<Eugenix::IScene, Eugenix::DemoScene>();
         else
@@ -46,6 +48,7 @@ namespace
             for (int i = 0; i < 8; ++i)
             {
                 platform.PollEvents();
+                input.Update();
                 renderer.RenderFrame();
                 SDL_Delay(8);
             }

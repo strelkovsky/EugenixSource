@@ -8,6 +8,8 @@
 namespace Eugenix
 {
     class SDLPlatform;
+    class IInputSystem;
+    struct InputFrame;
 
     class VulkanRenderer final : public IRenderer
     {
@@ -103,13 +105,13 @@ namespace Eugenix
         UploadBuffer(RHI::CommandList& commands, StagedBuffer& data, RHI::ResourceState state);
         RenderTargets CreateRenderTargets(RHI::Extent2D extent);
         ObjectResources CreateObjectResources(std::uint64_t size, const char* name);
-        SceneCameraInput ReadCameraInput(const bool* keys, bool focused);
-        void UpdateExposureControls(const bool* keys, bool focused, float delta);
+        void UpdateExposureControls(const InputFrame& input, float delta);
         void UpdateAutoExposure(FrameResources& resources, float delta);
         void UpdateExposureTitle() const;
 
         IScene* scene_ = nullptr;
         SDLPlatform* platform_ = nullptr;
+        IInputSystem* input_ = nullptr;
         std::string windowTitle_;
         Vulkan::Context context_;
         std::unique_ptr<RHI::GraphicsPipeline> scenePipeline_;
@@ -149,9 +151,6 @@ namespace Eugenix
         float targetExposureEv_ = 0.0f;
         int exposureDirection_ = 0;
         bool autoExposure_ = false;
-        bool exposureToggleHeld_ = false;
-        CameraMode cameraMode_ = CameraMode::Free;
-        bool cameraToggleHeld_ = false;
         RHI::Format compositeFormat_ = RHI::Format::Undefined;
     };
 } // namespace Eugenix

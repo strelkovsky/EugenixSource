@@ -38,6 +38,8 @@ if(EUGENIX_BUILD_APP)
     endif()
     add_library(EugenixPlatform STATIC Engine/Platform/SDLPlatform.cpp)
     target_link_libraries(EugenixPlatform PUBLIC EugenixCore SDL3::SDL3)
+    add_library(EugenixInput STATIC Engine/Input/SDLInputSystem.cpp)
+    target_link_libraries(EugenixInput PUBLIC EugenixPlatform)
     FetchContent_Declare(stb
         URL https://codeload.github.com/nothings/stb/tar.gz/6b5799bae8a1fe3792691ef4b72ae26434c3e799
         URL_HASH SHA256=87e9ecd2d2e0cb8fa35bf5a93ea6ca3999595ea4f0a4738ed1aac0a34cbd4da9
@@ -114,7 +116,7 @@ if(EUGENIX_BUILD_APP)
     target_include_directories(EugenixDemoScene PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Game")
     target_link_libraries(EugenixDemoScene PUBLIC EugenixScene EugenixImages PRIVATE EugenixGltf EugenixPlatform)
     add_executable(Eugenix Game/main.cpp)
-    target_link_libraries(Eugenix PRIVATE EugenixVulkan EugenixDemoScene EugenixFileSystem)
+    target_link_libraries(Eugenix PRIVATE EugenixVulkan EugenixDemoScene EugenixFileSystem EugenixInput)
     add_custom_target(EugenixAssets
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Eugenix>/Assets/Levels"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -131,6 +133,7 @@ if(EUGENIX_BUILD_APP)
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/showcase.json"
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/showcase_floor.gltf"
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_demo.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_button.gltf"
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_panel.gltf"
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/pressure_plate.gltf"
             "$<TARGET_FILE_DIR:Eugenix>/Assets/Levels"
@@ -161,7 +164,7 @@ endif()
 option(EUGENIX_VULKAN_SMOKE_TEST "Enable Vulkan integration test (requires a display and Vulkan 1.3 GPU)" OFF)
 if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     add_executable(EugenixVulkanSmoke Tests/VulkanSmoke.cpp)
-    target_link_libraries(EugenixVulkanSmoke PRIVATE EugenixVulkan EugenixDemoScene EugenixFileSystem)
+    target_link_libraries(EugenixVulkanSmoke PRIVATE EugenixVulkan EugenixDemoScene EugenixFileSystem EugenixInput)
     add_dependencies(EugenixVulkanSmoke EugenixAssets)
     target_include_directories(EugenixVulkanSmoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_test(NAME EugenixVulkanSmoke COMMAND EugenixVulkanSmoke)

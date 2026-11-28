@@ -1,6 +1,7 @@
 #include "Core/Application.hpp"
 #include "FileSystem/FileSystemModule.hpp"
 #include "Graphics/Vulkan/VulkanRenderer.hpp"
+#include "Input/SDLInputSystem.hpp"
 #include "Platform/SDLPlatform.hpp"
 #include "Scene/LevelScene.hpp"
 #include "DemoScene.hpp"
@@ -59,6 +60,7 @@ int main(int argc, char** argv)
                     Eugenix::SDLPlatform::GetApplicationDataDirectory() / "Assets");
         systems.Register<Eugenix::IPlatform, Eugenix::SDLPlatform>(
             Eugenix::WindowDesc{.flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN});
+        systems.Register<Eugenix::IInputSystem, Eugenix::SDLInputSystem>();
         if (!levelPath.empty())
             systems.Register<Eugenix::IScene, Eugenix::LevelScene>(levelPath, environmentPath);
         else
