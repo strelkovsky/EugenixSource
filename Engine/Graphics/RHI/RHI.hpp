@@ -5,9 +5,9 @@
 #include <string>
 #include <vector>
 
-// Initial backend-independent contracts. Resource pointers are non-owning and
-// must remain alive through command recording and GPU execution. The device must
-// outlive all resources; wait for GPU completion before destroying them.
+// Resource wrappers may be released after recording a command: the backend retains
+// recorded buffers and pipelines until the submission completes. The device must
+// outlive all resource wrappers. The API is currently single-threaded.
 namespace Eugenix::RHI
 {
     enum class Backend : std::uint8_t
@@ -23,6 +23,8 @@ namespace Eugenix::RHI
         RGBA8_SRGB,
         BGRA8_UNorm,
         BGRA8_SRGB,
+        RG32_Float,
+        RGB32_Float,
         D32_Float
     };
 
@@ -55,6 +57,7 @@ namespace Eugenix::RHI
         Undefined,
         CopySource,
         CopyDestination,
+        HostRead,
         VertexBuffer,
         IndexBuffer,
         UniformBuffer,
@@ -104,6 +107,8 @@ namespace Eugenix::RHI
     {
     public:
         [[nodiscard]] virtual const BufferDesc& GetDesc() const noexcept = 0;
+        // Map covers the complete buffer allocation. GPUOnly buffers cannot be mapped.
+        // Flush/Invalidate require a mapped buffer and a non-empty in-bounds range.
         [[nodiscard]] virtual void* Map() = 0;
         virtual void Unmap() = 0;
         virtual void Flush(std::uint64_t offset, std::uint64_t size) = 0;
@@ -134,11 +139,28 @@ namespace Eugenix::RHI
         [[nodiscard]] virtual ShaderStage GetStage() const noexcept = 0;
     };
 
+    struct VertexBinding
+    {
+        std::uint32_t binding = 0;
+        std::uint32_t stride = 0;
+        bool perInstance = false;
+    };
+
+    struct VertexAttribute
+    {
+        std::uint32_t location = 0;
+        std::uint32_t binding = 0;
+        Format format = Format::Undefined;
+        std::uint32_t offset = 0;
+    };
+
     struct GraphicsPipelineDesc
     {
         Shader* vertexShader = nullptr;
         Shader* fragmentShader = nullptr;
         Format colorFormat = Format::Undefined;
+        std::vector<VertexBinding> vertexBindings;
+        std::vector<VertexAttribute> vertexAttributes;
     };
 
     class GraphicsPipeline : public Resource
@@ -176,6 +198,15 @@ namespace Eugenix::RHI
         virtual void EndRendering() = 0;
         virtual void SetViewportAndScissor(Extent2D extent) = 0;
         virtual void BindPipeline(GraphicsPipeline&) = 0;
+        virtual void BindVertexBuffer(std::uint32_t binding, Buffer&, std::uint64_t offset = 0) = 0;
+        // Distinct buffers must have TransferSrc/TransferDst usage respectively.
+        // Copy and barriers are valid outside a rendering scope. The caller supplies
+        // the barriers required for subsequent resource use.
+        virtual void CopyBuffer(Buffer& source,
+                                Buffer& destination,
+                                std::uint64_t size,
+                                std::uint64_t sourceOffset = 0,
+                                std::uint64_t destinationOffset = 0) = 0;
         virtual void Draw(std::uint32_t vertexCount, std::uint32_t firstVertex = 0) = 0;
         virtual void Barrier(const TextureBarrier&) = 0;
         virtual void Barrier(const BufferBarrier&) = 0;

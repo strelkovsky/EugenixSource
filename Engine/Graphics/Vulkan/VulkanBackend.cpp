@@ -8,6 +8,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Eugenix::Vulkan
@@ -19,6 +20,174 @@ namespace Eugenix::Vulkan
             if (result != VK_SUCCESS)
                 throw std::runtime_error(std::string(operation) + " failed (VkResult " +
                                          std::to_string(result) + ")");
+        }
+
+        struct VulkanBufferStorage
+        {
+            explicit VulkanBufferStorage(VkDevice device) : device(device)
+            {
+            }
+
+            ~VulkanBufferStorage()
+            {
+                if (mapped)
+                    vkUnmapMemory(device, memory);
+                if (handle)
+                    vkDestroyBuffer(device, handle, nullptr);
+                if (memory)
+                    vkFreeMemory(device, memory, nullptr);
+            }
+
+            VkDevice device;
+            VkBuffer handle = VK_NULL_HANDLE;
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+            bool mapped = false;
+        };
+
+        class VulkanBuffer final : public RHI::Buffer
+        {
+        public:
+            explicit VulkanBuffer(VkDevice device, const RHI::BufferDesc& desc)
+                : device(device), storage(std::make_shared<VulkanBufferStorage>(device)),
+                  desc_(desc)
+            {
+            }
+
+            void Initialize(VkPhysicalDevice physical);
+
+            const RHI::BufferDesc& GetDesc() const noexcept override
+            {
+                return desc_;
+            }
+
+            void* Map() override
+            {
+                if (desc_.memory == RHI::MemoryUsage::GPUOnly || storage->mapped)
+                    throw std::logic_error("Buffer cannot be mapped or is already mapped");
+                void* data = nullptr;
+                Check(vkMapMemory(device, storage->memory, 0, VK_WHOLE_SIZE, 0, &data),
+                      "vkMapMemory");
+                storage->mapped = true;
+                return data;
+            }
+
+            void Unmap() override
+            {
+                if (!storage->mapped)
+                    throw std::logic_error("Buffer is not mapped");
+                vkUnmapMemory(device, storage->memory);
+                storage->mapped = false;
+            }
+
+            void Flush(std::uint64_t offset, std::uint64_t size) override
+            {
+                const auto range = MappedRange(offset, size);
+                Check(vkFlushMappedMemoryRanges(device, 1, &range), "vkFlushMappedMemoryRanges");
+            }
+
+            void Invalidate(std::uint64_t offset, std::uint64_t size) override
+            {
+                const auto range = MappedRange(offset, size);
+                Check(vkInvalidateMappedMemoryRanges(device, 1, &range),
+                      "vkInvalidateMappedMemoryRanges");
+            }
+
+            VkDevice device;
+            std::shared_ptr<VulkanBufferStorage> storage;
+
+        private:
+            VkMappedMemoryRange MappedRange(std::uint64_t offset, std::uint64_t size) const
+            {
+                if (!storage->mapped || size == 0 || offset > desc_.size ||
+                    size > desc_.size - offset)
+                    throw std::out_of_range("Buffer range must be mapped, non-empty and in bounds");
+                const VkDeviceSize start = offset - offset % atomSize_;
+                const VkDeviceSize end = offset + size;
+                const VkDeviceSize remainder = end % atomSize_;
+                const VkDeviceSize padding = remainder ? atomSize_ - remainder : 0;
+                const VkDeviceSize alignedEnd = end + std::min(padding, allocationSize_ - end);
+                VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+                range.memory = storage->memory;
+                range.offset = start;
+                range.size = alignedEnd == allocationSize_ ? VK_WHOLE_SIZE : alignedEnd - start;
+                return range;
+            }
+
+            RHI::BufferDesc desc_;
+            VkDeviceSize allocationSize_ = 0;
+            VkDeviceSize atomSize_ = 1;
+        };
+
+        void VulkanBuffer::Initialize(VkPhysicalDevice physical)
+        {
+            const auto flags = static_cast<std::uint32_t>(desc_.usage);
+            constexpr auto known = static_cast<std::uint32_t>(RHI::BufferUsage::Vertex) |
+                                   static_cast<std::uint32_t>(RHI::BufferUsage::Index) |
+                                   static_cast<std::uint32_t>(RHI::BufferUsage::Uniform) |
+                                   static_cast<std::uint32_t>(RHI::BufferUsage::Storage) |
+                                   static_cast<std::uint32_t>(RHI::BufferUsage::TransferSrc) |
+                                   static_cast<std::uint32_t>(RHI::BufferUsage::TransferDst);
+            if (desc_.size == 0 || flags == 0 || (flags & ~known))
+                throw std::invalid_argument("Invalid buffer size or usage");
+            VkBufferUsageFlags usage = 0;
+            if (flags & static_cast<std::uint32_t>(RHI::BufferUsage::Vertex))
+                usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+            if (flags & static_cast<std::uint32_t>(RHI::BufferUsage::Index))
+                usage |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+            if (flags & static_cast<std::uint32_t>(RHI::BufferUsage::Uniform))
+                usage |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+            if (flags & static_cast<std::uint32_t>(RHI::BufferUsage::Storage))
+                usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+            if (flags & static_cast<std::uint32_t>(RHI::BufferUsage::TransferSrc))
+                usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            if (flags & static_cast<std::uint32_t>(RHI::BufferUsage::TransferDst))
+                usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            info.size = desc_.size;
+            info.usage = usage;
+            info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            Check(vkCreateBuffer(device, &info, nullptr, &storage->handle), "vkCreateBuffer");
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, storage->handle, &requirements);
+            VkPhysicalDeviceMemoryProperties properties{};
+            vkGetPhysicalDeviceMemoryProperties(physical, &properties);
+            VkPhysicalDeviceProperties deviceProperties{};
+            vkGetPhysicalDeviceProperties(physical, &deviceProperties);
+            atomSize_ = deviceProperties.limits.nonCoherentAtomSize;
+            const bool hostVisible = desc_.memory != RHI::MemoryUsage::GPUOnly;
+            std::uint32_t index = UINT32_MAX;
+            int bestScore = -1;
+            for (std::uint32_t i = 0; i < properties.memoryTypeCount; ++i)
+            {
+                const auto type = properties.memoryTypes[i].propertyFlags;
+                if (!(requirements.memoryTypeBits & (1u << i)) ||
+                    (hostVisible && !(type & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) ||
+                    (!hostVisible && !(type & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)))
+                    continue;
+                int score = 0;
+                if (hostVisible && (type & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+                    score += 2;
+                if (desc_.memory == RHI::MemoryUsage::GPUToCPU &&
+                    (type & VK_MEMORY_PROPERTY_HOST_CACHED_BIT))
+                    score += 1;
+                if (!hostVisible && (type & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+                    score += 2;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    index = i;
+                }
+            }
+            if (index == UINT32_MAX)
+                throw std::runtime_error("No compatible Vulkan buffer memory type");
+            allocationSize_ = requirements.size;
+            VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            allocation.allocationSize = allocationSize_;
+            allocation.memoryTypeIndex = index;
+            Check(vkAllocateMemory(device, &allocation, nullptr, &storage->memory),
+                  "vkAllocateMemory");
+            Check(vkBindBufferMemory(device, storage->handle, storage->memory, 0),
+                  "vkBindBufferMemory");
         }
 
         class VulkanTexture final : public RHI::Texture
@@ -56,14 +225,13 @@ namespace Eugenix::Vulkan
             RHI::ShaderStage stage;
         };
 
-        class VulkanPipeline final : public RHI::GraphicsPipeline
+        struct VulkanPipelineStorage
         {
-        public:
-            explicit VulkanPipeline(VkDevice device) : device(device)
+            explicit VulkanPipelineStorage(VkDevice device) : device(device)
             {
             }
 
-            ~VulkanPipeline() override
+            ~VulkanPipelineStorage()
             {
                 if (pipeline)
                     vkDestroyPipeline(device, pipeline, nullptr);
@@ -74,7 +242,20 @@ namespace Eugenix::Vulkan
             VkDevice device;
             VkPipeline pipeline = VK_NULL_HANDLE;
             VkPipelineLayout layout = VK_NULL_HANDLE;
+        };
+
+        class VulkanPipeline final : public RHI::GraphicsPipeline
+        {
+        public:
+            explicit VulkanPipeline(VkDevice device)
+                : device(device), storage(std::make_shared<VulkanPipelineStorage>(device))
+            {
+            }
+
+            VkDevice device;
+            std::shared_ptr<VulkanPipelineStorage> storage;
             RHI::Format colorFormat = RHI::Format::Undefined;
+            std::vector<std::uint32_t> vertexBindings;
         };
 
         class VulkanCommandList final : public RHI::CommandList
@@ -82,10 +263,15 @@ namespace Eugenix::Vulkan
         public:
             VkCommandBuffer buffer = VK_NULL_HANDLE;
             VkDevice device = VK_NULL_HANDLE;
+            std::uint32_t maxVertexBindings = 0;
             bool rendering = false;
             bool pipelineBound = false;
             bool viewportSet = false;
             RHI::Format attachmentFormat = RHI::Format::Undefined;
+            std::vector<std::uint32_t> boundBindings;
+            std::vector<std::uint32_t> requiredBindings;
+            // References are released only after this frame's submission fence signals.
+            std::vector<std::shared_ptr<void>> retainedResources;
 
             void Barrier(const RHI::TextureBarrier& b) override
             {
@@ -102,7 +288,8 @@ namespace Eugenix::Vulkan
                 {
                     barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
                     barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                    // Link the layout transition to the acquire semaphore wait.
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
                     barrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
                     barrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
                 }
@@ -124,9 +311,52 @@ namespace Eugenix::Vulkan
                 vkCmdPipelineBarrier2(buffer, &info);
             }
 
-            void Barrier(const RHI::BufferBarrier&) override
+            void Barrier(const RHI::BufferBarrier& transition) override
             {
-                throw std::runtime_error("Vulkan buffer barriers are not implemented");
+                auto* resource = dynamic_cast<VulkanBuffer*>(transition.buffer);
+                if (rendering || !resource || resource->device != device)
+                    throw std::invalid_argument("Invalid buffer barrier or rendering state");
+                auto state = [](RHI::ResourceState value)
+                {
+                    switch (value)
+                    {
+                    case RHI::ResourceState::Undefined:
+                        return std::pair<VkPipelineStageFlags2, VkAccessFlags2>{
+                            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE};
+                    case RHI::ResourceState::CopySource:
+                        return std::pair<VkPipelineStageFlags2, VkAccessFlags2>{
+                            VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
+                    case RHI::ResourceState::CopyDestination:
+                        return std::pair<VkPipelineStageFlags2, VkAccessFlags2>{
+                            VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
+                    case RHI::ResourceState::VertexBuffer:
+                        return std::pair<VkPipelineStageFlags2, VkAccessFlags2>{
+                            VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT,
+                            VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT};
+                    case RHI::ResourceState::HostRead:
+                        return std::pair<VkPipelineStageFlags2, VkAccessFlags2>{
+                            VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT};
+                    default:
+                        throw std::invalid_argument("Unsupported buffer resource state");
+                    }
+                };
+                const auto [srcStage, srcAccess] = state(transition.before);
+                const auto [dstStage, dstAccess] = state(transition.after);
+                VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+                barrier.srcStageMask = srcStage;
+                barrier.srcAccessMask = srcAccess;
+                barrier.dstStageMask = dstStage;
+                barrier.dstAccessMask = dstAccess;
+                barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barrier.buffer = resource->storage->handle;
+                barrier.offset = 0;
+                barrier.size = VK_WHOLE_SIZE;
+                VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                dependency.bufferMemoryBarrierCount = 1;
+                dependency.pBufferMemoryBarriers = &barrier;
+                retainedResources.push_back(resource->storage);
+                vkCmdPipelineBarrier2(buffer, &dependency);
             }
 
             void BeginRendering(RHI::Texture& target, RHI::ClearColor color) override
@@ -149,6 +379,8 @@ namespace Eugenix::Vulkan
                 attachmentFormat = texture->desc.format;
                 pipelineBound = false;
                 viewportSet = false;
+                boundBindings.clear();
+                requiredBindings.clear();
                 rendering = true;
             }
 
@@ -182,8 +414,54 @@ namespace Eugenix::Vulkan
                 if (!rendering || !pipeline || pipeline->device != device ||
                     pipeline->colorFormat != attachmentFormat)
                     throw std::logic_error("Incompatible Vulkan graphics pipeline");
-                vkCmdBindPipeline(buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->pipeline);
+                retainedResources.push_back(pipeline->storage);
+                vkCmdBindPipeline(
+                    buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->storage->pipeline);
+                requiredBindings = pipeline->vertexBindings;
                 pipelineBound = true;
+            }
+
+            void BindVertexBuffer(std::uint32_t binding,
+                                  RHI::Buffer& source,
+                                  std::uint64_t offset) override
+            {
+                auto* vertex = dynamic_cast<VulkanBuffer*>(&source);
+                if (!rendering || !vertex || vertex->device != device ||
+                    binding >= maxVertexBindings || offset >= vertex->GetDesc().size ||
+                    !(static_cast<std::uint32_t>(vertex->GetDesc().usage) &
+                      static_cast<std::uint32_t>(RHI::BufferUsage::Vertex)))
+                    throw std::invalid_argument("Invalid Vulkan vertex buffer binding");
+                retainedResources.push_back(vertex->storage);
+                VkDeviceSize bufferOffset = offset;
+                vkCmdBindVertexBuffers(buffer, binding, 1, &vertex->storage->handle, &bufferOffset);
+                if (std::find(boundBindings.begin(), boundBindings.end(), binding) ==
+                    boundBindings.end())
+                    boundBindings.push_back(binding);
+            }
+
+            void CopyBuffer(RHI::Buffer& source,
+                            RHI::Buffer& destination,
+                            std::uint64_t size,
+                            std::uint64_t sourceOffset,
+                            std::uint64_t destinationOffset) override
+            {
+                auto* src = dynamic_cast<VulkanBuffer*>(&source);
+                auto* dst = dynamic_cast<VulkanBuffer*>(&destination);
+                if (rendering || !src || !dst || src == dst || src->device != device ||
+                    dst->device != device ||
+                    !(static_cast<std::uint32_t>(src->GetDesc().usage) &
+                      static_cast<std::uint32_t>(RHI::BufferUsage::TransferSrc)) ||
+                    !(static_cast<std::uint32_t>(dst->GetDesc().usage) &
+                      static_cast<std::uint32_t>(RHI::BufferUsage::TransferDst)) ||
+                    size == 0 || sourceOffset > src->GetDesc().size ||
+                    size > src->GetDesc().size - sourceOffset ||
+                    destinationOffset > dst->GetDesc().size ||
+                    size > dst->GetDesc().size - destinationOffset)
+                    throw std::invalid_argument("Invalid Vulkan buffer copy");
+                retainedResources.push_back(src->storage);
+                retainedResources.push_back(dst->storage);
+                VkBufferCopy region{sourceOffset, destinationOffset, size};
+                vkCmdCopyBuffer(buffer, src->storage->handle, dst->storage->handle, 1, &region);
             }
 
             void Draw(std::uint32_t vertexCount, std::uint32_t firstVertex) override
@@ -191,6 +469,10 @@ namespace Eugenix::Vulkan
                 if (!rendering || !pipelineBound || !viewportSet || vertexCount == 0)
                     throw std::logic_error(
                         "Draw requires rendering, a pipeline, a viewport and vertices");
+                for (auto binding : requiredBindings)
+                    if (std::find(boundBindings.begin(), boundBindings.end(), binding) ==
+                        boundBindings.end())
+                        throw std::logic_error("Draw requires all vertex buffers to be bound");
                 vkCmdDraw(buffer, vertexCount, 1, firstVertex, 0);
             }
         };
@@ -232,9 +514,11 @@ namespace Eugenix::Vulkan
                 return RHI::Backend::Vulkan;
             }
 
-            std::unique_ptr<RHI::Buffer> CreateBuffer(const RHI::BufferDesc&) override
+            std::unique_ptr<RHI::Buffer> CreateBuffer(const RHI::BufferDesc& desc) override
             {
-                throw std::runtime_error("Vulkan buffers are not implemented");
+                auto buffer = std::make_unique<VulkanBuffer>(device_, desc);
+                buffer->Initialize(physical_);
+                return buffer;
             }
 
             std::unique_ptr<RHI::Texture> CreateTexture(const RHI::TextureDesc&) override
@@ -251,8 +535,14 @@ namespace Eugenix::Vulkan
             void WaitIdle() override
             {
                 if (device_)
+                {
                     Check(vkDeviceWaitIdle(device_), "vkDeviceWaitIdle");
+                    for (std::size_t i = 0; i < frames_.size(); ++i)
+                        if (!frameActive_ || i != currentFrame_)
+                            frames_[i].commands.retainedResources.clear();
+                }
             }
+
             VulkanSwapchain swapchain_;
 
         private:
@@ -369,8 +659,11 @@ namespace Eugenix::Vulkan
             deviceInfo.ppEnabledExtensionNames = deviceExtensions;
             Check(vkCreateDevice(physical_, &deviceInfo, nullptr, &device_), "vkCreateDevice");
             vkGetDeviceQueue(device_, queueFamily_, 0, &queue_);
+            VkPhysicalDeviceProperties deviceProperties{};
+            vkGetPhysicalDeviceProperties(physical_, &deviceProperties);
             for (auto& frame : frames_)
             {
+                frame.commands.maxVertexBindings = deviceProperties.limits.maxVertexInputBindings;
                 VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
                 pool.queueFamilyIndex = queueFamily_;
                 Check(vkCreateCommandPool(device_, &pool, nullptr, &frame.pool),
@@ -443,7 +736,7 @@ namespace Eugenix::Vulkan
             auto pipeline = std::make_unique<VulkanPipeline>(device_);
             pipeline->colorFormat = desc.colorFormat;
             VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-            Check(vkCreatePipelineLayout(device_, &layout, nullptr, &pipeline->layout),
+            Check(vkCreatePipelineLayout(device_, &layout, nullptr, &pipeline->storage->layout),
                   "vkCreatePipelineLayout");
             VkPipelineShaderStageCreateInfo stages[2]{};
             stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -454,8 +747,65 @@ namespace Eugenix::Vulkan
             stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
             stages[1].module = fragment->module;
             stages[1].pName = "main";
+            VkPhysicalDeviceProperties properties{};
+            vkGetPhysicalDeviceProperties(physical_, &properties);
+            if (desc.vertexBindings.size() > properties.limits.maxVertexInputBindings ||
+                desc.vertexAttributes.size() > properties.limits.maxVertexInputAttributes)
+                throw std::invalid_argument("Too many vertex bindings or attributes");
+            std::vector<VkVertexInputBindingDescription> bindings;
+            std::vector<VkVertexInputAttributeDescription> attributes;
+            for (const auto& binding : desc.vertexBindings)
+            {
+                if (binding.binding >= properties.limits.maxVertexInputBindings ||
+                    binding.stride > properties.limits.maxVertexInputBindingStride ||
+                    std::find(pipeline->vertexBindings.begin(),
+                              pipeline->vertexBindings.end(),
+                              binding.binding) != pipeline->vertexBindings.end())
+                    throw std::invalid_argument("Invalid or duplicate vertex binding");
+                pipeline->vertexBindings.push_back(binding.binding);
+                bindings.push_back({binding.binding,
+                                    binding.stride,
+                                    binding.perInstance ? VK_VERTEX_INPUT_RATE_INSTANCE
+                                                        : VK_VERTEX_INPUT_RATE_VERTEX});
+            }
+            for (const auto& attribute : desc.vertexAttributes)
+            {
+                if (attribute.location >= properties.limits.maxVertexInputAttributes ||
+                    attribute.offset > properties.limits.maxVertexInputAttributeOffset ||
+                    std::find(pipeline->vertexBindings.begin(),
+                              pipeline->vertexBindings.end(),
+                              attribute.binding) == pipeline->vertexBindings.end() ||
+                    std::any_of(attributes.begin(),
+                                attributes.end(),
+                                [&](const auto& item)
+                                { return item.location == attribute.location; }))
+                    throw std::invalid_argument("Invalid or duplicate vertex attribute");
+                VkFormat format = VK_FORMAT_UNDEFINED;
+                switch (attribute.format)
+                {
+                case RHI::Format::RG32_Float:
+                    format = VK_FORMAT_R32G32_SFLOAT;
+                    break;
+                case RHI::Format::RGB32_Float:
+                    format = VK_FORMAT_R32G32B32_SFLOAT;
+                    break;
+                default:
+                    throw std::invalid_argument("Unsupported vertex attribute format");
+                }
+                VkFormatProperties formatProperties{};
+                vkGetPhysicalDeviceFormatProperties(physical_, format, &formatProperties);
+                if (!(formatProperties.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT))
+                    throw std::invalid_argument("Device does not support vertex attribute format");
+                attributes.push_back(
+                    {attribute.location, attribute.binding, format, attribute.offset});
+            }
             VkPipelineVertexInputStateCreateInfo vertexInput{
                 VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+            vertexInput.vertexBindingDescriptionCount = static_cast<std::uint32_t>(bindings.size());
+            vertexInput.pVertexBindingDescriptions = bindings.data();
+            vertexInput.vertexAttributeDescriptionCount =
+                static_cast<std::uint32_t>(attributes.size());
+            vertexInput.pVertexAttributeDescriptions = attributes.data();
             VkPipelineInputAssemblyStateCreateInfo assembly{
                 VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
             assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -500,9 +850,9 @@ namespace Eugenix::Vulkan
             info.pMultisampleState = &multisample;
             info.pColorBlendState = &blend;
             info.pDynamicState = &dynamic;
-            info.layout = pipeline->layout;
+            info.layout = pipeline->storage->layout;
             Check(vkCreateGraphicsPipelines(
-                      device_, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline->pipeline),
+                      device_, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline->storage->pipeline),
                   "vkCreateGraphicsPipelines");
             return pipeline;
         }
@@ -537,6 +887,7 @@ namespace Eugenix::Vulkan
                         vkDestroySemaphore(device_, frame.imageAvailable, nullptr);
                     if (frame.pool)
                         vkDestroyCommandPool(device_, frame.pool, nullptr);
+                    frame.commands.retainedResources.clear();
                 }
                 vkDestroyDevice(device_, nullptr);
             }
@@ -552,7 +903,7 @@ namespace Eugenix::Vulkan
                 throw std::runtime_error(SDL_GetError());
             if (width <= 0 || height <= 0)
                 return false;
-            Check(vkDeviceWaitIdle(device_), "vkDeviceWaitIdle");
+            WaitIdle();
             DestroySwapchain();
             VkSurfaceCapabilitiesKHR caps{};
             Check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, surface_, &caps),
@@ -687,6 +1038,7 @@ namespace Eugenix::Vulkan
             auto& frame = frames_[currentFrame_];
             Check(vkWaitForFences(device_, 1, &frame.fence, VK_TRUE, UINT64_MAX),
                   "vkWaitForFences");
+            frame.commands.retainedResources.clear();
             auto result = vkAcquireNextImageKHR(device_,
                                                 swapchain_.handle,
                                                 UINT64_MAX,

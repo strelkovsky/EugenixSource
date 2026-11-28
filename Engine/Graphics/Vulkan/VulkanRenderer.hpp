@@ -16,6 +16,8 @@ namespace Eugenix
         std::unique_ptr<RHI::Shader> vertexShader_;
         std::unique_ptr<RHI::Shader> fragmentShader_;
         std::unique_ptr<RHI::GraphicsPipeline> pipeline_;
+        std::unique_ptr<RHI::Buffer> vertexBuffer_;
+        std::unique_ptr<RHI::Buffer> vertexStaging_;
         RHI::Format pipelineFormat_ = RHI::Format::Undefined;
     };
 } // namespace Eugenix

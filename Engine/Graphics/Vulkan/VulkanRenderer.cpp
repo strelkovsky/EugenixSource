@@ -1,10 +1,12 @@
 #include "VulkanRenderer.hpp"
 #include "Core/SystemRegistry.hpp"
+#include "Graphics/TriangleGeometry.hpp"
 #include "Platform/IPlatform.hpp"
 #include "Platform/SDLPlatform.hpp"
 #include "triangle_vert.hpp"
 #include "triangle_frag.hpp"
 #include <stdexcept>
+#include <cstring>
 
 namespace Eugenix
 {
@@ -18,6 +20,18 @@ namespace Eugenix
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::triangle_vert});
         fragmentShader_ =
             context_.device->CreateShader({RHI::ShaderStage::Fragment, Shaders::triangle_frag});
+        vertexBuffer_ =
+            context_.device->CreateBuffer({sizeof(TriangleVertices),
+                                           RHI::BufferUsage::Vertex | RHI::BufferUsage::TransferDst,
+                                           RHI::MemoryUsage::GPUOnly,
+                                           "Triangle vertices"});
+        vertexStaging_ = context_.device->CreateBuffer({sizeof(TriangleVertices),
+                                                        RHI::BufferUsage::TransferSrc,
+                                                        RHI::MemoryUsage::CPUToGPU,
+                                                        "Triangle staging"});
+        std::memcpy(vertexStaging_->Map(), TriangleVertices.data(), sizeof(TriangleVertices));
+        vertexStaging_->Flush(0, sizeof(TriangleVertices));
+        vertexStaging_->Unmap();
         return true;
     }
 
@@ -35,6 +49,8 @@ namespace Eugenix
             }
         }
         pipeline_.reset();
+        vertexStaging_.reset();
+        vertexBuffer_.reset();
         fragmentShader_.reset();
         vertexShader_.reset();
         context_.device.reset();
@@ -60,16 +76,25 @@ namespace Eugenix
             if (pipeline_)
                 context_.device->WaitIdle();
             pipeline_ = context_.device->CreateGraphicsPipeline(
-                {vertexShader_.get(), fragmentShader_.get(), format});
+                MakeTrianglePipelineDesc(*vertexShader_, *fragmentShader_, format));
             pipelineFormat_ = format;
         }
         auto& commands = *frame->commands;
+        if (vertexStaging_)
+        {
+            commands.CopyBuffer(*vertexStaging_, *vertexBuffer_, sizeof(TriangleVertices));
+            commands.Barrier(RHI::BufferBarrier{vertexBuffer_.get(),
+                                                RHI::ResourceState::CopyDestination,
+                                                RHI::ResourceState::VertexBuffer});
+            vertexStaging_.reset();
+        }
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::Undefined, RHI::ResourceState::RenderTarget});
         commands.BeginRendering(target, {0.04f, 0.10f, 0.18f, 1.0f});
         commands.SetViewportAndScissor(context_.swapchain->GetExtent());
         commands.BindPipeline(*pipeline_);
-        commands.Draw(3);
+        commands.BindVertexBuffer(0, *vertexBuffer_);
+        commands.Draw(static_cast<std::uint32_t>(TriangleVertices.size()));
         commands.EndRendering();
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::RenderTarget, RHI::ResourceState::Present});
