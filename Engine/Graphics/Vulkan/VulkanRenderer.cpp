@@ -15,6 +15,7 @@
 #include "bloom_extract_frag.hpp"
 #include "bloom_blur_frag.hpp"
 #include "bloom_composite_frag.hpp"
+#include "exposure_meter_frag.hpp"
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -29,6 +30,11 @@ namespace Eugenix
     namespace
     {
         constexpr auto SceneColorFormat = RHI::Format::RGBA16_Float;
+        constexpr auto ExposureMeterFormat = RHI::Format::RGBA8_UNorm;
+        constexpr RHI::Extent2D ExposureMeterExtent{32, 18};
+        constexpr std::uint64_t ExposureMeterBytes =
+            ExposureMeterExtent.width * ExposureMeterExtent.height * 4;
+        constexpr float ExposureLimitEv = 4.0f;
 
         std::uint8_t SampleRed(const ImageData& image,
                                RHI::Extent2D outputExtent,
@@ -229,37 +235,133 @@ namespace Eugenix
 
         const auto fullscreenVertex =
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::fullscreen_vert});
-        const auto makeBloomPipeline =
-            [&](std::span<const std::uint32_t> bytecode, std::vector<RHI::BindingLayout*> layouts)
+        const auto makeFullscreenPipeline = [&](std::span<const std::uint32_t> bytecode,
+                                                std::vector<RHI::BindingLayout*> layouts,
+                                                RHI::Format format)
         {
             const auto fragment =
                 context_.device->CreateShader({RHI::ShaderStage::Fragment, bytecode});
             return context_.device->CreateGraphicsPipeline({.vertexShader = fullscreenVertex.get(),
                                                             .fragmentShader = fragment.get(),
-                                                            .colorFormat = SceneColorFormat,
+                                                            .colorFormat = format,
                                                             .bindingLayouts = std::move(layouts)});
         };
-        bloomExtractPipeline_ = makeBloomPipeline(Shaders::bloom_extract_frag,
-                                                  {textureLayout_.get(), exposureLayout_.get()});
-        bloomBlurPipeline_ = makeBloomPipeline(Shaders::bloom_blur_frag, {textureLayout_.get()});
+        bloomExtractPipeline_ =
+            makeFullscreenPipeline(Shaders::bloom_extract_frag,
+                                   {textureLayout_.get(), exposureLayout_.get()},
+                                   SceneColorFormat);
+        bloomBlurPipeline_ = makeFullscreenPipeline(
+            Shaders::bloom_blur_frag, {textureLayout_.get()}, SceneColorFormat);
+        exposureMeterPipeline_ = makeFullscreenPipeline(
+            Shaders::exposure_meter_frag, {textureLayout_.get()}, ExposureMeterFormat);
 
         previousFrameTime_ = std::chrono::steady_clock::now();
         animationSeconds_ = 0.0f;
         cameraYaw_ = DemoCameraYaw;
         cameraPitch_ = DemoCameraPitch;
         exposureEv_ = 0.0f;
+        targetExposureEv_ = 0.0f;
         exposureDirection_ = 0;
+        autoExposure_ = false;
+        exposureToggleHeld_ = false;
         UpdateExposureTitle();
         return true;
     }
 
     void VulkanRenderer::UpdateExposureTitle() const
     {
-        char suffix[32];
-        SDL_snprintf(suffix, sizeof(suffix), " | Exposure %+.1f EV", exposureEv_);
+        char suffix[48];
+        const float displayedExposure = std::abs(exposureEv_) < 0.05f ? 0.0f : exposureEv_;
+        SDL_snprintf(suffix,
+                     sizeof(suffix),
+                     " | Exposure %s %+.1f EV",
+                     autoExposure_ ? "AUTO" : "MANUAL",
+                     displayedExposure);
         const auto title = windowTitle_ + suffix;
         if (title != SDL_GetWindowTitle(window_))
             SDL_SetWindowTitle(window_, title.c_str());
+    }
+
+    void VulkanRenderer::UpdateExposureControls(const bool* keys, bool focused, float delta)
+    {
+        const bool toggleDown = focused && keys[SDL_SCANCODE_E];
+        const bool modeChanged = toggleDown && !exposureToggleHeld_;
+        exposureToggleHeld_ = toggleDown;
+        if (modeChanged)
+        {
+            autoExposure_ = !autoExposure_;
+            targetExposureEv_ = exposureEv_;
+            // Замеры предыдущего автоматического сеанса могли остаться в слотах кадров.
+            for (auto& frame : frames_)
+                frame.exposureSamplePending = false;
+            UpdateExposureTitle();
+        }
+        if (!focused || autoExposure_ || modeChanged)
+        {
+            exposureDirection_ = 0;
+            return;
+        }
+
+        const bool brighter = keys[SDL_SCANCODE_EQUALS] || keys[SDL_SCANCODE_KP_PLUS];
+        const bool darker = keys[SDL_SCANCODE_MINUS] || keys[SDL_SCANCODE_KP_MINUS];
+        const int direction = static_cast<int>(brighter) - static_cast<int>(darker);
+        const float previousExposure = exposureEv_;
+        if (keys[SDL_SCANCODE_0] || keys[SDL_SCANCODE_KP_0])
+            exposureEv_ = 0.0f;
+        else if (direction != 0)
+        {
+            constexpr float tapStep = 1.0f / 3.0f;
+            constexpr float evPerSecond = 1.0f;
+            const float step = direction == exposureDirection_ ? evPerSecond * delta : tapStep;
+            exposureEv_ =
+                std::clamp(exposureEv_ + direction * step, -ExposureLimitEv, ExposureLimitEv);
+        }
+        exposureDirection_ = direction;
+        if (exposureEv_ != previousExposure)
+            UpdateExposureTitle();
+    }
+
+    void VulkanRenderer::UpdateAutoExposure(FrameResources& resources, float delta)
+    {
+        if (resources.exposureSamplePending)
+        {
+            // Слот уже дождался GPU в BeginFrame. Чтение замера не требует отдельного ожидания.
+            auto& readback = *resources.exposureReadback;
+            const auto* pixels = static_cast<const std::uint8_t*>(readback.Map());
+            readback.Invalidate(0, ExposureMeterBytes);
+            float weightedSum = 0.0f;
+            float totalWeight = 0.0f;
+            for (std::uint32_t y = 0; y < ExposureMeterExtent.height; ++y)
+            {
+                const float v = 2.0f * (y + 0.5f) / ExposureMeterExtent.height - 1.0f;
+                for (std::uint32_t x = 0; x < ExposureMeterExtent.width; ++x)
+                {
+                    const auto offset = (y * ExposureMeterExtent.width + x) * 4;
+                    const auto code = (std::uint32_t{pixels[offset]} << 8) | pixels[offset + 1];
+                    // Шейдер хранит диапазон от −12 до +8 в двух первых каналах.
+                    const float logLuminance = std::lerp(-12.0f, 8.0f, code / 65535.0f);
+                    const float u = 2.0f * (x + 0.5f) / ExposureMeterExtent.width - 1.0f;
+                    const float weight = 1.0f / (1.0f + 2.0f * (u * u + v * v));
+                    weightedSum += logLuminance * weight;
+                    totalWeight += weight;
+                }
+            }
+            readback.Unmap();
+            resources.exposureSamplePending = false;
+            constexpr float middleGray = 0.18f;
+            targetExposureEv_ = std::clamp(std::log2(middleGray) - weightedSum / totalWeight,
+                                           -ExposureLimitEv,
+                                           ExposureLimitEv);
+        }
+
+        // После яркого кадра экспозиция снижается быстрее, чем растёт после тёмного.
+        const float speed = targetExposureEv_ < exposureEv_ ? 4.0f : 1.8f;
+        const float previousExposure = exposureEv_;
+        exposureEv_ = std::lerp(exposureEv_, targetExposureEv_, -std::expm1(-speed * delta));
+        if (std::abs(exposureEv_ - targetExposureEv_) < 0.001f)
+            exposureEv_ = targetExposureEv_;
+        if (exposureEv_ != previousExposure)
+            UpdateExposureTitle();
     }
 
     VulkanRenderer::SampledTexture
@@ -346,6 +448,7 @@ namespace Eugenix
             }
         }
         compositePipeline_.reset();
+        exposureMeterPipeline_.reset();
         bloomBlurPipeline_.reset();
         bloomExtractPipeline_.reset();
         scenePipeline_.reset();
@@ -397,7 +500,7 @@ namespace Eugenix
         const bool focused = SDL_GetKeyboardFocus() == window_;
         if (focused)
         {
-            constexpr float orbitSpeed = 1.1f; // Radians per second.
+            constexpr float orbitSpeed = 1.1f; // Радианы в секунду.
             constexpr float pitchLimit = 1.35f;
             const int horizontal = static_cast<int>(keys[SDL_SCANCODE_RIGHT]) -
                                    static_cast<int>(keys[SDL_SCANCODE_LEFT]);
@@ -407,26 +510,8 @@ namespace Eugenix
                                         2.0f * std::numbers::pi_v<float>);
             cameraPitch_ =
                 std::clamp(cameraPitch_ + vertical * orbitSpeed * delta, -pitchLimit, pitchLimit);
-
-            const bool brighter = keys[SDL_SCANCODE_EQUALS] || keys[SDL_SCANCODE_KP_PLUS];
-            const bool darker = keys[SDL_SCANCODE_MINUS] || keys[SDL_SCANCODE_KP_MINUS];
-            const int direction = static_cast<int>(brighter) - static_cast<int>(darker);
-            const float previousExposure = exposureEv_;
-            if (keys[SDL_SCANCODE_0] || keys[SDL_SCANCODE_KP_0])
-                exposureEv_ = 0.0f;
-            else if (direction != 0)
-            {
-                constexpr float tapStep = 1.0f / 3.0f;
-                constexpr float evPerSecond = 1.0f;
-                const float step = direction == exposureDirection_ ? evPerSecond * delta : tapStep;
-                exposureEv_ = std::clamp(exposureEv_ + direction * step, -4.0f, 4.0f);
-            }
-            exposureDirection_ = direction;
-            if (exposureEv_ != previousExposure)
-                UpdateExposureTitle();
         }
-        else
-            exposureDirection_ = 0;
+        UpdateExposureControls(keys, focused, delta);
         if (!focused || !keys[SDL_SCANCODE_SPACE])
             animationSeconds_ += delta;
 
@@ -452,21 +537,6 @@ namespace Eugenix
         if (frame->frameIndex >= frames_.size())
             frames_.resize(static_cast<std::size_t>(frame->frameIndex) + 1);
         auto& resources = frames_[frame->frameIndex];
-        const std::array<float, 4> exposure{std::exp2(exposureEv_), 0.0f, 0.0f, 0.0f};
-        if (!resources.exposureUniform)
-        {
-            auto uniform = context_.device->CreateBuffer({sizeof(exposure),
-                                                          RHI::BufferUsage::Uniform,
-                                                          RHI::MemoryUsage::CPUToGPU,
-                                                          "Exposure uniforms"});
-            resources.exposureBinding = context_.device->CreateBindingSet(
-                {.layout = exposureLayout_.get(), .buffer = uniform.get()});
-            resources.exposureUniform = std::move(uniform);
-        }
-        std::memcpy(resources.exposureUniform->Map(), exposure.data(), sizeof(exposure));
-        resources.exposureUniform->Flush(0, sizeof(exposure));
-        resources.exposureUniform->Unmap();
-
         while (resources.objects.size() < DemoScene.size())
         {
             ObjectResources object;
@@ -513,7 +583,26 @@ namespace Eugenix
             targets = CreateRenderTargets(extent);
             depthBefore = RHI::ResourceState::Undefined;
             colorBefore = RHI::ResourceState::Undefined;
+            resources.exposureSamplePending = false;
         }
+
+        if (autoExposure_)
+            UpdateAutoExposure(resources, delta);
+
+        const std::array<float, 4> exposure{std::exp2(exposureEv_), 0.0f, 0.0f, 0.0f};
+        if (!resources.exposureUniform)
+        {
+            auto uniform = context_.device->CreateBuffer({sizeof(exposure),
+                                                          RHI::BufferUsage::Uniform,
+                                                          RHI::MemoryUsage::CPUToGPU,
+                                                          "Exposure uniforms"});
+            resources.exposureBinding = context_.device->CreateBindingSet(
+                {.layout = exposureLayout_.get(), .buffer = uniform.get()});
+            resources.exposureUniform = std::move(uniform);
+        }
+        std::memcpy(resources.exposureUniform->Map(), exposure.data(), sizeof(exposure));
+        resources.exposureUniform->Flush(0, sizeof(exposure));
+        resources.exposureUniform->Unmap();
 
         const auto camera = MakeDemoCamera(extent, cameraYaw_, cameraPitch_);
         const auto pointLightPositionRange = MakeDemoPointLightPositionRange(animationSeconds_);
@@ -636,6 +725,38 @@ namespace Eugenix
             commands.Draw(3, alternate ? 3 : 0);
             commands.EndRendering();
         };
+
+        if (autoExposure_)
+        {
+            auto meterBefore = ResourceState::CopySource;
+            if (!resources.exposureMeter)
+            {
+                auto meter = context_.device->CreateTexture(
+                    {.extent = ExposureMeterExtent,
+                     .format = ExposureMeterFormat,
+                     .debugName = "Exposure meter",
+                     .usage = RHI::TextureUsage::ColorAttachment | RHI::TextureUsage::TransferSrc});
+                resources.exposureReadback =
+                    context_.device->CreateBuffer({ExposureMeterBytes,
+                                                   RHI::BufferUsage::TransferDst,
+                                                   RHI::MemoryUsage::GPUToCPU,
+                                                   "Exposure readback"});
+                resources.exposureMeter = std::move(meter);
+                meterBefore = ResourceState::Undefined;
+            }
+
+            // Замеряем исходный HDR до bloom и тонемаппинга, чтобы избежать обратной связи.
+            auto& meter = *resources.exposureMeter;
+            auto& readback = *resources.exposureReadback;
+            drawFullscreen(meter, meterBefore, *exposureMeterPipeline_, *targets.sceneInput);
+            commands.Barrier(RHI::TextureBarrier{
+                &meter, ResourceState::RenderTarget, ResourceState::CopySource});
+            commands.CopyTextureToBuffer(meter, readback);
+            commands.Barrier(RHI::BufferBarrier{
+                &readback, ResourceState::CopyDestination, ResourceState::HostRead});
+            resources.exposureSamplePending = true;
+        }
+
         drawFullscreen(*targets.bloom,
                        colorBefore,
                        *bloomExtractPipeline_,

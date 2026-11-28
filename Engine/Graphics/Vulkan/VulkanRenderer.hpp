@@ -51,6 +51,9 @@ namespace Eugenix
             std::unique_ptr<RHI::BindingSet> materialAndShadows;
             std::unique_ptr<RHI::Buffer> exposureUniform;
             std::unique_ptr<RHI::BindingSet> exposureBinding;
+            std::unique_ptr<RHI::Texture> exposureMeter;
+            std::unique_ptr<RHI::Buffer> exposureReadback;
+            bool exposureSamplePending = false;
             std::vector<ObjectResources> objects;
         };
 
@@ -63,6 +66,8 @@ namespace Eugenix
         SampledTexture PrepareTexture(const ImageData& image, RHI::Format format, const char* name);
         static void UploadTexture(RHI::CommandList& commands, SampledTexture& sampled);
         RenderTargets CreateRenderTargets(RHI::Extent2D extent);
+        void UpdateExposureControls(const bool* keys, bool focused, float delta);
+        void UpdateAutoExposure(FrameResources& resources, float delta);
         void UpdateExposureTitle() const;
 
         std::filesystem::path texturePath_;
@@ -81,6 +86,7 @@ namespace Eugenix
         std::unique_ptr<RHI::GraphicsPipeline> bloomExtractPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> bloomBlurPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> compositePipeline_;
+        std::unique_ptr<RHI::GraphicsPipeline> exposureMeterPipeline_;
         std::unique_ptr<RHI::Buffer> vertexBuffer_;
         std::unique_ptr<RHI::Buffer> vertexStaging_;
         std::unique_ptr<RHI::Buffer> indexBuffer_;
@@ -104,7 +110,10 @@ namespace Eugenix
         float cameraYaw_ = 0.0f;
         float cameraPitch_ = 0.0f;
         float exposureEv_ = 0.0f;
+        float targetExposureEv_ = 0.0f;
         int exposureDirection_ = 0;
+        bool autoExposure_ = false;
+        bool exposureToggleHeld_ = false;
         RHI::Format compositeFormat_ = RHI::Format::Undefined;
     };
 } // namespace Eugenix
