@@ -168,7 +168,7 @@ namespace Eugenix
             {2, 0, RHI::Format::RG32_Float, offsetof(CubeVertex, uv)},
             {3, 0, RHI::Format::RGBA32_Float, offsetof(CubeVertex, tangent)},
         };
-        desc.bindingLayouts = {&sampledTexture, &matrices, &sampledTexture};
+        desc.bindingLayouts = {&sampledTexture, &matrices, &sampledTexture, &sampledTexture};
         return desc;
     }
 } // namespace Eugenix

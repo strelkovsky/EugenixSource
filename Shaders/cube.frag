@@ -8,6 +8,8 @@ layout(location = 4) flat in vec4 viewTangent;
 layout(set = 0, binding = 0) uniform sampler2D colorTexture;
 // Каналы карты нормалей хранят компоненты вектора. Читаем их без преобразования sRGB.
 layout(set = 2, binding = 0) uniform sampler2D normalTexture;
+// Красный канал хранит линейную силу блика. Ноль соответствует матовому шву.
+layout(set = 3, binding = 0) uniform sampler2D specularTexture;
 layout(location = 0) out vec4 outColor;
 
 void main()
@@ -39,6 +41,8 @@ void main()
         specular = specularStrength * pow(max(dot(normal, halfway), 0.0), shininess);
     }
 
+    // Маска ослабляет только зеркальный вклад. Рассеянный свет остаётся и в швах.
+    float specularMask = texture(specularTexture, textureCoordinate).r;
     vec4 albedo = texture(colorTexture, textureCoordinate);
-    outColor = vec4(albedo.rgb * lighting + vec3(specular), albedo.a);
+    outColor = vec4(albedo.rgb * lighting + vec3(specular * specularMask), albedo.a);
 }

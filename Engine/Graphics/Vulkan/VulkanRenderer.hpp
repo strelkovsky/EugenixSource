@@ -12,7 +12,8 @@ namespace Eugenix
     {
     public:
         explicit VulkanRenderer(std::filesystem::path texturePath = {},
-                                std::filesystem::path normalMapPath = {});
+                                std::filesystem::path normalMapPath = {},
+                                std::filesystem::path specularMapPath = {});
 
         bool Initialize(SystemRegistry&) override;
         void Shutdown() noexcept override;
@@ -39,6 +40,7 @@ namespace Eugenix
 
         std::filesystem::path texturePath_;
         std::filesystem::path normalMapPath_;
+        std::filesystem::path specularMapPath_;
         Vulkan::Context context_;
         std::unique_ptr<RHI::Shader> vertexShader_;
         std::unique_ptr<RHI::Shader> fragmentShader_;
@@ -49,6 +51,7 @@ namespace Eugenix
         std::unique_ptr<RHI::Buffer> indexStaging_;
         SampledTexture albedo_;
         SampledTexture normalMap_;
+        SampledTexture specularMap_;
         std::unique_ptr<RHI::Sampler> sampler_;
         std::unique_ptr<RHI::BindingLayout> textureLayout_;
         std::unique_ptr<RHI::BindingLayout> matrixLayout_;

@@ -17,8 +17,10 @@
 namespace Eugenix
 {
     VulkanRenderer::VulkanRenderer(std::filesystem::path texturePath,
-                                   std::filesystem::path normalMapPath)
-        : texturePath_(std::move(texturePath)), normalMapPath_(std::move(normalMapPath))
+                                   std::filesystem::path normalMapPath,
+                                   std::filesystem::path specularMapPath)
+        : texturePath_(std::move(texturePath)), normalMapPath_(std::move(normalMapPath)),
+          specularMapPath_(std::move(specularMapPath))
     {
     }
 
@@ -58,6 +60,7 @@ namespace Eugenix
         indexStaging_->Unmap();
         auto albedoPath = texturePath_;
         auto normalPath = normalMapPath_;
+        auto specularPath = specularMapPath_;
         if (albedoPath.empty())
         {
             const char* basePath = SDL_GetBasePath();
@@ -70,19 +73,25 @@ namespace Eugenix
             albedoPath = assets / "checker.png";
             if (normalPath.empty())
                 normalPath = assets / "checker_normal.png";
+            if (specularPath.empty())
+                specularPath = assets / "checker_specular.png";
         }
 
         const auto albedo = LoadImage(albedoPath);
         const auto normals =
             normalPath.empty() ? ImageData{{1, 1}, {128, 128, 255, 255}} : LoadImage(normalPath);
-        const auto maxMipLevels =
-            std::max(RHI::GetMipLevelCount(albedo.extent), RHI::GetMipLevelCount(normals.extent));
+        const auto specular = specularPath.empty() ? ImageData{{1, 1}, {255, 255, 255, 255}}
+                                                   : LoadImage(specularPath);
+        const auto maxMipLevels = std::max({RHI::GetMipLevelCount(albedo.extent),
+                                            RHI::GetMipLevelCount(normals.extent),
+                                            RHI::GetMipLevelCount(specular.extent)});
         sampler_ = context_.device->CreateSampler({.addressMode = RHI::AddressMode::ClampToEdge,
                                                    .mipFilter = RHI::Filter::Linear,
                                                    .maxLod = static_cast<float>(maxMipLevels - 1)});
         textureLayout_ = context_.device->CreateBindingLayout({0});
         albedo_ = PrepareTexture(albedo, RHI::Format::RGBA8_SRGB, "Cube albedo");
         normalMap_ = PrepareTexture(normals, RHI::Format::RGBA8_UNorm, "Cube normal map");
+        specularMap_ = PrepareTexture(specular, RHI::Format::RGBA8_UNorm, "Cube specular map");
         matrixLayout_ = context_.device->CreateBindingLayout(
             {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Vertex});
         previousFrameTime_ = std::chrono::steady_clock::now();
@@ -143,6 +152,7 @@ namespace Eugenix
         pipeline_.reset();
         frames_.clear();
         matrixLayout_.reset();
+        specularMap_ = {};
         normalMap_ = {};
         albedo_ = {};
         textureLayout_.reset();
@@ -252,6 +262,7 @@ namespace Eugenix
         }
         UploadTexture(commands, albedo_);
         UploadTexture(commands, normalMap_);
+        UploadTexture(commands, specularMap_);
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::Undefined, RHI::ResourceState::RenderTarget});
         commands.Barrier(RHI::TextureBarrier{
@@ -262,6 +273,7 @@ namespace Eugenix
         commands.BindResourceSet(0, *albedo_.bindings);
         commands.BindResourceSet(1, *resources.matrixBindings);
         commands.BindResourceSet(2, *normalMap_.bindings);
+        commands.BindResourceSet(3, *specularMap_.bindings);
         commands.BindVertexBuffer(0, *vertexBuffer_);
         commands.BindIndexBuffer(*indexBuffer_, RHI::IndexType::UInt32);
         commands.DrawIndexed(static_cast<std::uint32_t>(CubeIndices.size()));

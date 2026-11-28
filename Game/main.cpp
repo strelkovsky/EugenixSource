@@ -8,9 +8,9 @@ int main(int argc, char** argv)
 {
     try
     {
-        if (argc > 3)
+        if (argc > 4)
         {
-            std::cerr << "Usage: Eugenix [texture-file [normal-map-file]]\n";
+            std::cerr << "Usage: Eugenix [texture-file [normal-map-file [specular-map-file]]]\n";
             return 1;
         }
 
@@ -20,7 +20,8 @@ int main(int argc, char** argv)
             Eugenix::WindowDesc{.flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN});
         systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>(
             argc >= 2 ? std::filesystem::path(argv[1]) : std::filesystem::path{},
-            argc == 3 ? std::filesystem::path(argv[2]) : std::filesystem::path{});
+            argc >= 3 ? std::filesystem::path(argv[2]) : std::filesystem::path{},
+            argc == 4 ? std::filesystem::path(argv[3]) : std::filesystem::path{});
         return app.Run();
     }
     catch (const std::exception& error)
