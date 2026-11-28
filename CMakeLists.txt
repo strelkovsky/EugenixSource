@@ -39,7 +39,7 @@ if(EUGENIX_BUILD_APP)
     target_link_libraries(EugenixImages PUBLIC EugenixRHI)
 
     find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
-    foreach(SHADER IN ITEMS triangle.vert triangle.frag cube.vert)
+    foreach(SHADER IN ITEMS triangle.vert triangle.frag cube.vert cube.frag)
         string(REPLACE "." "_" SHADER_NAME "${SHADER}")
         set(SPIRV_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER}.spv")
         set(HEADER_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER_NAME}.hpp")

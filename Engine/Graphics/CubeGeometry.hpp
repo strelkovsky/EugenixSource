@@ -9,7 +9,7 @@ namespace Eugenix
     struct CubeVertex
     {
         std::array<float, 3> position;
-        std::array<float, 3> color;
+        std::array<float, 3> normal;
         std::array<float, 2> uv;
     };
 
@@ -25,13 +25,19 @@ namespace Eugenix
             {1, 1, 1},
             {-1, 1, 1},
         }};
-        constexpr std::array<std::array<std::size_t, 4>, 6> faces = {{
-            {7, 6, 5, 4},
-            {2, 3, 0, 1},
-            {6, 2, 1, 5},
-            {3, 7, 4, 0},
-            {3, 2, 6, 7},
-            {4, 5, 1, 0},
+        struct Face
+        {
+            std::array<std::size_t, 4> corners;
+            std::array<float, 3> normal;
+        };
+
+        constexpr std::array<Face, 6> faces = {{
+            {{7, 6, 5, 4}, {0, 0, 1}},
+            {{2, 3, 0, 1}, {0, 0, -1}},
+            {{6, 2, 1, 5}, {1, 0, 0}},
+            {{3, 7, 4, 0}, {-1, 0, 0}},
+            {{3, 2, 6, 7}, {0, 1, 0}},
+            {{4, 5, 1, 0}, {0, -1, 0}},
         }};
         constexpr std::array<std::array<float, 2>, 4> uv = {{
             {0, 0},
@@ -39,15 +45,14 @@ namespace Eugenix
             {1, 1},
             {0, 1},
         }};
-        constexpr std::array brightness = {1.0f, 0.82f, 0.72f, 0.66f, 0.94f, 0.56f};
 
         std::array<CubeVertex, 24> vertices{};
         for (std::size_t face = 0; face < faces.size(); ++face)
         {
-            const float shade = brightness[face];
+            const auto& side = faces[face];
             for (std::size_t corner = 0; corner < uv.size(); ++corner)
                 vertices[face * 4 + corner] = {
-                    corners[faces[face][corner]], {shade, shade, shade}, uv[corner]};
+                    corners[side.corners[corner]], side.normal, uv[corner]};
         }
         return vertices;
     }
@@ -112,7 +117,7 @@ namespace Eugenix
         desc.vertexBindings = {{0, sizeof(CubeVertex), false}};
         desc.vertexAttributes = {
             {0, 0, RHI::Format::RGB32_Float, offsetof(CubeVertex, position)},
-            {1, 0, RHI::Format::RGB32_Float, offsetof(CubeVertex, color)},
+            {1, 0, RHI::Format::RGB32_Float, offsetof(CubeVertex, normal)},
             {2, 0, RHI::Format::RG32_Float, offsetof(CubeVertex, uv)},
         };
         desc.bindingLayouts = {&texture, &matrices};

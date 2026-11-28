@@ -5,7 +5,7 @@
 #include "Platform/IPlatform.hpp"
 #include "Platform/SDLPlatform.hpp"
 #include "cube_vert.hpp"
-#include "triangle_frag.hpp"
+#include "cube_frag.hpp"
 #include <stdexcept>
 #include <cstring>
 #include <string>
@@ -27,7 +27,7 @@ namespace Eugenix
         vertexShader_ =
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::cube_vert});
         fragmentShader_ =
-            context_.device->CreateShader({RHI::ShaderStage::Fragment, Shaders::triangle_frag});
+            context_.device->CreateShader({RHI::ShaderStage::Fragment, Shaders::cube_frag});
         vertexBuffer_ =
             context_.device->CreateBuffer({sizeof(CubeVertices),
                                            RHI::BufferUsage::Vertex | RHI::BufferUsage::TransferDst,
