@@ -99,7 +99,8 @@ namespace Eugenix
                                                           RHI::Shader& fragment,
                                                           RHI::Format format,
                                                           RHI::BindingLayout& sampledTexture,
-                                                          RHI::BindingLayout& object)
+                                                          RHI::BindingLayout& object,
+                                                          RHI::BindingLayout& materialAndShadow)
     {
         RHI::GraphicsPipelineDesc desc;
         desc.vertexShader = &vertex;
@@ -113,7 +114,20 @@ namespace Eugenix
             {2, 0, RHI::Format::RG32_Float, offsetof(CubeVertex, uv)},
             {3, 0, RHI::Format::RGBA32_Float, offsetof(CubeVertex, tangent)},
         };
-        desc.bindingLayouts = {&sampledTexture, &object, &sampledTexture, &sampledTexture};
+        desc.bindingLayouts = {&sampledTexture, &object, &sampledTexture, &materialAndShadow};
+        return desc;
+    }
+    inline RHI::GraphicsPipelineDesc MakeShadowPipelineDesc(RHI::Shader& vertex,
+                                                            RHI::BindingLayout& object)
+    {
+        RHI::GraphicsPipelineDesc desc;
+        desc.vertexShader = &vertex;
+        desc.depthFormat = RHI::Format::D32_Float;
+        desc.vertexBindings = {{0, sizeof(CubeVertex), false}};
+        desc.vertexAttributes = {
+            {0, 0, RHI::Format::RGB32_Float, offsetof(CubeVertex, position)},
+        };
+        desc.bindingLayouts = {&object};
         return desc;
     }
 } // namespace Eugenix

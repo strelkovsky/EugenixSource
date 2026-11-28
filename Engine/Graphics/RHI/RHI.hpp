@@ -196,16 +196,23 @@ namespace Eugenix::RHI
         UniformBuffer
     };
 
-    // Each set contains one descriptor, at the specified binding.
+    // Each set contains one binding. Sampled textures may form a fixed-size array.
     struct BindingLayoutDesc
     {
         std::uint32_t binding = 0;
         BindingType type = BindingType::CombinedImageSampler;
         ShaderStage stage = ShaderStage::Fragment;
+        std::uint32_t descriptorCount = 1;
     };
 
     class BindingLayout : public Resource
     {
+    };
+
+    struct SampledTextureBinding
+    {
+        Texture* texture = nullptr;
+        Sampler* sampler = nullptr;
     };
 
     // Use the exact layout supplied to the pipeline. The layout selects which
@@ -218,6 +225,8 @@ namespace Eugenix::RHI
         Buffer* buffer = nullptr;
         std::uint64_t bufferOffset = 0;
         std::uint64_t bufferRange = 0; // Zero covers the rest of the buffer.
+        // Use this instead of texture/sampler for a sampled texture array.
+        std::span<const SampledTextureBinding> sampledTextures{};
     };
 
     class BindingSet : public Resource
@@ -296,6 +305,7 @@ namespace Eugenix::RHI
     {
         Texture* texture = nullptr;
         float clearDepth = 1.0f;
+        bool store = false;
     };
 
     class CommandList
@@ -303,8 +313,9 @@ namespace Eugenix::RHI
     public:
         virtual ~CommandList() = default;
         // Attachments must be in RenderTarget and DepthWrite respectively.
-        // Depth contents are cleared at begin and discarded at end.
+        // Depth contents are cleared at begin and kept only if requested.
         virtual void BeginRendering(Texture&, ClearColor, DepthAttachment depth = {}) = 0;
+        virtual void BeginDepthRendering(DepthAttachment depth) = 0;
         virtual void EndRendering() = 0;
         virtual void SetViewportAndScissor(Extent2D extent) = 0;
         virtual void BindPipeline(GraphicsPipeline&) = 0;

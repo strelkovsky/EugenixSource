@@ -7,6 +7,8 @@
 #include "Platform/SDLPlatform.hpp"
 #include "cube_vert.hpp"
 #include "cube_frag.hpp"
+#include "shadow_vert.hpp"
+#include <array>
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -175,6 +177,17 @@ namespace Eugenix
             PrepareTexture(reflection, RHI::Format::RGBA8_UNorm, "Cube reflection maps");
         objectLayout_ = context_.device->CreateBindingLayout(
             {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Vertex});
+        materialAndShadowLayout_ = context_.device->CreateBindingLayout({.descriptorCount = 2});
+        shadowSampler_ = context_.device->CreateSampler(
+            {RHI::Filter::Nearest, RHI::Filter::Nearest, RHI::AddressMode::ClampToEdge});
+        albedoBindings_ = context_.device->CreateBindingSet(
+            {textureLayout_.get(), albedo_.texture.get(), sampler_.get()});
+        normalBindings_ = context_.device->CreateBindingSet(
+            {textureLayout_.get(), normalMap_.texture.get(), sampler_.get()});
+        const auto shadowShader =
+            context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::shadow_vert});
+        shadowPipeline_ = context_.device->CreateGraphicsPipeline(
+            MakeShadowPipelineDesc(*shadowShader, *objectLayout_));
         previousFrameTime_ = std::chrono::steady_clock::now();
         animationSeconds_ = 0.0f;
         cameraYaw_ = DemoCameraYaw;
@@ -200,8 +213,6 @@ namespace Eugenix
         std::memcpy(sampled.staging->Map(), image.pixels.data(), image.pixels.size());
         sampled.staging->Flush(0, image.pixels.size());
         sampled.staging->Unmap();
-        sampled.bindings = context_.device->CreateBindingSet(
-            {textureLayout_.get(), sampled.texture.get(), sampler_.get()});
         return sampled;
     }
 
@@ -231,12 +242,17 @@ namespace Eugenix
             }
         }
         pipeline_.reset();
+        shadowPipeline_.reset();
         frames_.clear();
+        normalBindings_.reset();
+        albedoBindings_.reset();
+        materialAndShadowLayout_.reset();
         objectLayout_.reset();
         reflectionMap_ = {};
         normalMap_ = {};
         albedo_ = {};
         textureLayout_.reset();
+        shadowSampler_.reset();
         sampler_.reset();
         vertexStaging_.reset();
         vertexBuffer_.reset();
@@ -289,8 +305,13 @@ namespace Eugenix
         {
             if (pipeline_)
                 context_.device->WaitIdle();
-            pipeline_ = context_.device->CreateGraphicsPipeline(MakeCubePipelineDesc(
-                *vertexShader_, *fragmentShader_, format, *textureLayout_, *objectLayout_));
+            pipeline_ = context_.device->CreateGraphicsPipeline(
+                MakeCubePipelineDesc(*vertexShader_,
+                                     *fragmentShader_,
+                                     format,
+                                     *textureLayout_,
+                                     *objectLayout_,
+                                     *materialAndShadowLayout_));
             pipelineFormat_ = format;
         }
         const auto extent = target.GetDesc().extent;
@@ -307,6 +328,24 @@ namespace Eugenix
             object.bindings = context_.device->CreateBindingSet(
                 {.layout = objectLayout_.get(), .buffer = object.uniforms.get()});
             resources.objects.push_back(std::move(object));
+        }
+
+        auto shadowBefore = RHI::ResourceState::ShaderResource;
+        if (!resources.shadowDepth)
+        {
+            auto shadowDepth = context_.device->CreateTexture(
+                {.extent = DemoShadowExtent,
+                 .format = RHI::Format::D32_Float,
+                 .debugName = "Directional light shadow map",
+                 .usage = RHI::TextureUsage::DepthAttachment | RHI::TextureUsage::Sampled});
+            const std::array<RHI::SampledTextureBinding, 2> textures{{
+                {reflectionMap_.texture.get(), sampler_.get()},
+                {shadowDepth.get(), shadowSampler_.get()},
+            }};
+            resources.materialAndShadow = context_.device->CreateBindingSet(
+                {.layout = materialAndShadowLayout_.get(), .sampledTextures = textures});
+            resources.shadowDepth = std::move(shadowDepth);
+            shadowBefore = RHI::ResourceState::Undefined;
         }
 
         auto depthBefore = RHI::ResourceState::DepthWrite;
@@ -351,6 +390,28 @@ namespace Eugenix
         UploadTexture(commands, albedo_);
         UploadTexture(commands, normalMap_);
         UploadTexture(commands, reflectionMap_);
+        const auto drawScene = [&](std::uint32_t objectSet)
+        {
+            commands.BindVertexBuffer(0, *vertexBuffer_);
+            commands.BindIndexBuffer(*indexBuffer_, RHI::IndexType::UInt32);
+            for (const auto& object : resources.objects)
+            {
+                commands.BindResourceSet(objectSet, *object.bindings);
+                commands.DrawIndexed(static_cast<std::uint32_t>(CubeIndices.size()));
+            }
+        };
+
+        commands.Barrier(RHI::TextureBarrier{
+            resources.shadowDepth.get(), shadowBefore, RHI::ResourceState::DepthWrite});
+        commands.BeginDepthRendering({.texture = resources.shadowDepth.get(), .store = true});
+        commands.SetViewportAndScissor(DemoShadowExtent);
+        commands.BindPipeline(*shadowPipeline_);
+        drawScene(0);
+        commands.EndRendering();
+        commands.Barrier(RHI::TextureBarrier{resources.shadowDepth.get(),
+                                             RHI::ResourceState::DepthWrite,
+                                             RHI::ResourceState::ShaderResource});
+
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::Undefined, RHI::ResourceState::RenderTarget});
         commands.Barrier(RHI::TextureBarrier{
@@ -358,16 +419,10 @@ namespace Eugenix
         commands.BeginRendering(target, {0.04f, 0.10f, 0.18f, 1.0f}, {resources.depth.get()});
         commands.SetViewportAndScissor(extent);
         commands.BindPipeline(*pipeline_);
-        commands.BindResourceSet(0, *albedo_.bindings);
-        commands.BindResourceSet(2, *normalMap_.bindings);
-        commands.BindResourceSet(3, *reflectionMap_.bindings);
-        commands.BindVertexBuffer(0, *vertexBuffer_);
-        commands.BindIndexBuffer(*indexBuffer_, RHI::IndexType::UInt32);
-        for (const auto& object : resources.objects)
-        {
-            commands.BindResourceSet(1, *object.bindings);
-            commands.DrawIndexed(static_cast<std::uint32_t>(CubeIndices.size()));
-        }
+        commands.BindResourceSet(0, *albedoBindings_);
+        commands.BindResourceSet(2, *normalBindings_);
+        commands.BindResourceSet(3, *resources.materialAndShadow);
+        drawScene(1);
         commands.EndRendering();
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::RenderTarget, RHI::ResourceState::Present});

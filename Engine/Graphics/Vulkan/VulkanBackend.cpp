@@ -264,6 +264,7 @@ namespace Eugenix::Vulkan
             VkDevice device;
             VkDescriptorSetLayout layout = VK_NULL_HANDLE;
             std::uint32_t binding = 0;
+            std::uint32_t descriptorCount = 1;
             VkDescriptorType type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         };
 
@@ -291,8 +292,8 @@ namespace Eugenix::Vulkan
             VkDescriptorPool pool = VK_NULL_HANDLE;
             VkDescriptorSet set = VK_NULL_HANDLE;
             std::shared_ptr<VulkanBindingLayoutStorage> layout;
-            std::shared_ptr<VulkanTextureStorage> texture;
-            std::shared_ptr<VulkanSamplerStorage> sampler;
+            std::vector<std::shared_ptr<VulkanTextureStorage>> textures;
+            std::vector<std::shared_ptr<VulkanSamplerStorage>> samplers;
             std::shared_ptr<VulkanBufferStorage> uniformBuffer;
         };
 
@@ -573,41 +574,69 @@ namespace Eugenix::Vulkan
                                 RHI::DepthAttachment depth) override
             {
                 auto* texture = dynamic_cast<VulkanTexture*>(&target);
-                if (!texture || texture->device != device || texture->storage || rendering)
-                    throw std::runtime_error("Invalid Vulkan color attachment or rendering state");
-                VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-                attachment.imageView = texture->view;
-                attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-                attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-                attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-                attachment.clearValue.color = {{color.r, color.g, color.b, color.a}};
+                if (!texture || texture->device != device || texture->storage)
+                    throw std::invalid_argument("Invalid Vulkan color attachment");
+                BeginRenderingAttachments(texture, color, depth);
+            }
+
+            void BeginDepthRendering(RHI::DepthAttachment depth) override
+            {
+                if (!depth.texture)
+                    throw std::invalid_argument("A depth-only pass requires a depth attachment");
+                BeginRenderingAttachments(nullptr, {}, depth);
+            }
+
+            void BeginRenderingAttachments(VulkanTexture* colorTexture,
+                                           RHI::ClearColor color,
+                                           RHI::DepthAttachment depth)
+            {
+                if (rendering)
+                    throw std::logic_error("Rendering has already begun");
+
                 VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
-                info.renderArea.extent = {texture->desc.extent.width, texture->desc.extent.height};
                 info.layerCount = 1;
-                info.colorAttachmentCount = 1;
-                info.pColorAttachments = &attachment;
+                VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                if (colorTexture)
+                {
+                    attachment.imageView = colorTexture->view;
+                    attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                    attachment.clearValue.color = {{color.r, color.g, color.b, color.a}};
+                    info.renderArea.extent = {colorTexture->desc.extent.width,
+                                              colorTexture->desc.extent.height};
+                    info.colorAttachmentCount = 1;
+                    info.pColorAttachments = &attachment;
+                }
+
                 VkRenderingAttachmentInfo depthInfo{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
                 depthAttachmentFormat = RHI::Format::Undefined;
                 if (depth.texture)
                 {
                     auto* depthTexture = dynamic_cast<VulkanTexture*>(depth.texture);
                     if (!depthTexture || depthTexture->device != device || !depthTexture->storage ||
-                        depthTexture->desc.usage != RHI::TextureUsage::DepthAttachment ||
-                        depthTexture->desc.extent.width != texture->desc.extent.width ||
-                        depthTexture->desc.extent.height != texture->desc.extent.height ||
+                        depthTexture->desc.format != RHI::Format::D32_Float ||
                         !(depth.clearDepth >= 0 && depth.clearDepth <= 1))
                         throw std::invalid_argument("Invalid Vulkan depth attachment");
+                    const auto extent = depthTexture->desc.extent;
+                    if (colorTexture && (extent.width != colorTexture->desc.extent.width ||
+                                         extent.height != colorTexture->desc.extent.height))
+                        throw std::invalid_argument(
+                            "Color and depth attachments must have the same extent");
+                    info.renderArea.extent = {extent.width, extent.height};
                     depthInfo.imageView = depthTexture->view;
                     depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
                     depthInfo.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-                    depthInfo.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                    depthInfo.storeOp = depth.store ? VK_ATTACHMENT_STORE_OP_STORE
+                                                    : VK_ATTACHMENT_STORE_OP_DONT_CARE;
                     depthInfo.clearValue.depthStencil = {depth.clearDepth, 0};
                     retainedResources.push_back(depthTexture->storage);
                     depthAttachmentFormat = depthTexture->desc.format;
                     info.pDepthAttachment = &depthInfo;
                 }
                 vkCmdBeginRendering(buffer, &info);
-                attachmentFormat = texture->desc.format;
+                attachmentFormat =
+                    colorTexture ? colorTexture->desc.format : RHI::Format::Undefined;
                 pipelineBound = false;
                 viewportSet = false;
                 indexBufferBound = false;
@@ -1133,15 +1162,14 @@ namespace Eugenix::Vulkan
             else
                 throw std::invalid_argument("Unsupported texture format");
             const bool depth = desc.format == RHI::Format::D32_Float;
-            const bool depthUsage =
-                (static_cast<std::uint32_t>(desc.usage) &
-                 static_cast<std::uint32_t>(RHI::TextureUsage::DepthAttachment)) != 0;
-            if (depth != depthUsage ||
-                (depth &&
-                 (desc.usage != RHI::TextureUsage::DepthAttachment || desc.mipLevels != 1)))
-                throw std::invalid_argument(
-                    "Depth textures require D32_Float, depth-only usage and one mip");
             const auto bits = static_cast<std::uint32_t>(desc.usage);
+            const bool depthUsage =
+                (bits & static_cast<std::uint32_t>(RHI::TextureUsage::DepthAttachment)) != 0;
+            constexpr auto allowedDepthUsage = static_cast<std::uint32_t>(
+                RHI::TextureUsage::DepthAttachment | RHI::TextureUsage::Sampled);
+            if (depth != depthUsage ||
+                (depth && ((bits & ~allowedDepthUsage) || desc.mipLevels != 1)))
+                throw std::invalid_argument("Depth textures require D32_Float and one mip");
             constexpr auto known = static_cast<std::uint32_t>(RHI::TextureUsage::Sampled) |
                                    static_cast<std::uint32_t>(RHI::TextureUsage::TransferDst) |
                                    static_cast<std::uint32_t>(RHI::TextureUsage::TransferSrc) |
@@ -1313,13 +1341,28 @@ namespace Eugenix::Vulkan
                 stage != VK_SHADER_STAGE_FRAGMENT_BIT)
                 throw std::invalid_argument("Sampled textures are currently fragment-only");
 
+            if (!desc.descriptorCount ||
+                (type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && desc.descriptorCount != 1))
+                throw std::invalid_argument("Unsupported descriptor count");
+            if (desc.descriptorCount > 1)
+            {
+                VkPhysicalDeviceProperties properties{};
+                vkGetPhysicalDeviceProperties(physical_, &properties);
+                const auto& limits = properties.limits;
+                if (desc.descriptorCount > std::min({limits.maxPerStageDescriptorSamplers,
+                                                     limits.maxPerStageDescriptorSampledImages,
+                                                     limits.maxDescriptorSetSamplers,
+                                                     limits.maxDescriptorSetSampledImages}))
+                    throw std::invalid_argument("Too many sampled textures in one binding");
+            }
             auto layout = std::make_unique<VulkanBindingLayout>(device_);
             layout->storage->binding = desc.binding;
+            layout->storage->descriptorCount = desc.descriptorCount;
             layout->storage->type = type;
             VkDescriptorSetLayoutBinding item{};
             item.binding = desc.binding;
             item.descriptorType = type;
-            item.descriptorCount = 1;
+            item.descriptorCount = desc.descriptorCount;
             item.stageFlags = stage;
             VkDescriptorSetLayoutCreateInfo info{
                 VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -1341,13 +1384,15 @@ namespace Eugenix::Vulkan
             auto& storage = *result->storage;
             storage.layout = layout->storage;
             const auto type = storage.layout->type;
-            VkDescriptorImageInfo image{};
+            const auto count = storage.layout->descriptorCount;
+            std::vector<VkDescriptorImageInfo> images;
             VkDescriptorBufferInfo buffer{};
 
             if (type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
             {
                 auto* uniform = dynamic_cast<VulkanBuffer*>(desc.buffer);
                 if (!uniform || uniform->device != device_ || desc.texture || desc.sampler ||
+                    !desc.sampledTextures.empty() ||
                     !(static_cast<std::uint32_t>(uniform->GetDesc().usage) &
                       static_cast<std::uint32_t>(RHI::BufferUsage::Uniform)) ||
                     desc.bufferOffset >= uniform->GetDesc().size)
@@ -1366,34 +1411,46 @@ namespace Eugenix::Vulkan
             }
             else
             {
-                auto* texture = dynamic_cast<VulkanTexture*>(desc.texture);
-                auto* sampler = dynamic_cast<VulkanSampler*>(desc.sampler);
-                if (!texture || !texture->storage || !sampler || desc.buffer || desc.bufferOffset ||
-                    desc.bufferRange || texture->device != device_ ||
-                    sampler->storage->device != device_ ||
-                    !(static_cast<std::uint32_t>(texture->desc.usage) &
-                      static_cast<std::uint32_t>(RHI::TextureUsage::Sampled)))
+                const RHI::SampledTextureBinding single{desc.texture, desc.sampler};
+                const auto bindings = desc.sampledTextures.empty()
+                                          ? std::span<const RHI::SampledTextureBinding>(&single, 1)
+                                          : desc.sampledTextures;
+                if (bindings.size() != count || desc.buffer || desc.bufferOffset ||
+                    desc.bufferRange ||
+                    (!desc.sampledTextures.empty() && (desc.texture || desc.sampler)))
                     throw std::invalid_argument("Invalid sampled texture binding set");
-                if (sampler->storage->linear)
-                {
-                    VkFormatProperties props{};
-                    const auto format = texture->desc.format == RHI::Format::RGBA8_SRGB
-                                            ? VK_FORMAT_R8G8B8A8_SRGB
-                                            : VK_FORMAT_R8G8B8A8_UNORM;
-                    vkGetPhysicalDeviceFormatProperties(physical_, format, &props);
-                    if (!(props.optimalTilingFeatures &
-                          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
-                        throw std::invalid_argument(
-                            "Texture format does not support linear filtering");
-                }
 
-                storage.texture = texture->storage;
-                storage.sampler = sampler->storage;
-                image = {storage.sampler->sampler,
-                         storage.texture->view,
-                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                for (const auto& binding : bindings)
+                {
+                    auto* texture = dynamic_cast<VulkanTexture*>(binding.texture);
+                    auto* sampler = dynamic_cast<VulkanSampler*>(binding.sampler);
+                    if (!texture || !texture->storage || !sampler || texture->device != device_ ||
+                        sampler->storage->device != device_ ||
+                        !(static_cast<std::uint32_t>(texture->desc.usage) &
+                          static_cast<std::uint32_t>(RHI::TextureUsage::Sampled)))
+                        throw std::invalid_argument("Invalid sampled texture binding");
+                    if (sampler->storage->linear)
+                    {
+                        VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+                        if (texture->desc.format == RHI::Format::RGBA8_SRGB)
+                            format = VK_FORMAT_R8G8B8A8_SRGB;
+                        else if (texture->desc.format == RHI::Format::D32_Float)
+                            format = VK_FORMAT_D32_SFLOAT;
+                        VkFormatProperties props{};
+                        vkGetPhysicalDeviceFormatProperties(physical_, format, &props);
+                        if (!(props.optimalTilingFeatures &
+                              VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+                            throw std::invalid_argument(
+                                "Texture format does not support linear filtering");
+                    }
+                    storage.textures.push_back(texture->storage);
+                    storage.samplers.push_back(sampler->storage);
+                    images.push_back({sampler->storage->sampler,
+                                      texture->storage->view,
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+                }
             }
-            VkDescriptorPoolSize size{type, 1};
+            VkDescriptorPoolSize size{type, count};
             VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
             pool.maxSets = 1;
             pool.poolSizeCount = 1;
@@ -1409,12 +1466,12 @@ namespace Eugenix::Vulkan
             VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             write.dstSet = storage.set;
             write.dstBinding = storage.layout->binding;
-            write.descriptorCount = 1;
+            write.descriptorCount = count;
             write.descriptorType = type;
             if (type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
                 write.pBufferInfo = &buffer;
             else
-                write.pImageInfo = &image;
+                write.pImageInfo = images.data();
             vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
             return result;
         }
@@ -1444,14 +1501,19 @@ namespace Eugenix::Vulkan
         {
             auto* vertex = dynamic_cast<VulkanShader*>(desc.vertexShader);
             auto* fragment = dynamic_cast<VulkanShader*>(desc.fragmentShader);
-            if (!vertex || !fragment || vertex->device != device_ || fragment->device != device_ ||
-                vertex->stage != RHI::ShaderStage::Vertex ||
-                fragment->stage != RHI::ShaderStage::Fragment)
-                throw std::invalid_argument(
-                    "Pipeline requires Vulkan vertex and fragment shaders from this device");
+            const bool colorEnabled = desc.colorFormat != RHI::Format::Undefined;
+            if (!vertex || vertex->device != device_ || vertex->stage != RHI::ShaderStage::Vertex ||
+                (colorEnabled && !fragment) ||
+                (desc.fragmentShader && (!fragment || fragment->device != device_ ||
+                                         fragment->stage != RHI::ShaderStage::Fragment)))
+                throw std::invalid_argument("Invalid shader stages for graphics pipeline");
+            if (!colorEnabled && desc.depthFormat == RHI::Format::Undefined)
+                throw std::invalid_argument("Graphics pipeline requires a color or depth format");
             VkFormat colorFormat = VK_FORMAT_UNDEFINED;
             switch (desc.colorFormat)
             {
+            case RHI::Format::Undefined:
+                break;
             case RHI::Format::RGBA8_UNorm:
                 colorFormat = VK_FORMAT_R8G8B8A8_UNORM;
                 break;
@@ -1499,7 +1561,7 @@ namespace Eugenix::Vulkan
             stages[0].pName = "main";
             stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
             stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-            stages[1].module = fragment->module;
+            stages[1].module = fragment ? fragment->module : VK_NULL_HANDLE;
             stages[1].pName = "main";
             VkPhysicalDeviceProperties properties{};
             vkGetPhysicalDeviceProperties(physical_, &properties);
@@ -1584,8 +1646,8 @@ namespace Eugenix::Vulkan
                                    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
             VkPipelineColorBlendStateCreateInfo blend{
                 VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-            blend.attachmentCount = 1;
-            blend.pAttachments = &color;
+            blend.attachmentCount = colorEnabled ? 1 : 0;
+            blend.pAttachments = colorEnabled ? &color : nullptr;
             const VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT,
                                                     VK_DYNAMIC_STATE_SCISSOR};
             VkPipelineDynamicStateCreateInfo dynamic{
@@ -1594,8 +1656,8 @@ namespace Eugenix::Vulkan
             dynamic.pDynamicStates = dynamicStates;
             VkPipelineRenderingCreateInfo rendering{
                 VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-            rendering.colorAttachmentCount = 1;
-            rendering.pColorAttachmentFormats = &colorFormat;
+            rendering.colorAttachmentCount = colorEnabled ? 1 : 0;
+            rendering.pColorAttachmentFormats = colorEnabled ? &colorFormat : nullptr;
             rendering.depthAttachmentFormat =
                 depthEnabled ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_UNDEFINED;
 
@@ -1606,7 +1668,7 @@ namespace Eugenix::Vulkan
             depth.depthCompareOp = VK_COMPARE_OP_LESS;
             VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
             info.pNext = &rendering;
-            info.stageCount = 2;
+            info.stageCount = fragment ? 2 : 1;
             info.pStages = stages;
             info.pVertexInputState = &vertexInput;
             info.pInputAssemblyState = &assembly;

@@ -33,6 +33,8 @@ namespace Eugenix
         struct FrameResources
         {
             std::unique_ptr<RHI::Texture> depth;
+            std::unique_ptr<RHI::Texture> shadowDepth;
+            std::unique_ptr<RHI::BindingSet> materialAndShadow;
             std::vector<ObjectResources> objects;
         };
 
@@ -40,7 +42,6 @@ namespace Eugenix
         {
             std::unique_ptr<RHI::Texture> texture;
             std::unique_ptr<RHI::Buffer> staging;
-            std::unique_ptr<RHI::BindingSet> bindings;
         };
 
         SampledTexture PrepareTexture(const ImageData& image, RHI::Format format, const char* name);
@@ -56,6 +57,7 @@ namespace Eugenix
         std::unique_ptr<RHI::Shader> vertexShader_;
         std::unique_ptr<RHI::Shader> fragmentShader_;
         std::unique_ptr<RHI::GraphicsPipeline> pipeline_;
+        std::unique_ptr<RHI::GraphicsPipeline> shadowPipeline_;
         std::unique_ptr<RHI::Buffer> vertexBuffer_;
         std::unique_ptr<RHI::Buffer> vertexStaging_;
         std::unique_ptr<RHI::Buffer> indexBuffer_;
@@ -64,7 +66,11 @@ namespace Eugenix
         SampledTexture normalMap_;
         SampledTexture reflectionMap_;
         std::unique_ptr<RHI::Sampler> sampler_;
+        std::unique_ptr<RHI::Sampler> shadowSampler_;
         std::unique_ptr<RHI::BindingLayout> textureLayout_;
+        std::unique_ptr<RHI::BindingLayout> materialAndShadowLayout_;
+        std::unique_ptr<RHI::BindingSet> albedoBindings_;
+        std::unique_ptr<RHI::BindingSet> normalBindings_;
         std::unique_ptr<RHI::BindingLayout> objectLayout_;
         std::vector<FrameResources> frames_;
         std::chrono::steady_clock::time_point previousFrameTime_;

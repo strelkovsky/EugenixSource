@@ -13,20 +13,26 @@ layout(location = 2) out vec3 viewPosition;
 layout(location = 3) flat out vec3 viewLightDirection;
 layout(location = 4) flat out vec4 viewTangent;
 layout(location = 5) flat out vec3 materialTint;
+layout(location = 6) out vec4 lightClipPosition;
 
 layout(std140, set = 1, binding = 0) uniform SceneObject
 {
     mat4 model;
     mat4 view;
     mat4 projection;
+    mat4 lightViewProjection;
+    vec4 lightDirection;
     // RGB задаёт оттенок объекта, W — число повторений текстуры.
     vec4 surface;
 } object;
 
 void main()
 {
-    vec4 point = object.view * object.model * vec4(position, 1.0);
+    vec4 worldPoint = object.model * vec4(position, 1.0);
+    vec4 point = object.view * worldPoint;
     gl_Position = object.projection * point;
+    // Передаём положение в координатах света для сравнения с картой теней.
+    lightClipPosition = object.lightViewProjection * worldPoint;
 
     mat3 viewRotation = mat3(object.view);
     mat3 modelView = viewRotation * mat3(object.model);
@@ -36,7 +42,7 @@ void main()
     viewTangent = vec4(modelView * tangent.xyz, tangent.w);
     viewPosition = point.xyz;
     // Переводим направление неподвижного света из мировых координат в координаты камеры.
-    viewLightDirection = viewRotation * normalize(vec3(-0.60, 0.85, 0.55));
+    viewLightDirection = viewRotation * normalize(object.lightDirection.xyz);
     textureCoordinate = uv * object.surface.w;
     materialTint = object.surface.rgb;
 }

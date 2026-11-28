@@ -32,6 +32,46 @@ namespace Eugenix
     inline constexpr float DemoCameraYaw = 0.16f;
     inline constexpr float DemoCameraPitch = 0.38f;
 
+    inline constexpr RHI::Extent2D DemoShadowExtent{2048, 2048};
+    inline constexpr std::array<float, 4> DemoLightDirection{-0.52f, 1.10f, 0.22f, 0.0f};
+
+    inline const std::array<float, 16> DemoLightViewProjection = []
+    {
+        const auto& [x, y, z, unused] = DemoLightDirection;
+        const float length = std::sqrt(x * x + y * y + z * z);
+        const float horizontal = std::sqrt(x * x + z * z);
+        const std::array<float, 3> back{x / length, y / length, z / length};
+        const std::array<float, 3> right{z / horizontal, 0.0f, -x / horizontal};
+        const std::array<float, 3> up{
+            back[1] * right[2], back[2] * right[0] - back[0] * right[2], -back[1] * right[0]};
+
+        // The orthographic volume encloses the floor and every rotating pose.
+        constexpr float halfWidth = 5.6f;
+        constexpr float halfHeight = 5.1f;
+        constexpr float distance = 10.0f;
+        constexpr float nearPlane = 4.0f;
+        constexpr float farPlane = 16.0f;
+        constexpr float depthScale = 1.0f / (nearPlane - farPlane);
+        return std::array<float, 16>{
+            right[0] / halfWidth,
+            -up[0] / halfHeight,
+            back[0] * depthScale,
+            0,
+            right[1] / halfWidth,
+            -up[1] / halfHeight,
+            back[1] * depthScale,
+            0,
+            right[2] / halfWidth,
+            -up[2] / halfHeight,
+            back[2] * depthScale,
+            0,
+            0,
+            0,
+            (nearPlane - distance) * depthScale,
+            1,
+        };
+    }();
+
     struct SceneCamera
     {
         std::array<float, 16> view;
@@ -44,13 +84,17 @@ namespace Eugenix
         std::array<float, 16> model;
         std::array<float, 16> view;
         std::array<float, 16> projection;
+        std::array<float, 16> lightViewProjection;
+        std::array<float, 4> lightDirection;
         std::array<float, 4> surface; // RGB tint and UV scale.
     };
 
     static_assert(offsetof(SceneUniforms, view) == 64);
     static_assert(offsetof(SceneUniforms, projection) == 128);
-    static_assert(offsetof(SceneUniforms, surface) == 192);
-    static_assert(sizeof(SceneUniforms) == 208);
+    static_assert(offsetof(SceneUniforms, lightViewProjection) == 192);
+    static_assert(offsetof(SceneUniforms, lightDirection) == 256);
+    static_assert(offsetof(SceneUniforms, surface) == 272);
+    static_assert(sizeof(SceneUniforms) == 288);
 
     inline SceneCamera MakeDemoCamera(RHI::Extent2D extent, float yaw, float pitch)
     {
@@ -117,6 +161,8 @@ namespace Eugenix
              1},
             camera.view,
             camera.projection,
+            DemoLightViewProjection,
+            DemoLightDirection,
             {box.tint[0], box.tint[1], box.tint[2], box.uvScale},
         };
     }
