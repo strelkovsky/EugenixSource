@@ -11,6 +11,7 @@ namespace Eugenix
         std::array<float, 3> position;
         std::array<float, 3> normal;
         std::array<float, 2> uv;
+        std::array<float, 4> tangent;
     };
 
     constexpr auto MakeCubeVertices()
@@ -50,9 +51,32 @@ namespace Eugenix
         for (std::size_t face = 0; face < faces.size(); ++face)
         {
             const auto& side = faces[face];
+            const auto& origin = corners[side.corners[0]];
+            const auto& uCorner = corners[side.corners[1]];
+            const auto& vCorner = corners[side.corners[3]];
+            // UV spans [0, 1] along these two edges, each two units long.
+            const std::array<float, 3> tangent = {
+                (uCorner[0] - origin[0]) * 0.5f,
+                (uCorner[1] - origin[1]) * 0.5f,
+                (uCorner[2] - origin[2]) * 0.5f,
+            };
+            const auto& n = side.normal;
+            const std::array<float, 3> bitangent = {
+                n[1] * tangent[2] - n[2] * tangent[1],
+                n[2] * tangent[0] - n[0] * tangent[2],
+                n[0] * tangent[1] - n[1] * tangent[0],
+            };
+            const float alignment = bitangent[0] * (vCorner[0] - origin[0]) +
+                                    bitangent[1] * (vCorner[1] - origin[1]) +
+                                    bitangent[2] * (vCorner[2] - origin[2]);
+            const float handedness = alignment < 0.0f ? -1.0f : 1.0f;
             for (std::size_t corner = 0; corner < uv.size(); ++corner)
-                vertices[face * 4 + corner] = {
-                    corners[side.corners[corner]], side.normal, uv[corner]};
+            {
+                vertices[face * 4 + corner] = {corners[side.corners[corner]],
+                                               side.normal,
+                                               uv[corner],
+                                               {tangent[0], tangent[1], tangent[2], handedness}};
+            }
         }
         return vertices;
     }
@@ -129,7 +153,7 @@ namespace Eugenix
     inline RHI::GraphicsPipelineDesc MakeCubePipelineDesc(RHI::Shader& vertex,
                                                           RHI::Shader& fragment,
                                                           RHI::Format format,
-                                                          RHI::BindingLayout& texture,
+                                                          RHI::BindingLayout& sampledTexture,
                                                           RHI::BindingLayout& matrices)
     {
         RHI::GraphicsPipelineDesc desc;
@@ -142,8 +166,9 @@ namespace Eugenix
             {0, 0, RHI::Format::RGB32_Float, offsetof(CubeVertex, position)},
             {1, 0, RHI::Format::RGB32_Float, offsetof(CubeVertex, normal)},
             {2, 0, RHI::Format::RG32_Float, offsetof(CubeVertex, uv)},
+            {3, 0, RHI::Format::RGBA32_Float, offsetof(CubeVertex, tangent)},
         };
-        desc.bindingLayouts = {&texture, &matrices};
+        desc.bindingLayouts = {&sampledTexture, &matrices, &sampledTexture};
         return desc;
     }
 } // namespace Eugenix

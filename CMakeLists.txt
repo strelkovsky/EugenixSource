@@ -60,7 +60,8 @@ if(EUGENIX_BUILD_APP)
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Eugenix>/Assets"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker.png"
-            "$<TARGET_FILE_DIR:Eugenix>/Assets/checker.png"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_normal.png"
+            "$<TARGET_FILE_DIR:Eugenix>/Assets"
         VERBATIM)
     add_dependencies(Eugenix EugenixAssets)
 endif()

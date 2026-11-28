@@ -1543,6 +1543,9 @@ namespace Eugenix::Vulkan
                 case RHI::Format::RGB32_Float:
                     format = VK_FORMAT_R32G32B32_SFLOAT;
                     break;
+                case RHI::Format::RGBA32_Float:
+                    format = VK_FORMAT_R32G32B32A32_SFLOAT;
+                    break;
                 default:
                     throw std::invalid_argument("Unsupported vertex attribute format");
                 }

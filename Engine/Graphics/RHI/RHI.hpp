@@ -28,7 +28,8 @@ namespace Eugenix::RHI
         BGRA8_SRGB,
         RG32_Float,
         RGB32_Float,
-        D32_Float
+        D32_Float,
+        RGBA32_Float
     };
 
     enum class BufferUsage : std::uint32_t

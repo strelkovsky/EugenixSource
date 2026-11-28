@@ -16,8 +16,9 @@
 
 namespace Eugenix
 {
-    VulkanRenderer::VulkanRenderer(std::filesystem::path texturePath)
-        : texturePath_(std::move(texturePath))
+    VulkanRenderer::VulkanRenderer(std::filesystem::path texturePath,
+                                   std::filesystem::path normalMapPath)
+        : texturePath_(std::move(texturePath)), normalMapPath_(std::move(normalMapPath))
     {
     }
 
@@ -55,39 +56,33 @@ namespace Eugenix
         std::memcpy(indexStaging_->Map(), CubeIndices.data(), sizeof(CubeIndices));
         indexStaging_->Flush(0, sizeof(CubeIndices));
         indexStaging_->Unmap();
-        auto path = texturePath_;
-        if (path.empty())
+        auto albedoPath = texturePath_;
+        auto normalPath = normalMapPath_;
+        if (albedoPath.empty())
         {
             const char* basePath = SDL_GetBasePath();
             if (!basePath)
                 throw std::runtime_error(std::string("Cannot locate demo assets: ") +
                                          SDL_GetError());
-            path =
+            const auto assets =
                 std::filesystem::path(std::u8string(basePath, basePath + std::strlen(basePath))) /
-                "Assets" / "checker.png";
+                "Assets";
+            albedoPath = assets / "checker.png";
+            if (normalPath.empty())
+                normalPath = assets / "checker_normal.png";
         }
-        const auto image = LoadImage(path);
-        const auto mipLevels = RHI::GetMipLevelCount(image.extent);
-        texture_ = context_.device->CreateTexture({.extent = image.extent,
-                                                   .format = RHI::Format::RGBA8_SRGB,
-                                                   .debugName = "Cube texture",
-                                                   .usage = RHI::TextureUsage::Sampled |
-                                                            RHI::TextureUsage::TransferSrc |
-                                                            RHI::TextureUsage::TransferDst,
-                                                   .mipLevels = mipLevels});
-        textureStaging_ = context_.device->CreateBuffer({image.pixels.size(),
-                                                         RHI::BufferUsage::TransferSrc,
-                                                         RHI::MemoryUsage::CPUToGPU,
-                                                         "Texture staging"});
-        std::memcpy(textureStaging_->Map(), image.pixels.data(), image.pixels.size());
-        textureStaging_->Flush(0, image.pixels.size());
-        textureStaging_->Unmap();
+
+        const auto albedo = LoadImage(albedoPath);
+        const auto normals =
+            normalPath.empty() ? ImageData{{1, 1}, {128, 128, 255, 255}} : LoadImage(normalPath);
+        const auto maxMipLevels =
+            std::max(RHI::GetMipLevelCount(albedo.extent), RHI::GetMipLevelCount(normals.extent));
         sampler_ = context_.device->CreateSampler({.addressMode = RHI::AddressMode::ClampToEdge,
                                                    .mipFilter = RHI::Filter::Linear,
-                                                   .maxLod = static_cast<float>(mipLevels - 1)});
+                                                   .maxLod = static_cast<float>(maxMipLevels - 1)});
         textureLayout_ = context_.device->CreateBindingLayout({0});
-        textureBindings_ = context_.device->CreateBindingSet(
-            {textureLayout_.get(), texture_.get(), sampler_.get()});
+        albedo_ = PrepareTexture(albedo, RHI::Format::RGBA8_SRGB, "Cube albedo");
+        normalMap_ = PrepareTexture(normals, RHI::Format::RGBA8_UNorm, "Cube normal map");
         matrixLayout_ = context_.device->CreateBindingLayout(
             {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Vertex});
         previousFrameTime_ = std::chrono::steady_clock::now();
@@ -95,6 +90,41 @@ namespace Eugenix
         cameraYaw_ = 0.0f;
         cameraPitch_ = 0.0f;
         return true;
+    }
+
+    VulkanRenderer::SampledTexture
+    VulkanRenderer::PrepareTexture(const ImageData& image, RHI::Format format, const char* name)
+    {
+        SampledTexture sampled;
+        sampled.texture = context_.device->CreateTexture(
+            {.extent = image.extent,
+             .format = format,
+             .debugName = name,
+             .usage = RHI::TextureUsage::Sampled | RHI::TextureUsage::TransferSrc |
+                      RHI::TextureUsage::TransferDst,
+             .mipLevels = RHI::GetMipLevelCount(image.extent)});
+        sampled.staging = context_.device->CreateBuffer({image.pixels.size(),
+                                                         RHI::BufferUsage::TransferSrc,
+                                                         RHI::MemoryUsage::CPUToGPU,
+                                                         std::string(name) + " staging"});
+        std::memcpy(sampled.staging->Map(), image.pixels.data(), image.pixels.size());
+        sampled.staging->Flush(0, image.pixels.size());
+        sampled.staging->Unmap();
+        sampled.bindings = context_.device->CreateBindingSet(
+            {textureLayout_.get(), sampled.texture.get(), sampler_.get()});
+        return sampled;
+    }
+
+    void VulkanRenderer::UploadTexture(RHI::CommandList& commands, SampledTexture& sampled)
+    {
+        if (!sampled.staging)
+            return;
+        commands.Barrier(RHI::TextureBarrier{sampled.texture.get(),
+                                             RHI::ResourceState::Undefined,
+                                             RHI::ResourceState::CopyDestination});
+        commands.CopyBufferToTexture(*sampled.staging, *sampled.texture);
+        commands.GenerateMipmaps(*sampled.texture);
+        sampled.staging.reset();
     }
 
     void VulkanRenderer::Shutdown() noexcept
@@ -113,11 +143,10 @@ namespace Eugenix
         pipeline_.reset();
         frames_.clear();
         matrixLayout_.reset();
-        textureBindings_.reset();
+        normalMap_ = {};
+        albedo_ = {};
         textureLayout_.reset();
         sampler_.reset();
-        textureStaging_.reset();
-        texture_.reset();
         vertexStaging_.reset();
         vertexBuffer_.reset();
         indexStaging_.reset();
@@ -221,15 +250,8 @@ namespace Eugenix
                                                 RHI::ResourceState::IndexBuffer});
             indexStaging_.reset();
         }
-        if (textureStaging_)
-        {
-            commands.Barrier(RHI::TextureBarrier{texture_.get(),
-                                                 RHI::ResourceState::Undefined,
-                                                 RHI::ResourceState::CopyDestination});
-            commands.CopyBufferToTexture(*textureStaging_, *texture_);
-            commands.GenerateMipmaps(*texture_);
-            textureStaging_.reset();
-        }
+        UploadTexture(commands, albedo_);
+        UploadTexture(commands, normalMap_);
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::Undefined, RHI::ResourceState::RenderTarget});
         commands.Barrier(RHI::TextureBarrier{
@@ -237,8 +259,9 @@ namespace Eugenix
         commands.BeginRendering(target, {0.04f, 0.10f, 0.18f, 1.0f}, {resources.depth.get()});
         commands.SetViewportAndScissor(extent);
         commands.BindPipeline(*pipeline_);
-        commands.BindResourceSet(0, *textureBindings_);
+        commands.BindResourceSet(0, *albedo_.bindings);
         commands.BindResourceSet(1, *resources.matrixBindings);
+        commands.BindResourceSet(2, *normalMap_.bindings);
         commands.BindVertexBuffer(0, *vertexBuffer_);
         commands.BindIndexBuffer(*indexBuffer_, RHI::IndexType::UInt32);
         commands.DrawIndexed(static_cast<std::uint32_t>(CubeIndices.size()));

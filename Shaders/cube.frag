@@ -4,7 +4,10 @@ layout(location = 0) flat in vec3 viewNormal;
 layout(location = 1) in vec2 textureCoordinate;
 layout(location = 2) in vec3 viewPosition;
 layout(location = 3) flat in vec3 viewLightDirection;
+layout(location = 4) flat in vec4 viewTangent;
 layout(set = 0, binding = 0) uniform sampler2D colorTexture;
+// Каналы карты нормалей хранят компоненты вектора. Читаем их без преобразования sRGB.
+layout(set = 2, binding = 0) uniform sampler2D normalTexture;
 layout(location = 0) out vec4 outColor;
 
 void main()
@@ -13,12 +16,22 @@ void main()
     const float shininess = 40.0;
     const float specularStrength = 0.65;
 
-    vec3 normal = normalize(viewNormal);
+    // Строим базис для перевода нормали в координаты камеры. Знак направляет битангент вдоль роста V.
+    vec3 geometricNormal = normalize(viewNormal);
+    vec3 tangent = normalize(viewTangent.xyz - geometricNormal * dot(geometricNormal, viewTangent.xyz));
+    vec3 bitangent = cross(geometricNormal, tangent) * viewTangent.w;
+    // Декодируем RGB в диапазон [-1, 1]. После фильтрации нормализуем вектор.
+    vec3 tangentNormal = texture(normalTexture, textureCoordinate).rgb * 2.0 - 1.0;
+    if (dot(tangentNormal, tangentNormal) < 0.000001)
+        tangentNormal = vec3(0.0, 0.0, 1.0);
+    vec3 normal = normalize(mat3(tangent, bitangent, geometricNormal) * tangentNormal);
     vec3 toLight = normalize(viewLightDirection);
+    // В координатах камеры её позиция совпадает с началом отсчёта.
     vec3 toCamera = normalize(-viewPosition);
     float diffuse = max(dot(normal, toLight), 0.0);
     float lighting = ambient + (1.0 - ambient) * diffuse;
 
+    // Нормаль из карты влияет и на рассеянное освещение, и на блик Блинна–Фонга.
     float specular = 0.0;
     if (diffuse > 0.0 && dot(normal, toCamera) > 0.0)
     {
