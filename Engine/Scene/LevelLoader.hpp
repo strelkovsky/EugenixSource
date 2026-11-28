@@ -15,5 +15,6 @@ namespace Eugenix
 
     // Переопределение панорамы берётся из аргументов запуска и считается от рабочей папки.
     [[nodiscard]] LoadedLevel LoadLevel(const std::filesystem::path& path,
-                                        const std::filesystem::path& environmentOverride = {});
+                                        const std::filesystem::path& environmentOverride = {},
+                                        const IFileSystem* files = nullptr);
 } // namespace Eugenix

@@ -1,8 +1,9 @@
 #include "GltfLoader.hpp"
+#include "FileSystem/FileIO.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
-#include <fstream>
+#include <exception>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -27,22 +28,25 @@ namespace Eugenix
             return std::filesystem::path(std::u8string(path.begin(), path.end()));
         }
 
-        cgltf_result ReadFile(const cgltf_memory_options* memory,
-                              const cgltf_file_options*,
-                              const char* path,
-                              cgltf_size* size,
-                              void** output) noexcept
+        struct GltfFileContext
         {
+            const IFileSystem* files;
+            std::exception_ptr error;
+        };
+
+        cgltf_result ReadGltfFile(const cgltf_memory_options* memory,
+                                  const cgltf_file_options* options,
+                                  const char* path,
+                                  cgltf_size* size,
+                                  void** output) noexcept
+        {
+            auto& context = *static_cast<GltfFileContext*>(options->user_data);
             try
             {
-                // Путь из cgltf в UTF-8. std::filesystem сохраняет Unicode на Windows.
-                std::ifstream file(Utf8Path(path), std::ios::binary | std::ios::ate);
-                if (!file)
-                    return cgltf_result_file_not_found;
-                const auto length = file.tellg();
-                if (length <= 0 || (*size && *size > static_cast<cgltf_size>(length)))
+                const auto file = OpenReadFile(Utf8Path(path), context.files);
+                if (!file->Size() || *size > file->Size())
                     return cgltf_result_io_error;
-                const auto count = *size ? *size : static_cast<cgltf_size>(length);
+                const auto count = *size ? *size : file->Size();
                 const auto release = [memory](void* data)
                 {
                     if (memory->free_func)
@@ -56,16 +60,15 @@ namespace Eugenix
                     release);
                 if (!bytes)
                     return cgltf_result_out_of_memory;
-                file.seekg(0);
-                if (!file.read(static_cast<char*>(bytes.get()),
-                               static_cast<std::streamsize>(count)))
-                    return cgltf_result_io_error;
+                // Читаем прямо в память cgltf. Для .bin достаточно объявленного в glTF размера.
+                file->ReadExact({static_cast<std::uint8_t*>(bytes.get()), count});
                 *size = count;
                 *output = bytes.release();
                 return cgltf_result_success;
             }
             catch (...)
             {
+                context.error = std::current_exception();
                 return cgltf_result_io_error;
             }
         }
@@ -78,7 +81,8 @@ namespace Eugenix
         }
 
         ImageData ReadTexture(const cgltf_texture_view& view,
-                              const std::filesystem::path& directory)
+                              const std::filesystem::path& modelPath,
+                              const IFileSystem* files)
         {
             if (view.texcoord != 0 || view.has_transform)
                 throw std::runtime_error("Only TEXCOORD_0 without texture transforms is supported");
@@ -121,7 +125,7 @@ namespace Eugenix
             if (path.has_root_path() || decoded.find(':') != std::string::npos ||
                 decoded.find('\0') != std::string::npos)
                 throw std::runtime_error("Texture URI must be a local relative path");
-            return LoadImage(directory / path);
+            return LoadImage(ResolveFileReference(modelPath, path), files);
         }
 
         std::uint8_t ToByte(float value)
@@ -167,12 +171,14 @@ namespace Eugenix
             return v;
         }
 
-        Material ReadMaterial(const cgltf_material* source, const std::filesystem::path& directory)
+        Material ReadMaterial(const cgltf_material* source,
+                              const std::filesystem::path& modelPath,
+                              const IFileSystem* files)
         {
             if (source && (source->alpha_mode != cgltf_alpha_mode_opaque || source->unlit))
                 throw std::runtime_error("Only opaque lit glTF materials are supported");
-            const auto texture = [&directory](const cgltf_texture_view& view, ImageData fallback)
-            { return view.texture ? ReadTexture(view, directory) : std::move(fallback); };
+            const auto texture = [&](const cgltf_texture_view& view, ImageData fallback)
+            { return view.texture ? ReadTexture(view, modelPath, files) : std::move(fallback); };
             const auto* pbr = source && source->has_pbr_metallic_roughness
                                   ? &source->pbr_metallic_roughness
                                   : nullptr;
@@ -200,7 +206,7 @@ namespace Eugenix
                 occlusion = texture(source->occlusion_texture, std::move(occlusion));
                 if (source->normal_texture.texture)
                 {
-                    material.normal = ReadTexture(source->normal_texture, directory);
+                    material.normal = ReadTexture(source->normal_texture, modelPath, files);
                     const float scale = source->normal_texture.scale;
                     if (scale != 1.0f)
                     {
@@ -387,22 +393,29 @@ namespace Eugenix
         }
     } // namespace
 
-    GltfModel LoadGltf(const std::filesystem::path& path)
+    GltfModel LoadGltf(const std::filesystem::path& path, const IFileSystem* files)
     {
-        const auto utf8 = path.u8string();
+        const auto utf8 = path.generic_u8string();
         const std::string label(utf8.begin(), utf8.end());
         try
         {
             cgltf_options options{};
-            options.file.read = &ReadFile;
+            GltfFileContext context{files};
+            options.file.read = &ReadGltfFile;
+            options.file.user_data = &context;
             cgltf_data* parsed = nullptr;
-            Check(cgltf_parse_file(&options, label.c_str(), &parsed), "Cannot parse model");
+            const auto parsedResult = cgltf_parse_file(&options, label.c_str(), &parsed);
+            if (context.error)
+                std::rethrow_exception(context.error);
+            Check(parsedResult, "Cannot parse model");
             const std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data(parsed, cgltf_free);
             if (data->extensions_required_count)
                 throw std::runtime_error(std::string("Unsupported required extension: ") +
                                          data->extensions_required[0]);
-            Check(cgltf_load_buffers(&options, data.get(), label.c_str()),
-                  "Cannot load model buffers");
+            const auto bufferResult = cgltf_load_buffers(&options, data.get(), label.c_str());
+            if (context.error)
+                std::rethrow_exception(context.error);
+            Check(bufferResult, "Cannot load model buffers");
             Check(cgltf_validate(data.get()), "Invalid model data");
 
             std::vector<const cgltf_node*> pending;
@@ -460,7 +473,7 @@ namespace Eugenix
                         materials.try_emplace(primitive.material, result.assets.materials.size());
                     if (newMaterial)
                         result.assets.materials.push_back(
-                            ReadMaterial(primitive.material, path.parent_path()));
+                            ReadMaterial(primitive.material, path, files));
                     result.instances.push_back(
                         {.mesh = mesh->second, .material = material->second, .nodeMatrix = matrix});
                 }
@@ -474,9 +487,10 @@ namespace Eugenix
             throw std::runtime_error("glTF " + label + ": " + error.what());
         }
     }
-    std::vector<RenderInstance> AppendGltf(SceneAssets& assets, const std::filesystem::path& path)
+    std::vector<RenderInstance>
+    AppendGltf(SceneAssets& assets, const std::filesystem::path& path, const IFileSystem* files)
     {
-        auto model = LoadGltf(path);
+        auto model = LoadGltf(path, files);
         const auto meshBase = assets.meshes.size();
         const auto materialBase = assets.materials.size();
         assets.meshes.reserve(meshBase + model.assets.meshes.size());

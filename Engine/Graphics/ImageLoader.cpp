@@ -1,7 +1,7 @@
 #include "ImageLoader.hpp"
+#include "FileSystem/FileIO.hpp"
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <string>
@@ -25,24 +25,6 @@ namespace Eugenix
             return {utf8.begin(), utf8.end()};
         }
 
-        std::vector<stbi_uc> ReadImageFile(const std::filesystem::path& path,
-                                           const std::string& label)
-        {
-            std::ifstream file(path, std::ios::binary | std::ios::ate);
-            if (!file)
-                throw std::runtime_error("Cannot open image: " + label);
-            const auto size = file.tellg();
-            if (size <= 0 || size > std::numeric_limits<int>::max())
-                throw std::runtime_error("Invalid image file size: " + label);
-
-            std::vector<stbi_uc> encoded(static_cast<std::size_t>(size));
-            file.seekg(0);
-            if (!file.read(reinterpret_cast<char*>(encoded.data()),
-                           static_cast<std::streamsize>(size)))
-                throw std::runtime_error("Cannot read image: " + label);
-            return encoded;
-        }
-
         std::runtime_error DecodeError(std::string_view label)
         {
             const char* reason = stbi_failure_reason();
@@ -51,10 +33,10 @@ namespace Eugenix
         }
     } // namespace
 
-    ImageData LoadImage(const std::filesystem::path& path)
+    ImageData LoadImage(const std::filesystem::path& path, const IFileSystem* files)
     {
         const auto label = ImageLabel(path);
-        return DecodeImage(ReadImageFile(path, label), label);
+        return DecodeImage(ReadWholeFile(path, files, std::numeric_limits<int>::max()), label);
     }
 
     ImageData DecodeImage(std::span<const std::uint8_t> encoded, std::string_view label)
@@ -78,10 +60,10 @@ namespace Eugenix
                 {pixels.get(), pixels.get() + byteCount}};
     }
 
-    EnvironmentMap LoadHdrPanorama(const std::filesystem::path& path)
+    EnvironmentMap LoadHdrPanorama(const std::filesystem::path& path, const IFileSystem* files)
     {
         const auto label = ImageLabel(path);
-        const auto encoded = ReadImageFile(path, label);
+        const auto encoded = ReadWholeFile(path, files, std::numeric_limits<int>::max());
         const auto size = static_cast<int>(encoded.size());
         if (!stbi_is_hdr_from_memory(encoded.data(), size))
             throw std::runtime_error("Expected a Radiance HDR panorama: " + label);

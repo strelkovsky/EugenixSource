@@ -1,8 +1,10 @@
 #pragma once
 #include "ISystem.hpp"
+#include "InterfaceFactory.hpp"
 #include <concepts>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <typeindex>
 #include <unordered_map>
 #include <utility>
@@ -26,30 +28,30 @@ namespace Eugenix
                   class... Args>
         Interface& Register(Args&&... args)
         {
-            if (sealed_)
-                throw std::logic_error("System registry is sealed");
-            const std::type_index key(typeid(Interface));
-            if (lookup_.contains(key))
-                throw std::logic_error("System already registered");
+            CheckRegistration(typeid(Interface));
             auto system = std::make_unique<Implementation>(std::forward<Args>(args)...);
-            auto* ptr = system.get();
-            systems_.push_back(std::move(system));
-            try
-            {
-                lookup_.emplace(key, static_cast<Interface*>(ptr));
-            }
-            catch (...)
-            {
-                systems_.pop_back();
-                throw;
-            }
-            return *ptr;
+            auto& instance = static_cast<Interface&>(*system);
+            return Add(instance, std::move(system));
+        }
+
+        // Модуль должен оставаться загруженным до остановки и уничтожения реестра.
+        template <std::derived_from<ISystem> Interface>
+        Interface& RegisterFromFactory(CreateInterfaceFn factory, const char* name)
+        {
+            CheckRegistration(typeid(Interface));
+            if (!factory || !name || !*name)
+                throw std::invalid_argument("A factory and an interface version are required");
+            int status = static_cast<int>(InterfaceResult::Unsupported);
+            auto* instance = static_cast<Interface*>(factory(name, &status));
+            if (!instance || status != static_cast<int>(InterfaceResult::Ok))
+                throw std::runtime_error(std::string("Module does not provide ") + name);
+            return Add(*instance, {});
         }
 
         template <std::derived_from<ISystem> T> [[nodiscard]] T* TryGet() const noexcept
         {
             const auto it = lookup_.find(std::type_index(typeid(T)));
-            return it == lookup_.end() ? nullptr : dynamic_cast<T*>(it->second);
+            return it == lookup_.end() ? nullptr : static_cast<T*>(it->second);
         }
 
         template <std::derived_from<ISystem> T> [[nodiscard]] T& Get() const
@@ -70,7 +72,7 @@ namespace Eugenix
                 for (auto& system : systems_)
                 {
                     ++initializedCount_;
-                    if (!system->Initialize(*this))
+                    if (!system.instance->Initialize(*this))
                     {
                         Shutdown();
                         return false;
@@ -88,12 +90,42 @@ namespace Eugenix
         void Shutdown() noexcept
         {
             while (initializedCount_ != 0)
-                systems_[--initializedCount_]->Shutdown();
+                systems_[--initializedCount_].instance->Shutdown();
         }
 
     private:
-        std::vector<std::unique_ptr<ISystem>> systems_;
-        std::unordered_map<std::type_index, ISystem*> lookup_;
+        struct RegisteredSystem
+        {
+            ISystem* instance;
+            std::unique_ptr<ISystem> owner;
+        };
+
+        void CheckRegistration(std::type_index key) const
+        {
+            if (sealed_)
+                throw std::logic_error("System registry is sealed");
+            if (lookup_.contains(key))
+                throw std::logic_error("System already registered");
+        }
+
+        template <std::derived_from<ISystem> Interface>
+        Interface& Add(Interface& instance, std::unique_ptr<ISystem> owner)
+        {
+            systems_.push_back({&instance, std::move(owner)});
+            try
+            {
+                lookup_.emplace(typeid(Interface), &instance);
+            }
+            catch (...)
+            {
+                systems_.pop_back();
+                throw;
+            }
+            return instance;
+        }
+
+        std::vector<RegisteredSystem> systems_;
+        std::unordered_map<std::type_index, void*> lookup_;
         std::size_t initializedCount_ = 0;
         bool sealed_ = false;
     };

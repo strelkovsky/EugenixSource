@@ -1,5 +1,7 @@
 #include "SDLPlatform.hpp"
 #include <iostream>
+#include <stdexcept>
+#include <string_view>
 #include <utility>
 namespace Eugenix
 {
@@ -64,5 +66,15 @@ namespace Eugenix
         if (!window_ || !SDL_GetWindowSizeInPixels(window_, &width, &height))
             return {};
         return {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)};
+    }
+
+    std::filesystem::path SDLPlatform::GetApplicationDataDirectory()
+    {
+        const char* base = SDL_GetBasePath();
+        if (!base)
+            throw std::runtime_error(std::string("Cannot locate application data: ") +
+                                     SDL_GetError());
+        const std::string_view path(base);
+        return std::filesystem::path(std::u8string(path.begin(), path.end()));
     }
 } // namespace Eugenix

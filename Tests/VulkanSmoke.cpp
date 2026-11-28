@@ -1,6 +1,7 @@
 #include "Graphics/Vulkan/VulkanBackend.hpp"
 #include "Graphics/Vulkan/VulkanRenderer.hpp"
 #include "Core/SystemRegistry.hpp"
+#include "FileSystem/FileSystemModule.hpp"
 #include "Platform/SDLPlatform.hpp"
 #include "Graphics/TriangleGeometry.hpp"
 #include "Graphics/ImageLoader.hpp"
@@ -23,6 +24,10 @@ namespace
     void RunSceneDemo(const std::filesystem::path& levelPath)
     {
         Eugenix::SystemRegistry systems;
+        auto& files = systems.RegisterFromFactory<Eugenix::IFileSystem>(&Eugenix::CreateInterface,
+                                                                        Eugenix::FileSystemVersion);
+        files.Mount(Eugenix::AssetsMount,
+                    Eugenix::SDLPlatform::GetApplicationDataDirectory() / "Assets");
         auto& platform =
             systems.Register<Eugenix::IPlatform, Eugenix::SDLPlatform>(Eugenix::WindowDesc{
                 .width = 320,

@@ -15,6 +15,15 @@ add_library(EugenixRHI INTERFACE)
 target_include_directories(EugenixRHI INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/Engine)
 target_compile_features(EugenixRHI INTERFACE cxx_std_23)
 
+add_library(EugenixFileIO STATIC Engine/FileSystem/FileIO.cpp)
+target_include_directories(EugenixFileIO PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Engine)
+set_target_properties(EugenixFileIO PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+add_library(EugenixFileSystem SHARED Engine/FileSystem/FileSystem.cpp)
+target_include_directories(EugenixFileSystem PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Engine)
+target_compile_definitions(EugenixFileSystem PRIVATE EUGENIX_FILESYSTEM_BUILD)
+target_link_libraries(EugenixFileSystem PRIVATE EugenixFileIO)
+set_target_properties(EugenixFileSystem PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+
 if(EUGENIX_BUILD_APP)
     include(FetchContent)
     find_package(SDL3 3.2 CONFIG QUIET)
@@ -36,7 +45,7 @@ if(EUGENIX_BUILD_APP)
     FetchContent_MakeAvailable(stb)
     add_library(EugenixImages STATIC Engine/Graphics/ImageLoader.cpp)
     target_include_directories(EugenixImages SYSTEM PRIVATE "${stb_SOURCE_DIR}")
-    target_link_libraries(EugenixImages PUBLIC EugenixRHI)
+    target_link_libraries(EugenixImages PUBLIC EugenixRHI PRIVATE EugenixFileIO)
     FetchContent_Declare(cgltf
         URL https://codeload.github.com/jkuhlmann/cgltf/tar.gz/refs/tags/v1.15
         URL_HASH SHA256=84e352092e5cd6aab7f66de62ddb66beb5e6f18d412ca9d12950d7a55bfef25a
@@ -44,7 +53,7 @@ if(EUGENIX_BUILD_APP)
     FetchContent_MakeAvailable(cgltf)
     add_library(EugenixGltf STATIC Engine/Graphics/GltfLoader.cpp)
     target_include_directories(EugenixGltf SYSTEM PRIVATE "${cgltf_SOURCE_DIR}")
-    target_link_libraries(EugenixGltf PUBLIC EugenixImages)
+    target_link_libraries(EugenixGltf PUBLIC EugenixImages PRIVATE EugenixFileIO)
 
     FetchContent_Declare(nlohmann_json
         URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.12.0
@@ -56,7 +65,7 @@ if(EUGENIX_BUILD_APP)
         Engine/Scene/LevelScene.cpp
         Engine/Scene/SceneCameraController.cpp
         Engine/Scene/SceneLighting.cpp)
-    target_link_libraries(EugenixScene PUBLIC EugenixRHI PRIVATE EugenixGltf nlohmann_json::nlohmann_json)
+    target_link_libraries(EugenixScene PUBLIC EugenixRHI PRIVATE EugenixGltf EugenixFileIO nlohmann_json::nlohmann_json)
 
     find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
     foreach(SHADER IN ITEMS triangle.vert triangle.frag mesh.vert mesh.frag shadow.vert
@@ -101,9 +110,9 @@ if(EUGENIX_BUILD_APP)
     target_link_libraries(EugenixVulkan PUBLIC EugenixPlatform EugenixRHI Vulkan::Vulkan)
     add_library(EugenixDemoScene STATIC Game/DemoScene.cpp)
     target_include_directories(EugenixDemoScene PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Game")
-    target_link_libraries(EugenixDemoScene PUBLIC EugenixScene EugenixImages PRIVATE EugenixGltf SDL3::SDL3)
+    target_link_libraries(EugenixDemoScene PUBLIC EugenixScene EugenixImages PRIVATE EugenixGltf EugenixPlatform)
     add_executable(Eugenix Game/main.cpp)
-    target_link_libraries(Eugenix PRIVATE EugenixVulkan EugenixDemoScene)
+    target_link_libraries(Eugenix PRIVATE EugenixVulkan EugenixDemoScene EugenixFileSystem)
     add_custom_target(EugenixAssets
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Eugenix>/Assets/Levels"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -128,6 +137,10 @@ if(BUILD_TESTING)
     add_executable(EugenixCoreTests Tests/CoreTests.cpp)
     target_link_libraries(EugenixCoreTests PRIVATE EugenixCore EugenixRHI)
     add_test(NAME EugenixCoreTests COMMAND EugenixCoreTests)
+    add_executable(EugenixFileSystemTests Tests/FileSystemTests.cpp)
+    target_link_libraries(EugenixFileSystemTests PRIVATE EugenixFileSystem EugenixFileIO)
+    add_test(NAME EugenixFileSystemTests COMMAND EugenixFileSystemTests
+        "${CMAKE_CURRENT_BINARY_DIR}/Testing/filesystem")
     if(EUGENIX_BUILD_APP)
         add_executable(EugenixGltfTests Tests/GltfTests.cpp)
         target_link_libraries(EugenixGltfTests PRIVATE EugenixGltf)
@@ -138,13 +151,13 @@ endif()
 option(EUGENIX_VULKAN_SMOKE_TEST "Enable Vulkan integration test (requires a display and Vulkan 1.3 GPU)" OFF)
 if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     add_executable(EugenixVulkanSmoke Tests/VulkanSmoke.cpp)
-    target_link_libraries(EugenixVulkanSmoke PRIVATE EugenixVulkan EugenixDemoScene)
+    target_link_libraries(EugenixVulkanSmoke PRIVATE EugenixVulkan EugenixDemoScene EugenixFileSystem)
     add_dependencies(EugenixVulkanSmoke EugenixAssets)
     target_include_directories(EugenixVulkanSmoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_test(NAME EugenixVulkanSmoke COMMAND EugenixVulkanSmoke)
     add_test(NAME EugenixVulkanCubeSmoke COMMAND EugenixVulkanSmoke --cube)
-    add_test(NAME EugenixVulkanLevelSmoke COMMAND EugenixVulkanSmoke --level
-        "$<TARGET_FILE_DIR:Eugenix>/Assets/Levels/showcase.json")
+    add_test(NAME EugenixVulkanLevelSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/showcase.json)
+    set_tests_properties(EugenixVulkanLevelSmoke PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles")
     set_tests_properties(EugenixVulkanSmoke EugenixVulkanCubeSmoke EugenixVulkanLevelSmoke PROPERTIES
         FAIL_REGULAR_EXPRESSION "Validation Error|SYNC-HAZARD")
 endif()

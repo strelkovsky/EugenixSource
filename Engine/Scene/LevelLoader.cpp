@@ -1,10 +1,10 @@
 #include "LevelLoader.hpp"
+#include "FileSystem/FileIO.hpp"
 #include "Graphics/GltfLoader.hpp"
 #include "SceneLighting.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
@@ -60,7 +60,7 @@ namespace Eugenix
             return std::remainder(degrees, 360.0f) * (std::numbers::pi_v<float> / 180.0f);
         }
 
-        std::filesystem::path AssetPath(const Json& value, const std::filesystem::path& directory)
+        std::filesystem::path AssetPath(const Json& value, const std::filesystem::path& levelPath)
         {
             if (!value.is_string())
                 throw std::runtime_error("Asset path must be a nonempty string");
@@ -68,7 +68,7 @@ namespace Eugenix
             if (text.empty() || text.find('\0') != std::string::npos)
                 throw std::runtime_error("Asset path must be a nonempty string");
             const auto asset = std::filesystem::path(std::u8string(text.begin(), text.end()));
-            return (directory / asset).lexically_normal();
+            return ResolveFileReference(levelPath, asset);
         }
 
         SceneCameraSpawn ReadCamera(const Json& object)
@@ -127,8 +127,10 @@ namespace Eugenix
                     Radians(ReadNumber(object, "pitchDegrees", 0.0f))};
         }
 
-        void
-        ReadModels(LoadedLevel& level, const Json& models, const std::filesystem::path& directory)
+        void ReadModels(LoadedLevel& level,
+                        const Json& models,
+                        const std::filesystem::path& levelPath,
+                        const IFileSystem* files)
         {
             if (!models.is_array())
                 throw std::runtime_error("models must be an array");
@@ -139,11 +141,11 @@ namespace Eugenix
                 {
                     const auto& entry = models[i];
                     ExpectObject(entry, "model");
-                    const auto path = AssetPath(entry.at("path"), directory);
+                    const auto path = AssetPath(entry.at("path"), levelPath);
                     const auto transform = ReadTransform(entry);
                     auto [model, inserted] = imported.try_emplace(path);
                     if (inserted)
-                        model->second = AppendGltf(level.assets, path);
+                        model->second = AppendGltf(level.assets, path, files);
                     // Повторные экземпляры делят ресурсы и сохраняют локальные матрицы узлов.
                     for (auto instance : model->second)
                     {
@@ -164,22 +166,20 @@ namespace Eugenix
     } // namespace
 
     LoadedLevel LoadLevel(const std::filesystem::path& path,
-                          const std::filesystem::path& environmentOverride)
+                          const std::filesystem::path& environmentOverride,
+                          const IFileSystem* files)
     {
         const auto utf8 = path.u8string();
         const std::string label(utf8.begin(), utf8.end());
         try
         {
-            std::ifstream file(path, std::ios::binary);
-            if (!file)
-                throw std::runtime_error("cannot open file");
-            const auto document = Json::parse(file);
+            const auto bytes = ReadWholeFile(path, files);
+            const auto document = Json::parse(bytes);
             ExpectObject(document, "level");
             const auto& version = document.at("version");
             if (!version.is_number_integer() || version != 1)
                 throw std::runtime_error("unsupported level version, expected 1");
 
-            const auto directory = std::filesystem::absolute(path).parent_path();
             LoadedLevel level;
             level.camera = ReadCamera(document.at("camera"));
             level.directionalLight =
@@ -192,12 +192,12 @@ namespace Eugenix
 
             std::filesystem::path environment;
             if (document.contains("environment"))
-                environment = AssetPath(document.at("environment"), directory);
+                environment = AssetPath(document.at("environment"), path);
             if (!environmentOverride.empty())
                 environment = environmentOverride;
             if (!environment.empty())
-                level.assets.environment = LoadHdrPanorama(environment);
-            ReadModels(level, document.at("models"), directory);
+                level.assets.environment = LoadHdrPanorama(environment, files);
+            ReadModels(level, document.at("models"), path, files);
             return level;
         }
         catch (const std::runtime_error& error)

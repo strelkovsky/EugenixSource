@@ -1,6 +1,7 @@
 #pragma once
 #include "IPlatform.hpp"
 #include <SDL3/SDL.h>
+#include <filesystem>
 #include <string>
 namespace Eugenix
 {
@@ -25,6 +26,7 @@ namespace Eugenix
         }
 
         [[nodiscard]] WindowSize GetFramebufferSize() const override;
+        [[nodiscard]] static std::filesystem::path GetApplicationDataDirectory();
         [[nodiscard]] SDL_Window* GetWindow() const noexcept
         {
             return window_;

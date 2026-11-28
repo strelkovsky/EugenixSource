@@ -1,4 +1,6 @@
 #include "LevelScene.hpp"
+#include "Core/SystemRegistry.hpp"
+#include "FileSystem/IFileSystem.hpp"
 #include <utility>
 
 namespace Eugenix
@@ -8,9 +10,9 @@ namespace Eugenix
     {
     }
 
-    bool LevelScene::Initialize(SystemRegistry&)
+    bool LevelScene::Initialize(SystemRegistry& systems)
     {
-        level_ = LoadLevel(path_, environmentOverride_);
+        level_ = LoadLevel(path_, environmentOverride_, systems.TryGet<IFileSystem>());
         camera_.Reset(level_.camera);
         return true;
     }
