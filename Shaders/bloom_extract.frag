@@ -33,5 +33,6 @@ void main()
             highlights += ExtractHighlights(color * exposure.multiplier);
         }
     }
-    outColor = vec4(highlights * 0.25, 1.0);
+    // Яркие источники на HDR-панораме после экспозиции могут выйти за пределы RGBA16F.
+    outColor = vec4(min(highlights * 0.25, vec3(65504.0)), 1.0);
 }

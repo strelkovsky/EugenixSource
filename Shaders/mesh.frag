@@ -123,8 +123,8 @@ vec3 EnvironmentLighting(vec3 normal, vec3 toCamera, float roughness,
 
     vec3 worldNormal = normalize(viewToWorld * normal);
     vec3 worldReflection = normalize(viewToWorld * reflect(-toCamera, normal));
-    vec3 irradiance = IblSampleLayer(environmentAtlas, IblPanoramaUV(worldNormal), iblDiffuseLayer).rgb;
-    vec2 reflectionUV = IblPanoramaUV(worldReflection);
+    vec3 irradiance = IblSampleLayer(environmentAtlas, EnvironmentPanoramaUV(worldNormal), iblDiffuseLayer).rgb;
+    vec2 reflectionUV = EnvironmentPanoramaUV(worldReflection);
     float level = roughness * float(iblReflectionCount - 1);
     int low = int(level);
     int high = min(low + 1, iblReflectionCount - 1);

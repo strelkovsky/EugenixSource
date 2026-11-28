@@ -49,6 +49,7 @@ namespace Eugenix
             bool exposureSamplePending = false;
             std::vector<ObjectResources> objects;
             ObjectResources lightMarker;
+            ObjectResources skybox;
         };
 
         struct SampledTexture
@@ -106,6 +107,7 @@ namespace Eugenix
         std::unique_ptr<RHI::GraphicsPipeline> shadowPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> pointShadowPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> lightMarkerPipeline_;
+        std::unique_ptr<RHI::GraphicsPipeline> skyboxPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> bloomExtractPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> bloomBlurPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> compositePipeline_;

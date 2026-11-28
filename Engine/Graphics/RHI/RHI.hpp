@@ -268,6 +268,12 @@ namespace Eugenix::RHI
         std::uint32_t offset = 0;
     };
 
+    enum class DepthCompare : std::uint8_t
+    {
+        Less,
+        LessOrEqual
+    };
+
     struct GraphicsPipelineDesc
     {
         Shader* vertexShader = nullptr;
@@ -277,8 +283,10 @@ namespace Eugenix::RHI
         std::vector<VertexAttribute> vertexAttributes;
         // Set index corresponds to the layout's position in this array.
         std::vector<BindingLayout*> bindingLayouts;
-        // A depth format enables depth testing (less) and depth writes.
+        // Формат включает тест глубины. Сравнение и запись настраиваются отдельно.
         Format depthFormat = Format::Undefined;
+        DepthCompare depthCompare = DepthCompare::Less;
+        bool depthWrite = true;
     };
 
     class GraphicsPipeline : public Resource

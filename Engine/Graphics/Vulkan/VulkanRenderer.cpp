@@ -9,6 +9,8 @@
 #include "point_shadow_vert.hpp"
 #include "light_marker_vert.hpp"
 #include "light_marker_frag.hpp"
+#include "skybox_vert.hpp"
+#include "skybox_frag.hpp"
 #include "fullscreen_vert.hpp"
 #include "bloom_extract_frag.hpp"
 #include "bloom_blur_frag.hpp"
@@ -77,6 +79,15 @@ namespace Eugenix
         static_assert(offsetof(LightMarkerUniforms, pointLightPositionRange) == 128);
         static_assert(offsetof(LightMarkerUniforms, pointLightColorIntensity) == 144);
         static_assert(sizeof(LightMarkerUniforms) == 160);
+
+        struct alignas(16) SkyboxUniforms
+        {
+            std::array<float, 16> view;
+            std::array<float, 16> projection;
+        };
+
+        static_assert(offsetof(SkyboxUniforms, projection) == 64);
+        static_assert(sizeof(SkyboxUniforms) == 128);
 
         std::array<float, 4> WithW(const std::array<float, 3>& xyz, float w)
         {
@@ -285,8 +296,22 @@ namespace Eugenix
         exposureMeterPipeline_ = makeFullscreenPipeline(
             Shaders::exposure_meter_frag, {textureLayout_.get()}, ExposureMeterFormat);
         if (environmentInput_)
+        {
             environmentPrefilterPipeline_ = makeFullscreenPipeline(
                 Shaders::ibl_prefilter_frag, {textureLayout_.get()}, SceneColorFormat);
+            const auto skyboxVertex =
+                context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::skybox_vert});
+            const auto skyboxFragment =
+                context_.device->CreateShader({RHI::ShaderStage::Fragment, Shaders::skybox_frag});
+            skyboxPipeline_ = context_.device->CreateGraphicsPipeline(
+                {.vertexShader = skyboxVertex.get(),
+                 .fragmentShader = skyboxFragment.get(),
+                 .colorFormat = SceneColorFormat,
+                 .bindingLayouts = {textureLayout_.get(), objectLayout_.get()},
+                 .depthFormat = RHI::Format::D32_Float,
+                 .depthCompare = RHI::DepthCompare::LessOrEqual,
+                 .depthWrite = false});
+        }
 
         previousFrameTime_ = std::chrono::steady_clock::now();
         animationSeconds_ = 0.0f;
@@ -623,9 +648,7 @@ namespace Eugenix
         commands.EndRendering();
         commands.Barrier(RHI::TextureBarrier{
             environmentAtlas_.get(), ResourceState::RenderTarget, ResourceState::ShaderResource});
-        // Команды удерживают исходную панораму и pipeline до завершения кадра на GPU.
-        environmentInput_.reset();
-        environmentSource_ = {};
+        // Панорама остаётся привязанной для неба. Команды удерживают pipeline фильтрации до fence.
         environmentPrefilterPipeline_.reset();
         environmentPending_ = false;
     }
@@ -698,6 +721,7 @@ namespace Eugenix
         bloomExtractPipeline_.reset();
         scenePipeline_.reset();
         lightMarkerPipeline_.reset();
+        skyboxPipeline_.reset();
         shadowPipeline_.reset();
         pointShadowPipeline_.reset();
         frames_.clear();
@@ -854,6 +878,14 @@ namespace Eugenix
                                     WithW(scene.pointLight.color, scene.pointLight.intensity)});
         }
 
+        if (skyboxPipeline_)
+        {
+            if (!resources.skybox.uniforms)
+                resources.skybox = CreateObjectResources(sizeof(SkyboxUniforms), "Skybox uniforms");
+            WriteUniform(*resources.skybox.uniforms,
+                         SkyboxUniforms{scene.camera.view, scene.camera.projection});
+        }
+
         auto& commands = *frame->commands;
         BuildEnvironmentAtlas(commands);
         for (auto& mesh : meshes_)
@@ -930,6 +962,14 @@ namespace Eugenix
             commands.BindPipeline(*lightMarkerPipeline_);
             commands.BindResourceSet(0, *resources.lightMarker.bindings);
             commands.Draw(24 * 3);
+        }
+        if (skyboxPipeline_)
+        {
+            // На дальней плоскости проходят только пиксели с очищенной глубиной.
+            commands.BindPipeline(*skyboxPipeline_);
+            commands.BindResourceSet(0, *environmentInput_);
+            commands.BindResourceSet(1, *resources.skybox.bindings);
+            commands.Draw(3);
         }
         commands.EndRendering();
         const auto makeSampled = [&](RHI::Texture& texture)

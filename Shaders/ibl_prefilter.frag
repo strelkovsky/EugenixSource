@@ -16,19 +16,10 @@ vec2 SampleSequence(uint i)
 
 vec3 SampleGgx(vec2 xi, float alphaSquared)
 {
-    float phi = 2.0 * iblPi * xi.x;
+    float phi = 2.0 * environmentPi * xi.x;
     float cosine = sqrt((1.0 - xi.y) / (1.0 + (alphaSquared - 1.0) * xi.y));
     float sine = sqrt(max(0.0, 1.0 - cosine * cosine));
     return vec3(cos(phi) * sine, sin(phi) * sine, cosine);
-}
-
-vec3 ReadRadiance(vec3 direction)
-{
-    vec2 uv = IblPanoramaUV(direction);
-    float halfTexel = 0.5 / float(textureSize(panorama, 0).y);
-    // Горизонталь повторяется по долготе, вертикаль прижимаем к полюсам.
-    uv.y = clamp(uv.y, halfTexel, 1.0 - halfTexel);
-    return textureLod(panorama, uv, 0.0).rgb;
 }
 
 mat3 HemisphereBasis(vec3 normal)
@@ -51,7 +42,7 @@ vec3 PrefilterReflection(vec3 direction, float roughness)
         vec3 light = reflect(vec3(0.0, 0.0, -1.0), halfway);
         if (light.z > 0.0)
         {
-            sum += ReadRadiance(normalize(basis * light)) * light.z;
+            sum += SampleEnvironmentPanorama(panorama, normalize(basis * light)) * light.z;
             weight += light.z;
         }
     }
@@ -65,10 +56,10 @@ vec3 DiffuseIrradiance(vec3 direction)
     for (uint i = 0u; i < sampleCount; ++i)
     {
         vec2 xi = SampleSequence(i);
-        float phi = 2.0 * iblPi * xi.x;
+        float phi = 2.0 * environmentPi * xi.x;
         float r = sqrt(xi.y);
         vec3 light = vec3(r * cos(phi), r * sin(phi), sqrt(1.0 - xi.y));
-        sum += ReadRadiance(normalize(basis * light));
+        sum += SampleEnvironmentPanorama(panorama, normalize(basis * light));
     }
     // Косинусное распределение уже включает косинус и деление на π из BRDF Ламберта.
     return sum / float(sampleCount);
@@ -112,12 +103,12 @@ void main()
     }
 
     // Крайние столбцы повторяют долготу, а крайние строки дублируют ближайшую широту.
-    float longitude = (fract(uv.x) - 0.5) * 2.0 * iblPi;
-    float latitude = clamp(uv.y, margin.y, 1.0 - margin.y) * iblPi;
+    float longitude = (fract(uv.x) - 0.5) * 2.0 * environmentPi;
+    float latitude = clamp(uv.y, margin.y, 1.0 - margin.y) * environmentPi;
     vec3 direction = vec3(cos(longitude) * sin(latitude), cos(latitude),
                           sin(longitude) * sin(latitude));
     if (layer == 0)
-        outColor = vec4(ReadRadiance(direction), 1.0);
+        outColor = vec4(SampleEnvironmentPanorama(panorama, direction), 1.0);
     else if (layer == iblDiffuseLayer)
         outColor = vec4(DiffuseIrradiance(direction), 1.0);
     else

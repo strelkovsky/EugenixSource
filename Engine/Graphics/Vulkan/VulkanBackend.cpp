@@ -1700,8 +1700,10 @@ namespace Eugenix::Vulkan
             VkPipelineDepthStencilStateCreateInfo depth{
                 VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
             depth.depthTestEnable = depthEnabled;
-            depth.depthWriteEnable = depthEnabled;
-            depth.depthCompareOp = VK_COMPARE_OP_LESS;
+            depth.depthWriteEnable = depthEnabled && desc.depthWrite;
+            depth.depthCompareOp = desc.depthCompare == RHI::DepthCompare::LessOrEqual
+                                       ? VK_COMPARE_OP_LESS_OR_EQUAL
+                                       : VK_COMPARE_OP_LESS;
             VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
             info.pNext = &rendering;
             info.stageCount = fragment ? 2 : 1;

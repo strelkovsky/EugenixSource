@@ -1,17 +1,10 @@
+#include "environment.glsl"
+
 // В атласе шесть уровней отражений, диффузная освещённость и таблица BRDF.
 const int iblReflectionCount = 6;
 const int iblDiffuseLayer = iblReflectionCount;
 const int iblBrdfLayer = iblDiffuseLayer + 1;
 const ivec2 iblTileExtent = ivec2(258, 130);
-const float iblPi = 3.141592654;
-
-vec2 IblPanoramaUV(vec3 direction)
-{
-    float longitude = abs(direction.x) + abs(direction.z) > 1e-6
-        ? atan(direction.z, direction.x) : 0.0;
-    return vec2(fract(longitude / (2.0 * iblPi) + 0.5),
-                acos(clamp(direction.y, -1.0, 1.0)) / iblPi);
-}
 
 vec4 IblSampleLayer(sampler2D atlas, vec2 uv, int layer)
 {

@@ -32,13 +32,6 @@ namespace Eugenix
         ImageData surface;
     };
 
-    struct EnvironmentMap
-    {
-        RHI::Extent2D extent;
-        // Линейная яркость RGB. Долгота растёт от −π до π, верхняя строка соответствует +Y.
-        std::vector<std::array<float, 3>> radiance;
-    };
-
     struct SceneAssets
     {
         std::vector<Mesh> meshes;

@@ -310,51 +310,20 @@ namespace Eugenix
             }
             return mesh;
         }
-
-        EnvironmentMap MakeStudioEnvironment()
-        {
-            EnvironmentMap environment{.extent = {256, 128}};
-            environment.radiance.reserve(environment.extent.width * environment.extent.height);
-            const auto panel = [](float u,
-                                  float v,
-                                  float centerU,
-                                  float centerV,
-                                  float halfWidth,
-                                  float halfHeight)
-            {
-                const float du = std::abs(std::remainder(u - centerU, 1.0f));
-                const float edge = std::max(du / halfWidth, std::abs(v - centerV) / halfHeight);
-                return std::clamp((1.0f - edge) * 7.0f, 0.0f, 1.0f);
-            };
-            for (std::uint32_t y = 0; y < environment.extent.height; ++y)
-            {
-                const float v = (y + 0.5f) / environment.extent.height;
-                const float sky = std::max(std::cos(v * std::numbers::pi_v<float>), 0.0f);
-                for (std::uint32_t x = 0; x < environment.extent.width; ++x)
-                {
-                    const float u = (x + 0.5f) / environment.extent.width;
-                    // Длинная потолочная панель, тёплая боковая панель и холодный контровой свет.
-                    const float main = panel(u, v, 0.73f, 0.25f, 0.11f, 0.049f);
-                    const float warm = panel(u, v, 0.94f, 0.37f, 0.038f, 0.12f);
-                    const float cool = panel(u, v, 0.41f, 0.31f, 0.049f, 0.095f);
-                    environment.radiance.push_back(
-                        {0.065f + 0.085f * sky + 2.8f * main + 1.25f * warm + 0.28f * cool,
-                         0.070f + 0.105f * sky + 2.7f * main + 0.70f * warm + 0.60f * cool,
-                         0.085f + 0.140f * sky + 2.5f * main + 0.33f * warm + 1.25f * cool});
-                }
-            }
-            return environment;
-        }
     } // namespace
 
-    DemoScene::DemoScene(DemoMaterialPaths paths, std::filesystem::path modelPath)
-        : paths_(std::move(paths)), modelPath_(std::move(modelPath))
+    DemoScene::DemoScene(DemoMaterialPaths paths,
+                         std::filesystem::path modelPath,
+                         std::filesystem::path environmentPath)
+        : paths_(std::move(paths)), modelPath_(std::move(modelPath)),
+          environmentPath_(std::move(environmentPath))
     {
     }
 
     bool DemoScene::Initialize(SystemRegistry&)
     {
-        assets_.environment = MakeStudioEnvironment();
+        assets_.environment = LoadHdrPanorama(
+            environmentPath_.empty() ? AssetsDirectory() / "studio.hdr" : environmentPath_);
         assets_.meshes.push_back(
             {{CubeVertices.begin(), CubeVertices.end()}, {CubeIndices.begin(), CubeIndices.end()}});
         assets_.meshes.push_back(MakeOctahedron());

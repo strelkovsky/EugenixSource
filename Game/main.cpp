@@ -12,22 +12,25 @@ int main(int argc, char** argv)
     try
     {
         std::filesystem::path modelPath;
+        std::filesystem::path environmentPath;
         std::array<std::filesystem::path, 6> textures;
         std::size_t textureCount = 0;
         const auto usage = []
         {
-            std::cerr << "Usage: Eugenix [--model model.gltf-or-glb] "
+            std::cerr << "Usage: Eugenix [--model model.gltf-or-glb] [--environment panorama.hdr] "
                          "[texture-file [normal-map-file [specular-map-file "
                          "[roughness-map-file [metallic-map-file [ao-map-file]]]]]]\n";
             return 1;
         };
         for (int i = 1; i < argc; ++i)
         {
-            if (std::string_view(argv[i]) == "--model")
+            const std::string_view argument = argv[i];
+            if (argument == "--model" || argument == "--environment")
             {
-                if (!modelPath.empty() || i + 1 == argc || std::string_view(argv[i + 1]).empty())
+                auto& path = argument == "--model" ? modelPath : environmentPath;
+                if (!path.empty() || i + 1 == argc || std::string_view(argv[i + 1]).empty())
                     return usage();
-                modelPath = argv[++i];
+                path = argv[++i];
                 continue;
             }
             if (textureCount == textures.size())
@@ -46,7 +49,8 @@ int main(int argc, char** argv)
                                        .roughness = textures[3],
                                        .metallic = textures[4],
                                        .ao = textures[5]},
-            modelPath);
+            modelPath,
+            environmentPath);
         systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>();
         return app.Run();
     }
