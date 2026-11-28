@@ -20,6 +20,11 @@ namespace Eugenix
         std::unique_ptr<RHI::Buffer> vertexStaging_;
         std::unique_ptr<RHI::Buffer> indexBuffer_;
         std::unique_ptr<RHI::Buffer> indexStaging_;
+        std::unique_ptr<RHI::Texture> texture_;
+        std::unique_ptr<RHI::Buffer> textureStaging_;
+        std::unique_ptr<RHI::Sampler> sampler_;
+        std::unique_ptr<RHI::BindingLayout> textureLayout_;
+        std::unique_ptr<RHI::BindingSet> textureBindings_;
         RHI::Format pipelineFormat_ = RHI::Format::Undefined;
     };
 } // namespace Eugenix

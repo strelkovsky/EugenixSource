@@ -44,6 +44,24 @@ namespace Eugenix
         std::memcpy(indexStaging_->Map(), TriangleIndices.data(), sizeof(TriangleIndices));
         indexStaging_->Flush(0, sizeof(TriangleIndices));
         indexStaging_->Unmap();
+        texture_ = context_.device->CreateTexture(
+            {{TriangleTextureWidth, TriangleTextureHeight},
+             RHI::Format::RGBA8_UNorm,
+             "Triangle checker",
+             RHI::TextureUsage::Sampled | RHI::TextureUsage::TransferDst});
+        textureStaging_ = context_.device->CreateBuffer({sizeof(TriangleTexturePixels),
+                                                         RHI::BufferUsage::TransferSrc,
+                                                         RHI::MemoryUsage::CPUToGPU,
+                                                         "Texture staging"});
+        std::memcpy(
+            textureStaging_->Map(), TriangleTexturePixels.data(), sizeof(TriangleTexturePixels));
+        textureStaging_->Flush(0, sizeof(TriangleTexturePixels));
+        textureStaging_->Unmap();
+        sampler_ = context_.device->CreateSampler(
+            {RHI::Filter::Nearest, RHI::Filter::Nearest, RHI::AddressMode::ClampToEdge});
+        textureLayout_ = context_.device->CreateBindingLayout({0});
+        textureBindings_ = context_.device->CreateBindingSet(
+            {textureLayout_.get(), texture_.get(), sampler_.get()});
         return true;
     }
 
@@ -61,6 +79,11 @@ namespace Eugenix
             }
         }
         pipeline_.reset();
+        textureBindings_.reset();
+        textureLayout_.reset();
+        sampler_.reset();
+        textureStaging_.reset();
+        texture_.reset();
         vertexStaging_.reset();
         vertexBuffer_.reset();
         indexStaging_.reset();
@@ -89,8 +112,8 @@ namespace Eugenix
         {
             if (pipeline_)
                 context_.device->WaitIdle();
-            pipeline_ = context_.device->CreateGraphicsPipeline(
-                MakeTrianglePipelineDesc(*vertexShader_, *fragmentShader_, format));
+            pipeline_ = context_.device->CreateGraphicsPipeline(MakeTrianglePipelineDesc(
+                *vertexShader_, *fragmentShader_, format, *textureLayout_));
             pipelineFormat_ = format;
         }
         auto& commands = *frame->commands;
@@ -110,11 +133,23 @@ namespace Eugenix
                                                 RHI::ResourceState::IndexBuffer});
             indexStaging_.reset();
         }
+        if (textureStaging_)
+        {
+            commands.Barrier(RHI::TextureBarrier{texture_.get(),
+                                                 RHI::ResourceState::Undefined,
+                                                 RHI::ResourceState::CopyDestination});
+            commands.CopyBufferToTexture(*textureStaging_, *texture_);
+            commands.Barrier(RHI::TextureBarrier{texture_.get(),
+                                                 RHI::ResourceState::CopyDestination,
+                                                 RHI::ResourceState::ShaderResource});
+            textureStaging_.reset();
+        }
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::Undefined, RHI::ResourceState::RenderTarget});
         commands.BeginRendering(target, {0.04f, 0.10f, 0.18f, 1.0f});
         commands.SetViewportAndScissor(context_.swapchain->GetExtent());
         commands.BindPipeline(*pipeline_);
+        commands.BindResourceSet(0, *textureBindings_);
         commands.BindVertexBuffer(0, *vertexBuffer_);
         commands.BindIndexBuffer(*indexBuffer_, RHI::IndexType::UInt32);
         commands.DrawIndexed(static_cast<std::uint32_t>(TriangleIndices.size()));

@@ -190,16 +190,116 @@ namespace Eugenix::Vulkan
                   "vkBindBufferMemory");
         }
 
+        struct VulkanTextureStorage
+        {
+            explicit VulkanTextureStorage(VkDevice device) : device(device)
+            {
+            }
+            ~VulkanTextureStorage()
+            {
+                if (view)
+                    vkDestroyImageView(device, view, nullptr);
+                if (image)
+                    vkDestroyImage(device, image, nullptr);
+                if (memory)
+                    vkFreeMemory(device, memory, nullptr);
+            }
+            VkDevice device;
+            VkImage image = VK_NULL_HANDLE;
+            VkImageView view = VK_NULL_HANDLE;
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+        };
+
         class VulkanTexture final : public RHI::Texture
         {
         public:
             RHI::TextureDesc desc;
+            VkDevice device = VK_NULL_HANDLE;
             VkImage image = VK_NULL_HANDLE;
             VkImageView view = VK_NULL_HANDLE;
+            std::shared_ptr<VulkanTextureStorage> storage;
             const RHI::TextureDesc& GetDesc() const noexcept override
             {
                 return desc;
             }
+        };
+
+        struct VulkanSamplerStorage
+        {
+            explicit VulkanSamplerStorage(VkDevice device) : device(device)
+            {
+            }
+            ~VulkanSamplerStorage()
+            {
+                if (sampler)
+                    vkDestroySampler(device, sampler, nullptr);
+            }
+            VkDevice device;
+            VkSampler sampler = VK_NULL_HANDLE;
+            bool linear = false;
+        };
+
+        class VulkanSampler final : public RHI::Sampler
+        {
+        public:
+            explicit VulkanSampler(VkDevice device)
+                : storage(std::make_shared<VulkanSamplerStorage>(device))
+            {
+            }
+            std::shared_ptr<VulkanSamplerStorage> storage;
+        };
+
+        struct VulkanBindingLayoutStorage
+        {
+            explicit VulkanBindingLayoutStorage(VkDevice device) : device(device)
+            {
+            }
+            ~VulkanBindingLayoutStorage()
+            {
+                if (layout)
+                    vkDestroyDescriptorSetLayout(device, layout, nullptr);
+            }
+            VkDevice device;
+            VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+            std::uint32_t binding = 0;
+        };
+
+        class VulkanBindingLayout final : public RHI::BindingLayout
+        {
+        public:
+            explicit VulkanBindingLayout(VkDevice device)
+                : storage(std::make_shared<VulkanBindingLayoutStorage>(device))
+            {
+            }
+            std::shared_ptr<VulkanBindingLayoutStorage> storage;
+        };
+
+        struct VulkanBindingSetStorage
+        {
+            explicit VulkanBindingSetStorage(VkDevice device) : device(device)
+            {
+            }
+            ~VulkanBindingSetStorage()
+            {
+                if (pool)
+                    vkDestroyDescriptorPool(device, pool, nullptr);
+            }
+            VkDevice device;
+            VkDescriptorPool pool = VK_NULL_HANDLE;
+            VkDescriptorSet set = VK_NULL_HANDLE;
+            std::shared_ptr<VulkanBindingLayoutStorage> layout;
+            std::shared_ptr<VulkanTextureStorage> texture;
+            std::shared_ptr<VulkanSamplerStorage> sampler;
+        };
+
+        class VulkanBindingSet final : public RHI::BindingSet
+        {
+        public:
+            explicit VulkanBindingSet(VkDevice device)
+                : storage(std::make_shared<VulkanBindingSetStorage>(device))
+            {
+            }
+            std::shared_ptr<VulkanBindingSetStorage> storage;
         };
 
         class VulkanShader final : public RHI::Shader
@@ -242,6 +342,7 @@ namespace Eugenix::Vulkan
             VkDevice device;
             VkPipeline pipeline = VK_NULL_HANDLE;
             VkPipelineLayout layout = VK_NULL_HANDLE;
+            std::vector<std::shared_ptr<VulkanBindingLayoutStorage>> bindingLayouts;
         };
 
         class VulkanPipeline final : public RHI::GraphicsPipeline
@@ -272,14 +373,41 @@ namespace Eugenix::Vulkan
             RHI::Format attachmentFormat = RHI::Format::Undefined;
             std::vector<std::uint32_t> boundBindings;
             std::vector<std::uint32_t> requiredBindings;
+            std::shared_ptr<VulkanPipelineStorage> activePipeline;
+            std::vector<bool> boundResourceSets;
             // References are released only after this frame's submission fence signals.
             std::vector<std::shared_ptr<void>> retainedResources;
 
             void Barrier(const RHI::TextureBarrier& b) override
             {
                 auto* texture = dynamic_cast<VulkanTexture*>(b.texture);
-                if (!texture)
+                if (rendering || !texture || texture->device != device)
                     throw std::runtime_error("Invalid Vulkan texture barrier");
+                if (texture->storage)
+                {
+                    const auto usage = static_cast<std::uint32_t>(texture->desc.usage);
+                    auto supports = [usage](RHI::ResourceState state)
+                    {
+                        switch (state)
+                        {
+                        case RHI::ResourceState::Undefined:
+                            return true;
+                        case RHI::ResourceState::CopySource:
+                            return (usage & static_cast<std::uint32_t>(
+                                                RHI::TextureUsage::TransferSrc)) != 0;
+                        case RHI::ResourceState::CopyDestination:
+                            return (usage & static_cast<std::uint32_t>(
+                                                RHI::TextureUsage::TransferDst)) != 0;
+                        case RHI::ResourceState::ShaderResource:
+                            return (usage &
+                                    static_cast<std::uint32_t>(RHI::TextureUsage::Sampled)) != 0;
+                        default:
+                            return false;
+                        }
+                    };
+                    if (!supports(b.before) || !supports(b.after))
+                        throw std::invalid_argument("Texture usage does not support transition");
+                }
                 VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
                 barrier.image = texture->image;
                 barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -305,11 +433,53 @@ namespace Eugenix::Vulkan
                     barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
                     barrier.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
                 }
+                else if (texture->storage && b.before == RHI::ResourceState::Undefined &&
+                         b.after == RHI::ResourceState::CopyDestination)
+                {
+                    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                    barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                }
+                else if (texture->storage && b.before == RHI::ResourceState::CopyDestination &&
+                         b.after == RHI::ResourceState::ShaderResource)
+                {
+                    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                    barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+                }
+                else if (texture->storage && b.before == RHI::ResourceState::CopyDestination &&
+                         b.after == RHI::ResourceState::CopySource)
+                {
+                    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                    barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+                }
+                else if (texture->storage && b.before == RHI::ResourceState::CopySource &&
+                         b.after == RHI::ResourceState::ShaderResource)
+                {
+                    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                    barrier.srcAccessMask =
+                        VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                    barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                    barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+                }
                 else
                     throw std::runtime_error("Unsupported Vulkan texture transition");
                 VkDependencyInfo info{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
                 info.imageMemoryBarrierCount = 1;
                 info.pImageMemoryBarriers = &barrier;
+                if (texture->storage)
+                    retainedResources.push_back(texture->storage);
                 vkCmdPipelineBarrier2(buffer, &info);
             }
 
@@ -367,7 +537,7 @@ namespace Eugenix::Vulkan
             void BeginRendering(RHI::Texture& target, RHI::ClearColor color) override
             {
                 auto* texture = dynamic_cast<VulkanTexture*>(&target);
-                if (!texture || rendering)
+                if (!texture || texture->device != device || texture->storage || rendering)
                     throw std::runtime_error("Invalid Vulkan color attachment or rendering state");
                 VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
                 attachment.imageView = texture->view;
@@ -386,6 +556,8 @@ namespace Eugenix::Vulkan
                 viewportSet = false;
                 indexBufferBound = false;
                 indexCapacity = 0;
+                activePipeline.reset();
+                boundResourceSets.clear();
                 boundBindings.clear();
                 requiredBindings.clear();
                 rendering = true;
@@ -396,6 +568,8 @@ namespace Eugenix::Vulkan
                 if (!rendering)
                     throw std::logic_error("Rendering has not begun");
                 vkCmdEndRendering(buffer);
+                activePipeline.reset();
+                boundResourceSets.clear();
                 rendering = false;
             }
 
@@ -425,7 +599,28 @@ namespace Eugenix::Vulkan
                 vkCmdBindPipeline(
                     buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->storage->pipeline);
                 requiredBindings = pipeline->vertexBindings;
+                activePipeline = pipeline->storage;
+                boundResourceSets.assign(activePipeline->bindingLayouts.size(), false);
                 pipelineBound = true;
+            }
+
+            void BindResourceSet(std::uint32_t setIndex, RHI::BindingSet& source) override
+            {
+                auto* set = dynamic_cast<VulkanBindingSet*>(&source);
+                if (!rendering || !activePipeline || !set || set->storage->device != device ||
+                    setIndex >= activePipeline->bindingLayouts.size() ||
+                    set->storage->layout != activePipeline->bindingLayouts[setIndex])
+                    throw std::invalid_argument("Incompatible Vulkan binding set");
+                retainedResources.push_back(set->storage);
+                vkCmdBindDescriptorSets(buffer,
+                                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                        activePipeline->layout,
+                                        setIndex,
+                                        1,
+                                        &set->storage->set,
+                                        0,
+                                        nullptr);
+                boundResourceSets[setIndex] = true;
             }
 
             void BindVertexBuffer(std::uint32_t binding,
@@ -506,10 +701,73 @@ namespace Eugenix::Vulkan
             {
                 if (!rendering || !pipelineBound || !viewportSet)
                     throw std::logic_error("Draw requires rendering, a pipeline and a viewport");
+                if (std::find(boundResourceSets.begin(), boundResourceSets.end(), false) !=
+                    boundResourceSets.end())
+                    throw std::logic_error("Draw requires all resource sets to be bound");
                 for (auto binding : requiredBindings)
                     if (std::find(boundBindings.begin(), boundBindings.end(), binding) ==
                         boundBindings.end())
                         throw std::logic_error("Draw requires all vertex buffers to be bound");
+            }
+
+            void CopyTexture(RHI::Buffer& bufferResource,
+                             RHI::Texture& textureResource,
+                             std::uint64_t offset,
+                             bool toTexture)
+            {
+                auto* linear = dynamic_cast<VulkanBuffer*>(&bufferResource);
+                auto* texture = dynamic_cast<VulkanTexture*>(&textureResource);
+                const auto bufferUsage =
+                    toTexture ? RHI::BufferUsage::TransferSrc : RHI::BufferUsage::TransferDst;
+                const auto textureUsage =
+                    toTexture ? RHI::TextureUsage::TransferDst : RHI::TextureUsage::TransferSrc;
+                if (rendering || !linear || !texture || !texture->storage ||
+                    linear->device != device || texture->device != device ||
+                    !(static_cast<std::uint32_t>(linear->GetDesc().usage) &
+                      static_cast<std::uint32_t>(bufferUsage)) ||
+                    !(static_cast<std::uint32_t>(texture->desc.usage) &
+                      static_cast<std::uint32_t>(textureUsage)))
+                    throw std::invalid_argument(
+                        "Invalid texture copy resources or rendering state");
+                const std::uint64_t bytes = static_cast<std::uint64_t>(texture->desc.extent.width) *
+                                            texture->desc.extent.height * 4;
+                if (offset % 4 != 0 || offset > linear->GetDesc().size ||
+                    bytes > linear->GetDesc().size - offset)
+                    throw std::invalid_argument("Invalid texture copy buffer range");
+                retainedResources.push_back(linear->storage);
+                retainedResources.push_back(texture->storage);
+                VkBufferImageCopy region{};
+                region.bufferOffset = offset;
+                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                region.imageExtent = {texture->desc.extent.width, texture->desc.extent.height, 1};
+                if (toTexture)
+                    vkCmdCopyBufferToImage(buffer,
+                                           linear->storage->handle,
+                                           texture->image,
+                                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                           1,
+                                           &region);
+                else
+                    vkCmdCopyImageToBuffer(buffer,
+                                           texture->image,
+                                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                           linear->storage->handle,
+                                           1,
+                                           &region);
+            }
+
+            void CopyBufferToTexture(RHI::Buffer& source,
+                                     RHI::Texture& destination,
+                                     std::uint64_t offset) override
+            {
+                CopyTexture(source, destination, offset, true);
+            }
+
+            void CopyTextureToBuffer(RHI::Texture& source,
+                                     RHI::Buffer& destination,
+                                     std::uint64_t offset) override
+            {
+                CopyTexture(destination, source, offset, false);
             }
 
             void Draw(std::uint32_t vertexCount, std::uint32_t firstVertex) override
@@ -578,10 +836,12 @@ namespace Eugenix::Vulkan
                 return buffer;
             }
 
-            std::unique_ptr<RHI::Texture> CreateTexture(const RHI::TextureDesc&) override
-            {
-                throw std::runtime_error("Vulkan textures are not implemented");
-            }
+            std::unique_ptr<RHI::Texture> CreateTexture(const RHI::TextureDesc& desc) override;
+            std::unique_ptr<RHI::Sampler> CreateSampler(const RHI::SamplerDesc& desc) override;
+            std::unique_ptr<RHI::BindingLayout>
+            CreateBindingLayout(const RHI::BindingLayoutDesc& desc) override;
+            std::unique_ptr<RHI::BindingSet>
+            CreateBindingSet(const RHI::BindingSetDesc& desc) override;
 
             std::unique_ptr<RHI::Shader> CreateShader(const RHI::ShaderDesc& desc) override;
             std::unique_ptr<RHI::GraphicsPipeline>
@@ -742,6 +1002,209 @@ namespace Eugenix::Vulkan
                 Check(vkCreateFence(device_, &fence, nullptr, &frame.fence), "vkCreateFence");
             }
         }
+        std::unique_ptr<RHI::Texture> VulkanDevice::CreateTexture(const RHI::TextureDesc& desc)
+        {
+            VkFormat format = VK_FORMAT_UNDEFINED;
+            if (desc.format == RHI::Format::RGBA8_UNorm)
+                format = VK_FORMAT_R8G8B8A8_UNORM;
+            else if (desc.format == RHI::Format::RGBA8_SRGB)
+                format = VK_FORMAT_R8G8B8A8_SRGB;
+            else
+                throw std::invalid_argument("Only RGBA8 textures are currently supported");
+            const auto bits = static_cast<std::uint32_t>(desc.usage);
+            constexpr auto known = static_cast<std::uint32_t>(RHI::TextureUsage::Sampled) |
+                                   static_cast<std::uint32_t>(RHI::TextureUsage::TransferDst) |
+                                   static_cast<std::uint32_t>(RHI::TextureUsage::TransferSrc);
+            if (!desc.extent.width || !desc.extent.height || !bits || (bits & ~known))
+                throw std::invalid_argument("Invalid texture extent or usage");
+            VkImageUsageFlags usage = 0;
+            if (bits & static_cast<std::uint32_t>(RHI::TextureUsage::Sampled))
+                usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+            if (bits & static_cast<std::uint32_t>(RHI::TextureUsage::TransferDst))
+                usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            if (bits & static_cast<std::uint32_t>(RHI::TextureUsage::TransferSrc))
+                usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            VkImageFormatProperties imageProperties{};
+            Check(vkGetPhysicalDeviceImageFormatProperties(physical_,
+                                                           format,
+                                                           VK_IMAGE_TYPE_2D,
+                                                           VK_IMAGE_TILING_OPTIMAL,
+                                                           usage,
+                                                           0,
+                                                           &imageProperties),
+                  "vkGetPhysicalDeviceImageFormatProperties");
+            if (desc.extent.width > imageProperties.maxExtent.width ||
+                desc.extent.height > imageProperties.maxExtent.height)
+                throw std::invalid_argument("Texture extent exceeds device limits");
+            auto texture = std::make_unique<VulkanTexture>();
+            texture->device = device_;
+            texture->desc = desc;
+            texture->storage = std::make_shared<VulkanTextureStorage>(device_);
+            auto& storage = *texture->storage;
+            VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            image.imageType = VK_IMAGE_TYPE_2D;
+            image.format = format;
+            image.extent = {desc.extent.width, desc.extent.height, 1};
+            image.mipLevels = 1;
+            image.arrayLayers = 1;
+            image.samples = VK_SAMPLE_COUNT_1_BIT;
+            image.tiling = VK_IMAGE_TILING_OPTIMAL;
+            image.usage = usage;
+            image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            Check(vkCreateImage(device_, &image, nullptr, &storage.image), "vkCreateImage");
+            VkMemoryRequirements requirements{};
+            vkGetImageMemoryRequirements(device_, storage.image, &requirements);
+            VkPhysicalDeviceMemoryProperties properties{};
+            vkGetPhysicalDeviceMemoryProperties(physical_, &properties);
+            std::uint32_t index = UINT32_MAX;
+            for (std::uint32_t i = 0; i < properties.memoryTypeCount; ++i)
+                if ((requirements.memoryTypeBits & (1u << i)) &&
+                    (properties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+                {
+                    index = i;
+                    break;
+                }
+            if (index == UINT32_MAX)
+                throw std::runtime_error("No device-local image memory");
+            VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            allocation.allocationSize = requirements.size;
+            allocation.memoryTypeIndex = index;
+            Check(vkAllocateMemory(device_, &allocation, nullptr, &storage.memory),
+                  "vkAllocateMemory");
+            Check(vkBindImageMemory(device_, storage.image, storage.memory, 0),
+                  "vkBindImageMemory");
+            if (bits & static_cast<std::uint32_t>(RHI::TextureUsage::Sampled))
+            {
+                VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+                view.image = storage.image;
+                view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                view.format = format;
+                view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                Check(vkCreateImageView(device_, &view, nullptr, &storage.view),
+                      "vkCreateImageView");
+            }
+            texture->image = storage.image;
+            texture->view = storage.view;
+            return texture;
+        }
+
+        std::unique_ptr<RHI::Sampler> VulkanDevice::CreateSampler(const RHI::SamplerDesc& desc)
+        {
+            auto convertFilter = [](RHI::Filter filter)
+            {
+                switch (filter)
+                {
+                case RHI::Filter::Nearest:
+                    return VK_FILTER_NEAREST;
+                case RHI::Filter::Linear:
+                    return VK_FILTER_LINEAR;
+                default:
+                    throw std::invalid_argument("Unsupported sampler filter");
+                }
+            };
+            VkSamplerAddressMode address;
+            switch (desc.addressMode)
+            {
+            case RHI::AddressMode::Repeat:
+                address = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+                break;
+            case RHI::AddressMode::ClampToEdge:
+                address = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+                break;
+            default:
+                throw std::invalid_argument("Unsupported sampler address mode");
+            }
+            auto sampler = std::make_unique<VulkanSampler>(device_);
+            sampler->storage->linear =
+                desc.minFilter == RHI::Filter::Linear || desc.magFilter == RHI::Filter::Linear;
+            VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+            info.minFilter = convertFilter(desc.minFilter);
+            info.magFilter = convertFilter(desc.magFilter);
+            info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            info.addressModeU = address;
+            info.addressModeV = address;
+            info.addressModeW = address;
+            info.maxLod = 0.0f;
+            Check(vkCreateSampler(device_, &info, nullptr, &sampler->storage->sampler),
+                  "vkCreateSampler");
+            return sampler;
+        }
+
+        std::unique_ptr<RHI::BindingLayout>
+        VulkanDevice::CreateBindingLayout(const RHI::BindingLayoutDesc& desc)
+        {
+            auto layout = std::make_unique<VulkanBindingLayout>(device_);
+            layout->storage->binding = desc.binding;
+            VkDescriptorSetLayoutBinding item{};
+            item.binding = desc.binding;
+            item.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            item.descriptorCount = 1;
+            item.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+            VkDescriptorSetLayoutCreateInfo info{
+                VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            info.bindingCount = 1;
+            info.pBindings = &item;
+            Check(vkCreateDescriptorSetLayout(device_, &info, nullptr, &layout->storage->layout),
+                  "vkCreateDescriptorSetLayout");
+            return layout;
+        }
+
+        std::unique_ptr<RHI::BindingSet>
+        VulkanDevice::CreateBindingSet(const RHI::BindingSetDesc& desc)
+        {
+            auto* layout = dynamic_cast<VulkanBindingLayout*>(desc.layout);
+            auto* texture = dynamic_cast<VulkanTexture*>(desc.texture);
+            auto* sampler = dynamic_cast<VulkanSampler*>(desc.sampler);
+            if (!layout || !texture || !texture->storage || !sampler ||
+                layout->storage->device != device_ || texture->device != device_ ||
+                sampler->storage->device != device_ ||
+                !(static_cast<std::uint32_t>(texture->desc.usage) &
+                  static_cast<std::uint32_t>(RHI::TextureUsage::Sampled)))
+                throw std::invalid_argument("Invalid sampled texture binding set");
+            if (sampler->storage->linear)
+            {
+                VkFormatProperties props{};
+                vkGetPhysicalDeviceFormatProperties(physical_,
+                                                    texture->desc.format == RHI::Format::RGBA8_SRGB
+                                                        ? VK_FORMAT_R8G8B8A8_SRGB
+                                                        : VK_FORMAT_R8G8B8A8_UNORM,
+                                                    &props);
+                if (!(props.optimalTilingFeatures &
+                      VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+                    throw std::invalid_argument("Texture format does not support linear filtering");
+            }
+            auto result = std::make_unique<VulkanBindingSet>(device_);
+            auto& storage = *result->storage;
+            storage.layout = layout->storage;
+            storage.texture = texture->storage;
+            storage.sampler = sampler->storage;
+            VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+            VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            pool.maxSets = 1;
+            pool.poolSizeCount = 1;
+            pool.pPoolSizes = &size;
+            Check(vkCreateDescriptorPool(device_, &pool, nullptr, &storage.pool),
+                  "vkCreateDescriptorPool");
+            VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            allocate.descriptorPool = storage.pool;
+            allocate.descriptorSetCount = 1;
+            allocate.pSetLayouts = &storage.layout->layout;
+            Check(vkAllocateDescriptorSets(device_, &allocate, &storage.set),
+                  "vkAllocateDescriptorSets");
+            VkDescriptorImageInfo image{storage.sampler->sampler,
+                                        storage.texture->view,
+                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstSet = storage.set;
+            write.dstBinding = storage.layout->binding;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            write.pImageInfo = &image;
+            vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+            return result;
+        }
+
         std::unique_ptr<RHI::Shader> VulkanDevice::CreateShader(const RHI::ShaderDesc& desc)
         {
             if (desc.bytecode.empty() || desc.bytecode.front() != 0x07230203)
@@ -792,7 +1255,22 @@ namespace Eugenix::Vulkan
             }
             auto pipeline = std::make_unique<VulkanPipeline>(device_);
             pipeline->colorFormat = desc.colorFormat;
+            VkPhysicalDeviceProperties pipelineProperties{};
+            vkGetPhysicalDeviceProperties(physical_, &pipelineProperties);
+            if (desc.bindingLayouts.size() > pipelineProperties.limits.maxBoundDescriptorSets)
+                throw std::invalid_argument("Too many binding layouts");
+            std::vector<VkDescriptorSetLayout> layouts;
+            for (auto* base : desc.bindingLayouts)
+            {
+                auto* item = dynamic_cast<VulkanBindingLayout*>(base);
+                if (!item || item->storage->device != device_)
+                    throw std::invalid_argument("Invalid Vulkan binding layout");
+                pipeline->storage->bindingLayouts.push_back(item->storage);
+                layouts.push_back(item->storage->layout);
+            }
             VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            layout.setLayoutCount = static_cast<std::uint32_t>(layouts.size());
+            layout.pSetLayouts = layouts.data();
             Check(vkCreatePipelineLayout(device_, &layout, nullptr, &pipeline->storage->layout),
                   "vkCreatePipelineLayout");
             VkPipelineShaderStageCreateInfo stages[2]{};
@@ -944,6 +1422,7 @@ namespace Eugenix::Vulkan
                         vkDestroySemaphore(device_, frame.imageAvailable, nullptr);
                     if (frame.pool)
                         vkDestroyCommandPool(device_, frame.pool, nullptr);
+                    frame.commands.activePipeline.reset();
                     frame.commands.retainedResources.clear();
                 }
                 vkDestroyDevice(device_, nullptr);
@@ -1045,6 +1524,7 @@ namespace Eugenix::Vulkan
             {
                 auto texture = std::make_unique<VulkanTexture>();
                 texture->image = image;
+                texture->device = device_;
                 texture->desc.extent = {extent.width, extent.height};
                 switch (format.format)
                 {

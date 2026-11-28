@@ -118,6 +118,41 @@ int main()
         };
         auto index16 = createIndexBuffers(std::as_bytes(std::span(indices16)));
         auto index32 = createIndexBuffers(std::as_bytes(std::span(indices32)));
+        auto texture = context.device->CreateTexture(
+            {{Eugenix::TriangleTextureWidth, Eugenix::TriangleTextureHeight},
+             Eugenix::RHI::Format::RGBA8_UNorm,
+             "Smoke texture",
+             Eugenix::RHI::TextureUsage::Sampled | Eugenix::RHI::TextureUsage::TransferDst |
+                 Eugenix::RHI::TextureUsage::TransferSrc});
+        auto textureStaging = context.device->CreateBuffer({sizeof(Eugenix::TriangleTexturePixels),
+                                                            Eugenix::RHI::BufferUsage::TransferSrc,
+                                                            Eugenix::RHI::MemoryUsage::CPUToGPU,
+                                                            "Texture upload"});
+        auto textureReadback = context.device->CreateBuffer({sizeof(Eugenix::TriangleTexturePixels),
+                                                             Eugenix::RHI::BufferUsage::TransferDst,
+                                                             Eugenix::RHI::MemoryUsage::GPUToCPU,
+                                                             "Texture readback"});
+        std::memcpy(textureStaging->Map(),
+                    Eugenix::TriangleTexturePixels.data(),
+                    sizeof(Eugenix::TriangleTexturePixels));
+        textureStaging->Flush(0, sizeof(Eugenix::TriangleTexturePixels));
+        textureStaging->Unmap();
+        auto sampler = context.device->CreateSampler({Eugenix::RHI::Filter::Nearest,
+                                                      Eugenix::RHI::Filter::Nearest,
+                                                      Eugenix::RHI::AddressMode::ClampToEdge});
+        auto textureLayout = context.device->CreateBindingLayout({0});
+        auto textureBindings =
+            context.device->CreateBindingSet({textureLayout.get(), texture.get(), sampler.get()});
+        auto otherLayout = context.device->CreateBindingLayout({0});
+        auto otherBindings =
+            context.device->CreateBindingSet({otherLayout.get(), texture.get(), sampler.get()});
+        auto transferOnly =
+            context.device->CreateTexture({{2, 2},
+                                           Eugenix::RHI::Format::RGBA8_UNorm,
+                                           "Transfer-only image",
+                                           Eugenix::RHI::TextureUsage::TransferDst});
+        transferOnly.reset();
+        sampler.reset(); // The binding set retains the native sampler.
         std::unique_ptr<Eugenix::RHI::GraphicsPipeline> pipeline;
         Eugenix::RHI::Format pipelineFormat = Eugenix::RHI::Format::Undefined;
         bool uploadPending = true;
@@ -134,8 +169,9 @@ int main()
                 {
                     if (pipeline)
                         context.device->WaitIdle();
-                    pipeline = context.device->CreateGraphicsPipeline(
-                        Eugenix::MakeTrianglePipelineDesc(*vertex, *fragment, format));
+                    pipeline =
+                        context.device->CreateGraphicsPipeline(Eugenix::MakeTrianglePipelineDesc(
+                            *vertex, *fragment, format, *textureLayout));
                     pipelineFormat = format;
                 }
                 if (uploadPending)
@@ -181,6 +217,22 @@ int main()
                     };
                     uploadIndex(index16, sizeof(indices16));
                     uploadIndex(index32, sizeof(indices32));
+                    frame->commands->Barrier({texture.get(),
+                                              Eugenix::RHI::ResourceState::Undefined,
+                                              Eugenix::RHI::ResourceState::CopyDestination});
+                    frame->commands->CopyBufferToTexture(*textureStaging, *texture);
+                    textureStaging.reset();
+                    frame->commands->Barrier({texture.get(),
+                                              Eugenix::RHI::ResourceState::CopyDestination,
+                                              Eugenix::RHI::ResourceState::CopySource});
+                    frame->commands->CopyTextureToBuffer(*texture, *textureReadback);
+                    frame->commands->Barrier({textureReadback.get(),
+                                              Eugenix::RHI::ResourceState::CopyDestination,
+                                              Eugenix::RHI::ResourceState::HostRead});
+                    frame->commands->Barrier({texture.get(),
+                                              Eugenix::RHI::ResourceState::CopySource,
+                                              Eugenix::RHI::ResourceState::ShaderResource});
+                    texture.reset(); // The descriptor set retains the image and view.
                 }
                 frame->commands->Barrier({frame->backbuffer,
                                           Eugenix::RHI::ResourceState::Undefined,
@@ -190,6 +242,40 @@ int main()
                 frame->commands->BindPipeline(*pipeline);
                 if (uploadPending || (releaseOnLastFrame && i == 7))
                     pipeline.reset(); // The recorded bind keeps the native pipeline alive.
+                bool missingSetRejected = false;
+                try
+                {
+                    frame->commands->Draw(3);
+                }
+                catch (const std::logic_error& error)
+                {
+                    missingSetRejected =
+                        std::string(error.what()).find("resource sets") != std::string::npos;
+                }
+                if (!missingSetRejected)
+                    throw std::runtime_error("Draw without a resource set was accepted");
+                if (otherBindings)
+                {
+                    bool wrongLayoutRejected = false;
+                    try
+                    {
+                        frame->commands->BindResourceSet(0, *otherBindings);
+                    }
+                    catch (const std::invalid_argument&)
+                    {
+                        wrongLayoutRejected = true;
+                    }
+                    if (!wrongLayoutRejected)
+                        throw std::runtime_error("Incompatible resource set was accepted");
+                    otherBindings.reset();
+                    otherLayout.reset();
+                }
+                frame->commands->BindResourceSet(0, *textureBindings);
+                if (releaseOnLastFrame && i == 7)
+                {
+                    textureBindings.reset();
+                    textureLayout.reset();
+                }
                 bool missingBufferRejected = false;
                 try
                 {
@@ -284,6 +370,14 @@ int main()
                     };
                     checkIndices(index16, std::as_bytes(std::span(indices16)));
                     checkIndices(index32, std::as_bytes(std::span(indices32)));
+                    const auto* textureData = textureReadback->Map();
+                    textureReadback->Invalidate(0, sizeof(Eugenix::TriangleTexturePixels));
+                    if (std::memcmp(textureData,
+                                    Eugenix::TriangleTexturePixels.data(),
+                                    sizeof(Eugenix::TriangleTexturePixels)) != 0)
+                        throw std::runtime_error("Texture staging copy did not preserve pixels");
+                    textureReadback->Unmap();
+                    textureReadback.reset();
                     uploadPending = false;
                 }
             }

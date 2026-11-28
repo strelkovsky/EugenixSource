@@ -6,8 +6,9 @@
 #include <vector>
 
 // Resource wrappers may be released after recording a command: the backend retains
-// recorded buffers and pipelines until the submission completes. The device must
-// outlive all resource wrappers. The API is currently single-threaded.
+// recorded buffers, textures, binding sets and pipelines until submission completes.
+// A binding set retains its layout, texture and sampler. The device must outlive
+// all resource wrappers. The API is currently single-threaded.
 namespace Eugenix::RHI
 {
     enum class Backend : std::uint8_t
@@ -91,11 +92,26 @@ namespace Eugenix::RHI
         std::string debugName;
     };
 
+    enum class TextureUsage : std::uint32_t
+    {
+        Sampled = 1,
+        TransferDst = 2,
+        TransferSrc = 4
+    };
+
+    constexpr TextureUsage operator|(TextureUsage a, TextureUsage b) noexcept
+    {
+        return static_cast<TextureUsage>(static_cast<std::uint32_t>(a) |
+                                         static_cast<std::uint32_t>(b));
+    }
+
+    // Initial textures are 2D RGBA8, with one mip and one array layer.
     struct TextureDesc
     {
         Extent2D extent;
         Format format = Format::Undefined;
         std::string debugName;
+        TextureUsage usage = TextureUsage::Sampled;
     };
 
     class Resource
@@ -125,6 +141,53 @@ namespace Eugenix::RHI
     {
     public:
         [[nodiscard]] virtual const TextureDesc& GetDesc() const noexcept = 0;
+    };
+
+    enum class Filter : std::uint8_t
+    {
+        Nearest,
+        Linear
+    };
+
+    enum class AddressMode : std::uint8_t
+    {
+        Repeat,
+        ClampToEdge
+    };
+
+    struct SamplerDesc
+    {
+        Filter minFilter = Filter::Linear;
+        Filter magFilter = Filter::Linear;
+        AddressMode addressMode = AddressMode::Repeat;
+    };
+
+    class Sampler : public Resource
+    {
+    };
+
+    // Initial binding support: one combined sampled texture/sampler per set,
+    // visible in the fragment shader. The binding number is specified here.
+    struct BindingLayoutDesc
+    {
+        std::uint32_t binding = 0;
+    };
+
+    class BindingLayout : public Resource
+    {
+    };
+
+    // Sets are immutable and must use the exact layout supplied to the pipeline.
+    // Texture state transitions are the caller's responsibility.
+    struct BindingSetDesc
+    {
+        BindingLayout* layout = nullptr;
+        Texture* texture = nullptr;
+        Sampler* sampler = nullptr;
+    };
+
+    class BindingSet : public Resource
+    {
     };
 
     enum class ShaderStage : std::uint8_t
@@ -167,6 +230,8 @@ namespace Eugenix::RHI
         Format colorFormat = Format::Undefined;
         std::vector<VertexBinding> vertexBindings;
         std::vector<VertexAttribute> vertexAttributes;
+        // Set index corresponds to the layout's position in this array.
+        std::vector<BindingLayout*> bindingLayouts;
     };
 
     class GraphicsPipeline : public Resource
@@ -204,6 +269,7 @@ namespace Eugenix::RHI
         virtual void EndRendering() = 0;
         virtual void SetViewportAndScissor(Extent2D extent) = 0;
         virtual void BindPipeline(GraphicsPipeline&) = 0;
+        virtual void BindResourceSet(std::uint32_t setIndex, BindingSet&) = 0;
         virtual void BindVertexBuffer(std::uint32_t binding, Buffer&, std::uint64_t offset = 0) = 0;
         // Offset is in bytes and must be aligned to the selected index type.
         virtual void BindIndexBuffer(Buffer&, IndexType, std::uint64_t offset = 0) = 0;
@@ -215,6 +281,14 @@ namespace Eugenix::RHI
                                 std::uint64_t size,
                                 std::uint64_t sourceOffset = 0,
                                 std::uint64_t destinationOffset = 0) = 0;
+        // Copies the entire tightly packed, single-mip RGBA8 texture. Buffer
+        // offsets must be four-byte aligned; the caller supplies image barriers.
+        virtual void CopyBufferToTexture(Buffer& source,
+                                         Texture& destination,
+                                         std::uint64_t sourceOffset = 0) = 0;
+        virtual void CopyTextureToBuffer(Texture& source,
+                                         Buffer& destination,
+                                         std::uint64_t destinationOffset = 0) = 0;
         virtual void Draw(std::uint32_t vertexCount, std::uint32_t firstVertex = 0) = 0;
         // firstIndex is measured in indices; vertexOffset is added to each index.
         // The caller must ensure the resulting indices refer to valid vertex data.
@@ -248,6 +322,11 @@ namespace Eugenix::RHI
         [[nodiscard]] virtual Backend GetBackend() const noexcept = 0;
         [[nodiscard]] virtual std::unique_ptr<Buffer> CreateBuffer(const BufferDesc&) = 0;
         [[nodiscard]] virtual std::unique_ptr<Texture> CreateTexture(const TextureDesc&) = 0;
+        [[nodiscard]] virtual std::unique_ptr<Sampler> CreateSampler(const SamplerDesc&) = 0;
+        [[nodiscard]] virtual std::unique_ptr<BindingLayout>
+        CreateBindingLayout(const BindingLayoutDesc&) = 0;
+        [[nodiscard]] virtual std::unique_ptr<BindingSet>
+        CreateBindingSet(const BindingSetDesc&) = 0;
         [[nodiscard]] virtual std::unique_ptr<Shader> CreateShader(const ShaderDesc&) = 0;
         [[nodiscard]] virtual std::unique_ptr<GraphicsPipeline>
         CreateGraphicsPipeline(const GraphicsPipelineDesc&) = 0;
