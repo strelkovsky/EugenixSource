@@ -46,13 +46,17 @@ namespace Eugenix
                 std::lround(std::lerp(topValue, bottomValue, v - top)));
         }
 
-        ImageData PackReflectionMaps(const ImageData& specular, const ImageData& roughness)
+        ImageData PackReflectionMaps(const ImageData& specular,
+                                     const ImageData& roughness,
+                                     const ImageData& metallic)
         {
-            // Use the larger source by texel count. Both channels share one texture and mip chain.
+            // Use the largest source by texel count. All channels share one texture and mip chain.
+            const auto* largest = std::max({&specular, &roughness, &metallic},
+                                           [](const ImageData* a, const ImageData* b)
+                                           { return a->pixels.size() < b->pixels.size(); });
             ImageData packed;
-            packed.extent = specular.pixels.size() >= roughness.pixels.size() ? specular.extent
-                                                                              : roughness.extent;
-            packed.pixels.resize(std::max(specular.pixels.size(), roughness.pixels.size()));
+            packed.extent = largest->extent;
+            packed.pixels.resize(largest->pixels.size());
             for (std::uint32_t y = 0; y < packed.extent.height; ++y)
             {
                 for (std::uint32_t x = 0; x < packed.extent.width; ++x)
@@ -60,6 +64,7 @@ namespace Eugenix
                     const auto i = (static_cast<std::size_t>(y) * packed.extent.width + x) * 4;
                     packed.pixels[i] = SampleRed(specular, packed.extent, x, y);
                     packed.pixels[i + 1] = SampleRed(roughness, packed.extent, x, y);
+                    packed.pixels[i + 2] = SampleRed(metallic, packed.extent, x, y);
                     packed.pixels[i + 3] = 255;
                 }
             }
@@ -70,10 +75,12 @@ namespace Eugenix
     VulkanRenderer::VulkanRenderer(std::filesystem::path texturePath,
                                    std::filesystem::path normalMapPath,
                                    std::filesystem::path specularMapPath,
-                                   std::filesystem::path roughnessMapPath)
+                                   std::filesystem::path roughnessMapPath,
+                                   std::filesystem::path metallicMapPath)
         : texturePath_(std::move(texturePath)), normalMapPath_(std::move(normalMapPath)),
           specularMapPath_(std::move(specularMapPath)),
-          roughnessMapPath_(std::move(roughnessMapPath))
+          roughnessMapPath_(std::move(roughnessMapPath)),
+          metallicMapPath_(std::move(metallicMapPath))
     {
     }
 
@@ -115,6 +122,7 @@ namespace Eugenix
         auto normalPath = normalMapPath_;
         auto specularPath = specularMapPath_;
         auto roughnessPath = roughnessMapPath_;
+        auto metallicPath = metallicMapPath_;
         if (albedoPath.empty())
         {
             const char* basePath = SDL_GetBasePath();
@@ -131,6 +139,8 @@ namespace Eugenix
                 specularPath = assets / "checker_specular.png";
             if (roughnessPath.empty())
                 roughnessPath = assets / "checker_roughness.png";
+            if (metallicPath.empty())
+                metallicPath = assets / "checker_metallic.png";
         }
 
         const auto albedo = LoadImage(albedoPath);
@@ -141,7 +151,9 @@ namespace Eugenix
         // 107 / 255 reproduces the old Blinn-Phong exponent of approximately 40.
         const auto roughness = roughnessPath.empty() ? ImageData{{1, 1}, {107, 107, 107, 255}}
                                                      : LoadImage(roughnessPath);
-        const auto reflection = PackReflectionMaps(specular, roughness);
+        const auto metallic =
+            metallicPath.empty() ? ImageData{{1, 1}, {0, 0, 0, 255}} : LoadImage(metallicPath);
+        const auto reflection = PackReflectionMaps(specular, roughness, metallic);
         const auto maxMipLevels = std::max({RHI::GetMipLevelCount(albedo.extent),
                                             RHI::GetMipLevelCount(normals.extent),
                                             RHI::GetMipLevelCount(reflection.extent)});

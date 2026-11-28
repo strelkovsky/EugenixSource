@@ -8,7 +8,7 @@ layout(location = 4) flat in vec4 viewTangent;
 layout(set = 0, binding = 0) uniform sampler2D colorTexture;
 // Каналы карты нормалей хранят компоненты вектора. Читаем их без преобразования sRGB.
 layout(set = 2, binding = 0) uniform sampler2D normalTexture;
-// Красный канал задаёт силу блика, зелёный хранит шероховатость. Оба канала линейные.
+// Линейные каналы R, G и B задают силу блика, шероховатость и металличность.
 layout(set = 3, binding = 0) uniform sampler2D reflectionTexture;
 layout(location = 0) out vec4 outColor;
 
@@ -32,7 +32,7 @@ void main()
     float diffuse = max(dot(normal, toLight), 0.0);
     float lighting = ambient + (1.0 - ambient) * diffuse;
 
-    vec2 reflection = texture(reflectionTexture, textureCoordinate).rg;
+    vec3 reflection = texture(reflectionTexture, textureCoordinate).rgb;
     // Чем выше шероховатость, тем меньше показатель степени и тем шире блик.
     float shininess = exp2(mix(7.0, 3.0, reflection.g));
 
@@ -44,7 +44,10 @@ void main()
         specular = specularStrength * pow(max(dot(normal, halfway), 0.0), shininess);
     }
 
-    // Маска ослабляет только зеркальный вклад. Рассеянный свет остаётся и в швах.
     vec4 albedo = texture(colorTexture, textureCoordinate);
-    outColor = vec4(albedo.rgb * lighting + vec3(specular * reflection.r), albedo.a);
+    // У неметалла блик белый, у металла он принимает цвет материала.
+    vec3 specularTint = mix(vec3(1.0), albedo.rgb, reflection.b);
+    // Маска ослабляет только зеркальный вклад. Рассеянный свет остаётся и в швах.
+    vec3 reflectedLight = specularTint * (specular * reflection.r);
+    outColor = vec4(albedo.rgb * lighting + reflectedLight, albedo.a);
 }
