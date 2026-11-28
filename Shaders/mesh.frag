@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "point_shadow.glsl"
+#include "ibl_atlas.glsl"
 
 layout(location = 0) in vec3 viewNormal;
 layout(location = 1) in vec2 textureCoordinate;
@@ -12,10 +13,12 @@ layout(location = 6) in vec4 lightClipPosition;
 layout(location = 7) flat in vec4 viewPointLightPositionRange;
 layout(location = 8) flat in vec4 pointLightColorIntensity;
 layout(location = 9) in vec3 fromPointLight;
+layout(location = 10) flat in mat3 viewToWorld;
 // Цвет, карта нормалей и свойства поверхности относятся к материалу экземпляра.
 layout(set = 0, binding = 0) uniform sampler2D materialTextures[3];
 // Карта направленного света и атлас точечного света общие для всех экземпляров кадра.
 layout(set = 2, binding = 0) uniform sampler2D shadowMaps[2];
+layout(set = 3, binding = 0) uniform sampler2D environmentAtlas;
 layout(location = 0) out vec4 outColor;
 
 float ShadowVisibility(vec4 lightClip, float facingLight)
@@ -100,9 +103,7 @@ vec3 DirectLighting(vec3 normal, vec3 toLight, vec3 toCamera, float alphaSquared
     float nDotHSquared = nDotH * nDotH;
     float denominator = (1.0 - nDotHSquared) + nDotHSquared * alphaSquared;
     float distribution = alphaSquared / (pi * denominator * denominator);
-    float viewTerm = nDotL * sqrt(mix(alphaSquared, 1.0, nDotV * nDotV));
-    float lightTerm = nDotV * sqrt(mix(alphaSquared, 1.0, nDotL * nDotL));
-    float visibility = 0.5 / max(viewTerm + lightTerm, 1e-6);
+    float visibility = GgxVisibility(nDotL, nDotV, alphaSquared);
 
     // Френель Шлика меняет долю отражённого света с углом. Карта бликов ослабляет этот вклад.
     float grazing = 1.0 - vDotH;
@@ -113,10 +114,33 @@ vec3 DirectLighting(vec3 normal, vec3 toLight, vec3 toCamera, float alphaSquared
     return (diffuse + specular) * nDotL;
 }
 
+vec3 EnvironmentLighting(vec3 normal, vec3 toCamera, float roughness,
+                         vec3 diffuseColor, vec3 f0, float specularMask, float ao)
+{
+    // Для сцены без панорамы рендерер привязывает пустую текстуру 1 × 1.
+    if (textureSize(environmentAtlas, 0).x == 1)
+        return diffuseColor * (0.20 * ao);
+
+    vec3 worldNormal = normalize(viewToWorld * normal);
+    vec3 worldReflection = normalize(viewToWorld * reflect(-toCamera, normal));
+    vec3 irradiance = IblSampleLayer(environmentAtlas, IblPanoramaUV(worldNormal), iblDiffuseLayer).rgb;
+    vec2 reflectionUV = IblPanoramaUV(worldReflection);
+    float level = roughness * float(iblReflectionCount - 1);
+    int low = int(level);
+    int high = min(low + 1, iblReflectionCount - 1);
+    vec3 radiance = mix(IblSampleLayer(environmentAtlas, reflectionUV, low).rgb,
+                        IblSampleLayer(environmentAtlas, reflectionUV, high).rgb, fract(level));
+
+    float nDotV = clamp(dot(normal, toCamera), 0.0, 1.0);
+    vec2 brdf = IblSampleLayer(environmentAtlas, vec2(nDotV, roughness), iblBrdfLayer).rg;
+    // Раздельно учитываем отфильтрованную яркость и угловой отклик материала.
+    vec3 specular = radiance * (f0 * brdf.x + brdf.y) * specularMask;
+    vec3 diffuse = irradiance * diffuseColor * (1.0 - f0 * specularMask);
+    return (diffuse + specular) * ao;
+}
+
 void main()
 {
-    const float ambient = 0.20;
-
     // Строим базис для перевода нормали в координаты камеры. Знак направляет битангент вдоль роста V.
     vec3 surfaceNormal = normalize(viewNormal);
     vec3 tangent = normalize(viewTangent.xyz - surfaceNormal * dot(surfaceNormal, viewTangent.xyz));
@@ -146,8 +170,9 @@ void main()
     vec3 faceNormal = normalize(cross(dFdx(viewPosition), dFdy(viewPosition)));
     if (dot(faceNormal, surfaceNormal) < 0.0)
         faceNormal = -faceNormal;
-    // AO влияет на фон, а карта теней ослабляет вклад направленного света.
-    vec3 lighting = diffuseColor * (ambient * properties.a);
+    // AO ослабляет свет окружения. Карты теней применяются к прямым источникам отдельно.
+    vec3 lighting = EnvironmentLighting(normal, toCamera, roughness, diffuseColor,
+                                        f0, properties.r, properties.a);
     float facingDirectional = dot(faceNormal, toDirectionalLight);
     if (facingDirectional > 0.0)
     {

@@ -49,13 +49,17 @@ if(EUGENIX_BUILD_APP)
     find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
     foreach(SHADER IN ITEMS triangle.vert triangle.frag mesh.vert mesh.frag shadow.vert
                             point_shadow.vert light_marker.vert light_marker.frag fullscreen.vert
-                            bloom_extract.frag bloom_blur.frag bloom_composite.frag exposure_meter.frag)
+                            bloom_extract.frag bloom_blur.frag bloom_composite.frag exposure_meter.frag
+                            ibl_prefilter.frag)
         string(REPLACE "." "_" SHADER_NAME "${SHADER}")
         set(SPIRV_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER}.spv")
         set(HEADER_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER_NAME}.hpp")
         set(SHADER_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/${SHADER}")
         if(SHADER STREQUAL "mesh.frag" OR SHADER STREQUAL "point_shadow.vert")
             list(APPEND SHADER_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/point_shadow.glsl")
+        endif()
+        if(SHADER STREQUAL "mesh.frag" OR SHADER STREQUAL "ibl_prefilter.frag")
+            list(APPEND SHADER_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/ibl_atlas.glsl")
         endif()
         add_custom_command(OUTPUT "${HEADER_FILE}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"

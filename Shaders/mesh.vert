@@ -17,6 +17,7 @@ layout(location = 6) out vec4 lightClipPosition;
 layout(location = 7) flat out vec4 viewPointLightPositionRange;
 layout(location = 8) flat out vec4 pointLightColorIntensity;
 layout(location = 9) out vec3 fromPointLight;
+layout(location = 10) flat out mat3 viewToWorld;
 
 layout(std140, set = 1, binding = 0) uniform SceneObject
 {
@@ -40,6 +41,8 @@ void main()
     lightClipPosition = object.lightViewProjection * worldPoint;
 
     mat3 viewRotation = mat3(object.view);
+    // Поворот камеры ортонормален. Транспонирование возвращает направления в мировые координаты.
+    viewToWorld = transpose(viewRotation);
     mat3 model = mat3(object.model);
     // Нормаль преобразуем обратной транспонированной матрицей, чтобы учесть разный масштаб по осям.
     vec3 worldNormal = transpose(inverse(model)) * normal;

@@ -81,7 +81,14 @@ namespace Eugenix
         MeshResources PrepareMesh(const Mesh& mesh);
         MaterialResources PrepareMaterial(const Material& material);
         SampledTexture PrepareTexture(const ImageData& image, RHI::Format format, const char* name);
+        SampledTexture PrepareTexture(RHI::Extent2D extent,
+                                      std::span<const std::byte> pixels,
+                                      RHI::Format format,
+                                      std::uint32_t mipLevels,
+                                      const char* name);
         static void UploadTexture(RHI::CommandList& commands, SampledTexture& sampled);
+        void PrepareEnvironment(const std::optional<EnvironmentMap>& environment);
+        void BuildEnvironmentAtlas(RHI::CommandList& commands);
         static void
         UploadBuffer(RHI::CommandList& commands, StagedBuffer& data, RHI::ResourceState state);
         RenderTargets CreateRenderTargets(RHI::Extent2D extent);
@@ -103,6 +110,7 @@ namespace Eugenix
         std::unique_ptr<RHI::GraphicsPipeline> bloomBlurPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> compositePipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> exposureMeterPipeline_;
+        std::unique_ptr<RHI::GraphicsPipeline> environmentPrefilterPipeline_;
         std::vector<MeshResources> meshes_;
         std::vector<MaterialResources> materials_;
         std::unique_ptr<RHI::Sampler> sampler_;
@@ -114,6 +122,11 @@ namespace Eugenix
         std::unique_ptr<RHI::BindingLayout> compositeLayout_;
         std::unique_ptr<RHI::BindingLayout> exposureLayout_;
         std::unique_ptr<RHI::BindingLayout> objectLayout_;
+        SampledTexture environmentSource_;
+        std::unique_ptr<RHI::Texture> environmentAtlas_;
+        std::unique_ptr<RHI::BindingSet> environmentInput_;
+        std::unique_ptr<RHI::BindingSet> environmentBinding_;
+        bool environmentPending_ = false;
         std::vector<FrameResources> frames_;
         std::chrono::steady_clock::time_point previousFrameTime_;
         float animationSeconds_ = 0.0f;

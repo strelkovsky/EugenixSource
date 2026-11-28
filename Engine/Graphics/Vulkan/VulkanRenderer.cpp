@@ -14,6 +14,7 @@
 #include "bloom_blur_frag.hpp"
 #include "bloom_composite_frag.hpp"
 #include "exposure_meter_frag.hpp"
+#include "ibl_prefilter_frag.hpp"
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -28,6 +29,8 @@ namespace Eugenix
     namespace
     {
         constexpr auto SceneColorFormat = RHI::Format::RGBA16_Float;
+        // Совпадает с размером восьми слоёв, заданным в ibl_atlas.glsl.
+        constexpr RHI::Extent2D EnvironmentAtlasExtent{258, 130 * 8};
         constexpr auto ExposureMeterFormat = RHI::Format::RGBA8_UNorm;
         constexpr RHI::Extent2D ExposureMeterExtent{32, 18};
         constexpr std::uint64_t ExposureMeterBytes =
@@ -78,6 +81,20 @@ namespace Eugenix
         std::array<float, 4> WithW(const std::array<float, 3>& xyz, float w)
         {
             return {xyz[0], xyz[1], xyz[2], w};
+        }
+
+        std::uint16_t PackRadiance(float value)
+        {
+            if (!std::isfinite(value) || value < 0.0f)
+                throw std::invalid_argument("Environment radiance must be finite and nonnegative");
+            value = std::min(value, 65504.0f);
+            // У RGBA16F пять битов порядка и десять явных битов мантиссы.
+            if (value < 0x1p-14f)
+                return static_cast<std::uint16_t>(std::lround(std::ldexp(value, 24)));
+            int exponent = 0;
+            const float fraction = std::frexp(value, &exponent);
+            const auto mantissa = std::lround((2.0f * fraction - 1.0f) * 1024.0f);
+            return static_cast<std::uint16_t>(((exponent + 14) << 10) + mantissa);
         }
 
         template <class T> void WriteUniform(RHI::Buffer& buffer, const T& data)
@@ -139,7 +156,8 @@ namespace Eugenix
                                                        RHI::Format format,
                                                        RHI::BindingLayout& material,
                                                        RHI::BindingLayout& object,
-                                                       RHI::BindingLayout& shadows)
+                                                       RHI::BindingLayout& shadows,
+                                                       RHI::BindingLayout& environment)
         {
             RHI::GraphicsPipelineDesc desc;
             desc.vertexShader = &vertex;
@@ -153,7 +171,7 @@ namespace Eugenix
                 {2, 0, RHI::Format::RG32_Float, offsetof(MeshVertex, uv)},
                 {3, 0, RHI::Format::RGBA32_Float, offsetof(MeshVertex, tangent)},
             };
-            desc.bindingLayouts = {&material, &object, &shadows};
+            desc.bindingLayouts = {&material, &object, &shadows, &environment};
             return desc;
         }
 
@@ -212,6 +230,7 @@ namespace Eugenix
             {RHI::Filter::Nearest, RHI::Filter::Nearest, RHI::AddressMode::ClampToEdge});
         postSampler_ =
             context_.device->CreateSampler({.addressMode = RHI::AddressMode::ClampToEdge});
+        PrepareEnvironment(assets.environment);
         const auto shadowShader =
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::shadow_vert});
         shadowPipeline_ = context_.device->CreateGraphicsPipeline(
@@ -231,7 +250,8 @@ namespace Eugenix
                                                                          SceneColorFormat,
                                                                          *materialLayout_,
                                                                          *objectLayout_,
-                                                                         *shadowLayout_));
+                                                                         *shadowLayout_,
+                                                                         *textureLayout_));
         const auto markerVertex =
             context_.device->CreateShader({RHI::ShaderStage::Vertex, Shaders::light_marker_vert});
         const auto markerFragment =
@@ -264,6 +284,9 @@ namespace Eugenix
             Shaders::bloom_blur_frag, {textureLayout_.get()}, SceneColorFormat);
         exposureMeterPipeline_ = makeFullscreenPipeline(
             Shaders::exposure_meter_frag, {textureLayout_.get()}, ExposureMeterFormat);
+        if (environmentInput_)
+            environmentPrefilterPipeline_ = makeFullscreenPipeline(
+                Shaders::ibl_prefilter_frag, {textureLayout_.get()}, SceneColorFormat);
 
         previousFrameTime_ = std::chrono::steady_clock::now();
         animationSeconds_ = 0.0f;
@@ -497,21 +520,34 @@ namespace Eugenix
         if (!width || !height || image.pixels.size() % 4 != 0 ||
             static_cast<std::uint64_t>(width) * height != image.pixels.size() / 4)
             throw std::invalid_argument("Scene material requires tightly packed RGBA8 images");
+        return PrepareTexture(image.extent,
+                              std::as_bytes(std::span{image.pixels}),
+                              format,
+                              RHI::GetMipLevelCount(image.extent),
+                              name);
+    }
 
+    VulkanRenderer::SampledTexture VulkanRenderer::PrepareTexture(RHI::Extent2D extent,
+                                                                  std::span<const std::byte> pixels,
+                                                                  RHI::Format format,
+                                                                  std::uint32_t mipLevels,
+                                                                  const char* name)
+    {
+        auto usage = RHI::TextureUsage::Sampled | RHI::TextureUsage::TransferDst;
+        if (mipLevels > 1)
+            usage = usage | RHI::TextureUsage::TransferSrc;
         SampledTexture sampled;
-        sampled.texture = context_.device->CreateTexture(
-            {.extent = image.extent,
-             .format = format,
-             .debugName = name,
-             .usage = RHI::TextureUsage::Sampled | RHI::TextureUsage::TransferSrc |
-                      RHI::TextureUsage::TransferDst,
-             .mipLevels = RHI::GetMipLevelCount(image.extent)});
-        sampled.staging = context_.device->CreateBuffer({image.pixels.size(),
+        sampled.texture = context_.device->CreateTexture({.extent = extent,
+                                                          .format = format,
+                                                          .debugName = name,
+                                                          .usage = usage,
+                                                          .mipLevels = mipLevels});
+        sampled.staging = context_.device->CreateBuffer({pixels.size(),
                                                          RHI::BufferUsage::TransferSrc,
                                                          RHI::MemoryUsage::CPUToGPU,
                                                          std::string(name) + " staging"});
-        std::memcpy(sampled.staging->Map(), image.pixels.data(), image.pixels.size());
-        sampled.staging->Flush(0, image.pixels.size());
+        std::memcpy(sampled.staging->Map(), pixels.data(), pixels.size());
+        sampled.staging->Flush(0, pixels.size());
         sampled.staging->Unmap();
         return sampled;
     }
@@ -524,8 +560,74 @@ namespace Eugenix
                                              RHI::ResourceState::Undefined,
                                              RHI::ResourceState::CopyDestination});
         commands.CopyBufferToTexture(*sampled.staging, *sampled.texture);
-        commands.GenerateMipmaps(*sampled.texture);
+        if (sampled.texture->GetDesc().mipLevels > 1)
+            commands.GenerateMipmaps(*sampled.texture);
+        else
+            commands.Barrier(RHI::TextureBarrier{sampled.texture.get(),
+                                                 RHI::ResourceState::CopyDestination,
+                                                 RHI::ResourceState::ShaderResource});
         sampled.staging.reset();
+    }
+
+    void VulkanRenderer::PrepareEnvironment(const std::optional<EnvironmentMap>& environment)
+    {
+        if (environment)
+        {
+            const auto [width, height] = environment->extent;
+            if (!width || !height ||
+                static_cast<std::uint64_t>(width) * height != environment->radiance.size())
+                throw std::invalid_argument("Invalid HDR environment extent");
+
+            std::vector<std::array<std::uint16_t, 4>> pixels;
+            pixels.reserve(environment->radiance.size());
+            for (const auto& color : environment->radiance)
+                pixels.push_back({PackRadiance(color[0]),
+                                  PackRadiance(color[1]),
+                                  PackRadiance(color[2]),
+                                  PackRadiance(1.0f)});
+            environmentSource_ = PrepareTexture(environment->extent,
+                                                std::as_bytes(std::span{pixels}),
+                                                SceneColorFormat,
+                                                1,
+                                                "Environment panorama");
+            environmentInput_ = context_.device->CreateBindingSet(
+                {textureLayout_.get(), environmentSource_.texture.get(), sampler_.get()});
+        }
+
+        environmentAtlas_ = context_.device->CreateTexture(
+            {.extent = environment ? EnvironmentAtlasExtent : RHI::Extent2D{1, 1},
+             .format = SceneColorFormat,
+             .debugName = "Environment lighting atlas",
+             .usage = RHI::TextureUsage::ColorAttachment | RHI::TextureUsage::Sampled});
+        environmentBinding_ = context_.device->CreateBindingSet(
+            {textureLayout_.get(), environmentAtlas_.get(), postSampler_.get()});
+        environmentPending_ = true;
+    }
+
+    void VulkanRenderer::BuildEnvironmentAtlas(RHI::CommandList& commands)
+    {
+        if (!environmentPending_)
+            return;
+        using RHI::ResourceState;
+        UploadTexture(commands, environmentSource_);
+        commands.Barrier(RHI::TextureBarrier{
+            environmentAtlas_.get(), ResourceState::Undefined, ResourceState::RenderTarget});
+        commands.BeginRendering(*environmentAtlas_, {});
+        if (environmentInput_)
+        {
+            commands.SetViewportAndScissor(environmentAtlas_->GetDesc().extent);
+            commands.BindPipeline(*environmentPrefilterPipeline_);
+            commands.BindResourceSet(0, *environmentInput_);
+            commands.Draw(3);
+        }
+        commands.EndRendering();
+        commands.Barrier(RHI::TextureBarrier{
+            environmentAtlas_.get(), ResourceState::RenderTarget, ResourceState::ShaderResource});
+        // Команды удерживают исходную панораму и pipeline до завершения кадра на GPU.
+        environmentInput_.reset();
+        environmentSource_ = {};
+        environmentPrefilterPipeline_.reset();
+        environmentPending_ = false;
     }
 
     VulkanRenderer::RenderTargets VulkanRenderer::CreateRenderTargets(RHI::Extent2D extent)
@@ -591,6 +693,7 @@ namespace Eugenix
         }
         compositePipeline_.reset();
         exposureMeterPipeline_.reset();
+        environmentPrefilterPipeline_.reset();
         bloomBlurPipeline_.reset();
         bloomExtractPipeline_.reset();
         scenePipeline_.reset();
@@ -600,6 +703,11 @@ namespace Eugenix
         frames_.clear();
         materials_.clear();
         meshes_.clear();
+        environmentInput_.reset();
+        environmentSource_ = {};
+        environmentBinding_.reset();
+        environmentAtlas_.reset();
+        environmentPending_ = false;
         materialLayout_.reset();
         shadowLayout_.reset();
         compositeLayout_.reset();
@@ -747,6 +855,7 @@ namespace Eugenix
         }
 
         auto& commands = *frame->commands;
+        BuildEnvironmentAtlas(commands);
         for (auto& mesh : meshes_)
         {
             UploadBuffer(commands, mesh.vertices, RHI::ResourceState::VertexBuffer);
@@ -813,6 +922,7 @@ namespace Eugenix
         commands.SetViewportAndScissor(extent);
         commands.BindPipeline(*scenePipeline_);
         commands.BindResourceSet(2, *resources.shadows);
+        commands.BindResourceSet(3, *environmentBinding_);
         drawScene(true);
 
         if (showLightMarker)
