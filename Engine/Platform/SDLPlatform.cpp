@@ -34,12 +34,28 @@ namespace Eugenix
     }
     void SDLPlatform::PollEvents()
     {
+        leftMousePressed_ = false;
+        const auto windowId = SDL_GetWindowID(window_);
         SDL_Event event{};
         while (SDL_PollEvent(&event))
         {
             if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
-                                                 event.window.windowID == SDL_GetWindowID(window_)))
+                                                 event.window.windowID == windowId))
                 shouldClose_ = true;
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.windowID == windowId &&
+                event.button.button == SDL_BUTTON_LEFT)
+                leftMousePressed_ = true;
+            const bool lostFocus =
+                event.type == SDL_EVENT_WINDOW_FOCUS_LOST && event.window.windowID == windowId;
+            const bool escaped = event.type == SDL_EVENT_KEY_DOWN &&
+                                 event.key.windowID == windowId &&
+                                 event.key.scancode == SDL_SCANCODE_ESCAPE;
+            if (lostFocus || escaped)
+            {
+                leftMousePressed_ = false;
+                if (SDL_GetWindowRelativeMouseMode(window_))
+                    SDL_SetWindowRelativeMouseMode(window_, false);
+            }
         }
     }
     WindowSize SDLPlatform::GetFramebufferSize() const

@@ -56,40 +56,71 @@ namespace Eugenix
             };
         }();
 
-        SceneCamera MakeDemoCamera(RHI::Extent2D extent, float yaw, float pitch)
+        struct CameraBasis
         {
-            const float aspect =
-                static_cast<float>(extent.width) / static_cast<float>(extent.height);
-            const float focal = 1.0f / std::tan(0.5f);
-            const float distance = 8.5f * std::max(1.0f, 1.55f / aspect);
-            constexpr float targetHeight = 0.25f;
-            constexpr float nearPlane = 0.1f;
-            const float farPlane = std::max(100.0f, distance + 10.0f);
-            const float depth = farPlane / (nearPlane - farPlane);
+            std::array<float, 3> right;
+            std::array<float, 3> up;
+            std::array<float, 3> back;
+        };
 
+        CameraBasis MakeCameraBasis(float yaw, float pitch)
+        {
             const float cy = std::cos(yaw);
             const float sy = std::sin(yaw);
             const float cp = std::cos(pitch);
             const float sp = std::sin(pitch);
+            return {{cy, 0.0f, -sy}, {-sy * sp, cp, -cy * sp}, {sy * cp, sp, cy * cp}};
+        }
+
+        float CameraAspect(RHI::Extent2D extent)
+        {
+            return static_cast<float>(extent.width) / static_cast<float>(extent.height);
+        }
+
+        float OrbitDistance(RHI::Extent2D extent)
+        {
+            return 8.5f * std::max(1.0f, 1.55f / CameraAspect(extent));
+        }
+
+        std::array<float, 3> OrbitPosition(RHI::Extent2D extent, const CameraBasis& basis)
+        {
+            constexpr float targetHeight = 0.25f;
+            const float distance = OrbitDistance(extent);
+            return {distance * basis.back[0],
+                    targetHeight + distance * basis.back[1],
+                    distance * basis.back[2]};
+        }
+
+        SceneCamera MakeDemoCamera(RHI::Extent2D extent,
+                                   const std::array<float, 3>& position,
+                                   const CameraBasis& basis)
+        {
+            const float aspect = CameraAspect(extent);
+            const float focal = 1.0f / std::tan(0.5f);
+            constexpr float nearPlane = 0.1f;
+            const float farPlane = std::max(100.0f, OrbitDistance(extent) + 10.0f);
+            const float depth = farPlane / (nearPlane - farPlane);
+            const auto translation = [&position](const std::array<float, 3>& axis)
+            { return -(position[0] * axis[0] + position[1] * axis[1] + position[2] * axis[2]); };
+            const auto& [right, up, back] = basis;
             return {
-                {cy,
-                 -sy * sp,
-                 sy * cp,
+                {right[0],
+                 up[0],
+                 back[0],
                  0,
+                 right[1],
+                 up[1],
+                 back[1],
                  0,
-                 cp,
-                 sp,
+                 right[2],
+                 up[2],
+                 back[2],
                  0,
-                 -sy,
-                 -cy * sp,
-                 cy * cp,
-                 0,
-                 0,
-                 -targetHeight * cp,
-                 -distance - targetHeight * sp,
+                 translation(right),
+                 translation(up),
+                 translation(back),
                  1},
-                // Проекция переворачивает Y для положительной высоты viewport. Глубина NDC лежит в
-                // [0, 1].
+                // Переворачиваем Y для положительной высоты viewport Vulkan.
                 {focal / aspect,
                  0,
                  0,
@@ -294,8 +325,9 @@ namespace Eugenix
              .material = 1,
              .transform = {{-2.05f, -0.54f, 1.46f}, {0.72f, 0.74f, 0.72f}, -0.58f}},
         };
-        yaw_ = 0.16f;
-        pitch_ = 0.38f;
+        orbitYaw_ = freeYaw_ = 0.16f;
+        orbitPitch_ = freePitch_ = 0.38f;
+        freePosition_.reset();
         return true;
     }
 
@@ -310,22 +342,56 @@ namespace Eugenix
         return assets_;
     }
 
+    SceneCamera DemoScene::UpdateCamera(const SceneFrameInput& input)
+    {
+        const auto& controls = input.camera;
+        constexpr float fullTurn = 2.0f * std::numbers::pi_v<float>;
+        if (controls.mode == CameraMode::Orbit)
+        {
+            constexpr float orbitSpeed = 1.1f;
+            constexpr float pitchLimit = 1.35f;
+            orbitYaw_ = std::remainder(
+                orbitYaw_ + controls.orbitHorizontal * orbitSpeed * input.deltaSeconds, fullTurn);
+            orbitPitch_ =
+                std::clamp(orbitPitch_ + controls.orbitVertical * orbitSpeed * input.deltaSeconds,
+                           -pitchLimit,
+                           pitchLimit);
+            const auto basis = MakeCameraBasis(orbitYaw_, orbitPitch_);
+            return MakeDemoCamera(input.extent, OrbitPosition(input.extent, basis), basis);
+        }
+
+        // Свободная камера начинает с того же ракурса, что и прежняя орбитальная.
+        if (!freePosition_)
+            freePosition_ = OrbitPosition(input.extent, MakeCameraBasis(freeYaw_, freePitch_));
+
+        constexpr float mouseSensitivity = 0.0025f;
+        constexpr float pitchLimit = 1.55334f;
+        freeYaw_ = std::remainder(freeYaw_ - controls.mouseX * mouseSensitivity, fullTurn);
+        freePitch_ =
+            std::clamp(freePitch_ + controls.mouseY * mouseSensitivity, -pitchLimit, pitchLimit);
+        const auto basis = MakeCameraBasis(freeYaw_, freePitch_);
+
+        const float forward = static_cast<float>(controls.moveForward);
+        const float right = static_cast<float>(controls.moveRight);
+        constexpr float moveSpeed = 3.0f;
+        // Делим на длину ввода, чтобы два нажатия не ускоряли движение по диагонали.
+        const float step =
+            moveSpeed * input.deltaSeconds / std::max(1.0f, std::hypot(forward, right));
+        for (std::size_t axis = 0; axis < freePosition_->size(); ++axis)
+            (*freePosition_)[axis] +=
+                (basis.right[axis] * right - basis.back[axis] * forward) * step;
+
+        return MakeDemoCamera(input.extent, *freePosition_, basis);
+    }
+
     SceneFrame DemoScene::Update(const SceneFrameInput& input)
     {
-        constexpr float orbitSpeed = 1.1f;
-        constexpr float pitchLimit = 1.35f;
-        yaw_ = std::remainder(yaw_ + input.orbitHorizontal * orbitSpeed * input.deltaSeconds,
-                              2.0f * std::numbers::pi_v<float>);
-        pitch_ = std::clamp(pitch_ + input.orbitVertical * orbitSpeed * input.deltaSeconds,
-                            -pitchLimit,
-                            pitchLimit);
-
         // Центральный куб вращается. Свет и камера обновляются тем же кадром сцены.
         auto& cube = instances_[DemoCubeIndex].transform;
         cube.yaw = 0.5f + input.animationSeconds * 1.1f;
         cube.pitch = 0.4f + input.animationSeconds * 0.7f;
         return {instances_,
-                MakeDemoCamera(input.extent, yaw_, pitch_),
+                UpdateCamera(input),
                 {DemoLightDirection, DemoLightViewProjection},
                 MakeDemoPointLight(input.animationSeconds)};
     }

@@ -1,15 +1,13 @@
 #pragma once
 #include "Graphics/IRenderer.hpp"
+#include "Graphics/Scene.hpp"
 #include "VulkanBackend.hpp"
 #include <chrono>
 #include <string>
 #include <vector>
 namespace Eugenix
 {
-    struct ImageData;
-    struct Mesh;
-    struct Material;
-    class IScene;
+    class SDLPlatform;
 
     class VulkanRenderer final : public IRenderer
     {
@@ -88,12 +86,13 @@ namespace Eugenix
         UploadBuffer(RHI::CommandList& commands, StagedBuffer& data, RHI::ResourceState state);
         RenderTargets CreateRenderTargets(RHI::Extent2D extent);
         ObjectResources CreateObjectResources(std::uint64_t size, const char* name);
+        SceneCameraInput ReadCameraInput(const bool* keys, bool focused);
         void UpdateExposureControls(const bool* keys, bool focused, float delta);
         void UpdateAutoExposure(FrameResources& resources, float delta);
         void UpdateExposureTitle() const;
 
         IScene* scene_ = nullptr;
-        SDL_Window* window_ = nullptr;
+        SDLPlatform* platform_ = nullptr;
         std::string windowTitle_;
         Vulkan::Context context_;
         std::unique_ptr<RHI::GraphicsPipeline> scenePipeline_;
@@ -123,6 +122,8 @@ namespace Eugenix
         int exposureDirection_ = 0;
         bool autoExposure_ = false;
         bool exposureToggleHeld_ = false;
+        CameraMode cameraMode_ = CameraMode::Free;
+        bool cameraToggleHeld_ = false;
         RHI::Format compositeFormat_ = RHI::Format::Undefined;
     };
 } // namespace Eugenix

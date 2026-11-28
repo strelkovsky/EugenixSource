@@ -165,9 +165,10 @@ namespace Eugenix
         auto* platform = dynamic_cast<SDLPlatform*>(&systems.Get<IPlatform>());
         if (!platform || !platform->GetWindow())
             throw std::runtime_error("Vulkan renderer requires an SDL window");
-        windowTitle_ = SDL_GetWindowTitle(platform->GetWindow());
-        window_ = platform->GetWindow();
-        context_ = Vulkan::CreateContext(window_);
+        auto* window = platform->GetWindow();
+        windowTitle_ = SDL_GetWindowTitle(window);
+        platform_ = platform;
+        context_ = Vulkan::CreateContext(window);
         scene_ = &systems.Get<IScene>();
         const auto& assets = scene_->GetAssets();
         meshes_.reserve(assets.meshes.size());
@@ -259,6 +260,8 @@ namespace Eugenix
         exposureDirection_ = 0;
         autoExposure_ = false;
         exposureToggleHeld_ = false;
+        cameraMode_ = CameraMode::Free;
+        cameraToggleHeld_ = false;
         UpdateExposureTitle();
         return true;
     }
@@ -273,8 +276,59 @@ namespace Eugenix
                      autoExposure_ ? "AUTO" : "MANUAL",
                      displayedExposure);
         const auto title = windowTitle_ + suffix;
-        if (title != SDL_GetWindowTitle(window_))
-            SDL_SetWindowTitle(window_, title.c_str());
+        auto* window = platform_->GetWindow();
+        if (title != SDL_GetWindowTitle(window))
+            SDL_SetWindowTitle(window, title.c_str());
+    }
+
+    SceneCameraInput VulkanRenderer::ReadCameraInput(const bool* keys, bool focused)
+    {
+        const bool toggleDown = focused && keys[SDL_SCANCODE_TAB] && !keys[SDL_SCANCODE_LALT] &&
+                                !keys[SDL_SCANCODE_RALT];
+        if (toggleDown && !cameraToggleHeld_)
+            cameraMode_ = cameraMode_ == CameraMode::Free ? CameraMode::Orbit : CameraMode::Free;
+        cameraToggleHeld_ = toggleDown;
+
+        auto* window = platform_->GetWindow();
+        const bool wasCaptured = SDL_GetWindowRelativeMouseMode(window);
+        const bool capture = focused && cameraMode_ == CameraMode::Free &&
+                             !keys[SDL_SCANCODE_ESCAPE] &&
+                             (wasCaptured || platform_->WasLeftMousePressed());
+        if (wasCaptured != capture && !SDL_SetWindowRelativeMouseMode(window, capture))
+            SDL_LogWarn(
+                SDL_LOG_CATEGORY_INPUT, "Could not change mouse capture: %s", SDL_GetError());
+
+        SceneCameraInput input{.mode = cameraMode_};
+        if (!focused)
+            return input;
+
+        if (cameraMode_ == CameraMode::Free)
+        {
+            input.moveForward =
+                static_cast<int>(keys[SDL_SCANCODE_W]) - static_cast<int>(keys[SDL_SCANCODE_S]);
+            input.moveRight =
+                static_cast<int>(keys[SDL_SCANCODE_D]) - static_cast<int>(keys[SDL_SCANCODE_A]);
+            if (capture)
+            {
+                float mouseX = 0.0f;
+                float mouseY = 0.0f;
+                SDL_GetRelativeMouseState(&mouseX, &mouseY);
+                // Первый отсчёт после захвата пропускаем, чтобы взгляд не дёргался от щелчка.
+                if (wasCaptured)
+                {
+                    input.mouseX = mouseX;
+                    input.mouseY = mouseY;
+                }
+            }
+        }
+        else
+        {
+            input.orbitHorizontal = static_cast<int>(keys[SDL_SCANCODE_RIGHT]) -
+                                    static_cast<int>(keys[SDL_SCANCODE_LEFT]);
+            input.orbitVertical =
+                static_cast<int>(keys[SDL_SCANCODE_UP]) - static_cast<int>(keys[SDL_SCANCODE_DOWN]);
+        }
+        return input;
     }
 
     void VulkanRenderer::UpdateExposureControls(const bool* keys, bool focused, float delta)
@@ -547,10 +601,13 @@ namespace Eugenix
         context_.swapchain = nullptr;
         scene_ = nullptr;
         compositeFormat_ = RHI::Format::Undefined;
-        if (window_)
+        if (platform_)
         {
-            SDL_SetWindowTitle(window_, windowTitle_.c_str());
-            window_ = nullptr;
+            auto* window = platform_->GetWindow();
+            if (SDL_GetWindowRelativeMouseMode(window))
+                SDL_SetWindowRelativeMouseMode(window, false);
+            SDL_SetWindowTitle(window, windowTitle_.c_str());
+            platform_ = nullptr;
         }
     }
 
@@ -568,13 +625,8 @@ namespace Eugenix
         const float delta = std::min(seconds, 0.1f);
 
         const bool* keys = SDL_GetKeyboardState(nullptr);
-        const bool focused = SDL_GetKeyboardFocus() == window_;
-        const int horizontal = focused ? static_cast<int>(keys[SDL_SCANCODE_RIGHT]) -
-                                             static_cast<int>(keys[SDL_SCANCODE_LEFT])
-                                       : 0;
-        const int vertical = focused ? static_cast<int>(keys[SDL_SCANCODE_UP]) -
-                                           static_cast<int>(keys[SDL_SCANCODE_DOWN])
-                                     : 0;
+        const bool focused = SDL_GetKeyboardFocus() == platform_->GetWindow();
+        const auto cameraInput = ReadCameraInput(keys, focused);
         UpdateExposureControls(keys, focused, delta);
         if (!focused || !keys[SDL_SCANCODE_SPACE])
             animationSeconds_ += delta;
@@ -598,7 +650,7 @@ namespace Eugenix
             compositeFormat_ = format;
         }
         const auto extent = target.GetDesc().extent;
-        const auto scene = scene_->Update({extent, animationSeconds_, delta, horizontal, vertical});
+        const auto scene = scene_->Update({extent, animationSeconds_, delta, cameraInput});
         for (const auto& instance : scene.instances)
         {
             if (instance.mesh >= meshes_.size() || instance.material >= materials_.size())

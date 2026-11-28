@@ -74,13 +74,29 @@ namespace Eugenix
         float intensity;
     };
 
+    enum class CameraMode : std::uint8_t
+    {
+        Free,
+        Orbit
+    };
+
+    struct SceneCameraInput
+    {
+        CameraMode mode = CameraMode::Free;
+        float mouseX = 0.0f;
+        float mouseY = 0.0f;
+        int moveRight = 0;
+        int moveForward = 0;
+        int orbitHorizontal = 0;
+        int orbitVertical = 0;
+    };
+
     struct SceneFrameInput
     {
         RHI::Extent2D extent;
         float animationSeconds;
         float deltaSeconds;
-        int orbitHorizontal;
-        int orbitVertical;
+        SceneCameraInput camera;
     };
 
     struct SceneFrame

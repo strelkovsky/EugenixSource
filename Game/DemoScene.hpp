@@ -1,6 +1,7 @@
 #pragma once
 #include "Graphics/Scene.hpp"
 #include <filesystem>
+#include <optional>
 
 namespace Eugenix
 {
@@ -25,10 +26,15 @@ namespace Eugenix
         [[nodiscard]] SceneFrame Update(const SceneFrameInput& input) override;
 
     private:
+        SceneCamera UpdateCamera(const SceneFrameInput& input);
+
         DemoMaterialPaths paths_;
         SceneAssets assets_;
         std::vector<RenderInstance> instances_;
-        float yaw_ = 0.16f;
-        float pitch_ = 0.38f;
+        float orbitYaw_ = 0.0f;
+        float orbitPitch_ = 0.0f;
+        float freeYaw_ = 0.0f;
+        float freePitch_ = 0.0f;
+        std::optional<std::array<float, 3>> freePosition_;
     };
 } // namespace Eugenix

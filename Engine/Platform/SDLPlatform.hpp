@@ -29,11 +29,16 @@ namespace Eugenix
         {
             return window_;
         }
+        [[nodiscard]] bool WasLeftMousePressed() const noexcept
+        {
+            return leftMousePressed_;
+        }
 
     private:
         WindowDesc desc_;
         SDL_Window* window_ = nullptr;
         bool shouldClose_ = false;
+        bool leftMousePressed_ = false;
         bool initialized_ = false;
     };
 } // namespace Eugenix
