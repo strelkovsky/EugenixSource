@@ -45,7 +45,9 @@ void main()
     vec3 worldNormal = transpose(inverse(model)) * normal;
     viewNormal = viewRotation * worldNormal;
     // Тангент направлен вдоль поверхности, поэтому к нему применяем обычное преобразование.
-    viewTangent = vec4(viewRotation * (model * tangent.xyz), tangent.w);
+    // Зеркальная трансформация меняет ориентацию тангенциального базиса.
+    float handedness = determinant(model) < 0.0 ? -tangent.w : tangent.w;
+    viewTangent = vec4(viewRotation * (model * tangent.xyz), handedness);
     viewPosition = point.xyz;
     // Переводим направление неподвижного света из мировых координат в координаты камеры.
     viewLightDirection = viewRotation * normalize(object.lightDirection.xyz);

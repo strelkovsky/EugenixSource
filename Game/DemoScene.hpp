@@ -18,7 +18,7 @@ namespace Eugenix
     class DemoScene final : public IScene
     {
     public:
-        explicit DemoScene(DemoMaterialPaths paths = {});
+        explicit DemoScene(DemoMaterialPaths paths = {}, std::filesystem::path modelPath = {});
 
         bool Initialize(SystemRegistry&) override;
         void Shutdown() noexcept override;
@@ -29,6 +29,7 @@ namespace Eugenix
         SceneCamera UpdateCamera(const SceneFrameInput& input);
 
         DemoMaterialPaths paths_;
+        std::filesystem::path modelPath_;
         SceneAssets assets_;
         std::vector<RenderInstance> instances_;
         float orbitYaw_ = 0.0f;

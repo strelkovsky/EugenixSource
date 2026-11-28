@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -52,6 +53,8 @@ namespace Eugenix
         Transform transform;
         std::array<float, 3> tint{1.0f, 1.0f, 1.0f};
         float uvScale = 1.0f;
+        // Матрица узла в порядке столбцов применяется перед размещением экземпляра.
+        std::optional<std::array<float, 16>> nodeMatrix;
     };
 
     struct SceneCamera

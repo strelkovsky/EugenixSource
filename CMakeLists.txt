@@ -37,6 +37,14 @@ if(EUGENIX_BUILD_APP)
     add_library(EugenixImages STATIC Engine/Graphics/ImageLoader.cpp)
     target_include_directories(EugenixImages SYSTEM PRIVATE "${stb_SOURCE_DIR}")
     target_link_libraries(EugenixImages PUBLIC EugenixRHI)
+    FetchContent_Declare(cgltf
+        URL https://codeload.github.com/jkuhlmann/cgltf/tar.gz/refs/tags/v1.15
+        URL_HASH SHA256=84e352092e5cd6aab7f66de62ddb66beb5e6f18d412ca9d12950d7a55bfef25a
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(cgltf)
+    add_library(EugenixGltf STATIC Engine/Graphics/GltfLoader.cpp)
+    target_include_directories(EugenixGltf SYSTEM PRIVATE "${cgltf_SOURCE_DIR}")
+    target_link_libraries(EugenixGltf PUBLIC EugenixImages)
 
     find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
     foreach(SHADER IN ITEMS triangle.vert triangle.frag mesh.vert mesh.frag shadow.vert
@@ -62,7 +70,7 @@ if(EUGENIX_BUILD_APP)
     target_link_libraries(EugenixVulkan PUBLIC EugenixPlatform EugenixRHI Vulkan::Vulkan)
     add_library(EugenixDemoScene STATIC Game/DemoScene.cpp)
     target_include_directories(EugenixDemoScene PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Game")
-    target_link_libraries(EugenixDemoScene PUBLIC EugenixImages PRIVATE SDL3::SDL3)
+    target_link_libraries(EugenixDemoScene PUBLIC EugenixImages PRIVATE EugenixGltf SDL3::SDL3)
     add_executable(Eugenix Game/main.cpp)
     target_link_libraries(Eugenix PRIVATE EugenixVulkan EugenixDemoScene)
     add_custom_target(EugenixAssets
@@ -74,6 +82,7 @@ if(EUGENIX_BUILD_APP)
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_roughness.png"
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_metallic.png"
             "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_ao.png"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/demo_beacon.glb"
             "$<TARGET_FILE_DIR:Eugenix>/Assets"
         VERBATIM)
     add_dependencies(Eugenix EugenixAssets)
@@ -83,6 +92,11 @@ if(BUILD_TESTING)
     add_executable(EugenixCoreTests Tests/CoreTests.cpp)
     target_link_libraries(EugenixCoreTests PRIVATE EugenixCore EugenixRHI)
     add_test(NAME EugenixCoreTests COMMAND EugenixCoreTests)
+    if(EUGENIX_BUILD_APP)
+        add_executable(EugenixGltfTests Tests/GltfTests.cpp)
+        target_link_libraries(EugenixGltfTests PRIVATE EugenixGltf)
+        add_test(NAME EugenixGltfTests COMMAND EugenixGltfTests "${CMAKE_CURRENT_SOURCE_DIR}/Assets/demo_beacon.glb")
+    endif()
 endif()
 
 option(EUGENIX_VULKAN_SMOKE_TEST "Enable Vulkan integration test (requires a display and Vulkan 1.3 GPU)" OFF)

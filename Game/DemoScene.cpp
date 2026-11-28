@@ -1,5 +1,6 @@
 #include "DemoScene.hpp"
 #include "Graphics/CubeGeometry.hpp"
+#include "Graphics/GltfLoader.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
@@ -157,34 +158,6 @@ namespace Eugenix
                     4.5f};
         }
 
-        std::uint8_t SampleRed(const ImageData& image,
-                               RHI::Extent2D outputExtent,
-                               std::uint32_t x,
-                               std::uint32_t y)
-        {
-            const auto& extent = image.extent;
-            const auto red = [&](std::uint32_t column, std::uint32_t row)
-            { return image.pixels[(static_cast<std::size_t>(row) * extent.width + column) * 4]; };
-            if (extent.width == outputExtent.width && extent.height == outputExtent.height)
-                return red(x, y);
-
-            // Повторяем линейную фильтрацию с прижатием координат к краю.
-            const double u = std::clamp((x + 0.5) * extent.width / outputExtent.width - 0.5,
-                                        0.0,
-                                        static_cast<double>(extent.width - 1));
-            const double v = std::clamp((y + 0.5) * extent.height / outputExtent.height - 0.5,
-                                        0.0,
-                                        static_cast<double>(extent.height - 1));
-            const auto left = static_cast<std::uint32_t>(u);
-            const auto top = static_cast<std::uint32_t>(v);
-            const auto right = std::min(left + 1, extent.width - 1);
-            const auto bottom = std::min(top + 1, extent.height - 1);
-            const auto topValue = std::lerp(red(left, top), red(right, top), u - left);
-            const auto bottomValue = std::lerp(red(left, bottom), red(right, bottom), u - left);
-            return static_cast<std::uint8_t>(
-                std::lround(std::lerp(topValue, bottomValue, v - top)));
-        }
-
         ImageData PackReflectionMaps(const ImageData& specular,
                                      const ImageData& roughness,
                                      const ImageData& metallic,
@@ -202,26 +175,31 @@ namespace Eugenix
                 for (std::uint32_t x = 0; x < packed.extent.width; ++x)
                 {
                     const auto i = (static_cast<std::size_t>(y) * packed.extent.width + x) * 4;
-                    packed.pixels[i] = SampleRed(specular, packed.extent, x, y);
-                    packed.pixels[i + 1] = SampleRed(roughness, packed.extent, x, y);
-                    packed.pixels[i + 2] = SampleRed(metallic, packed.extent, x, y);
-                    packed.pixels[i + 3] = SampleRed(ao, packed.extent, x, y);
+                    packed.pixels[i] = SampleImageChannel(specular, packed.extent, x, y, 0);
+                    packed.pixels[i + 1] = SampleImageChannel(roughness, packed.extent, x, y, 0);
+                    packed.pixels[i + 2] = SampleImageChannel(metallic, packed.extent, x, y, 0);
+                    packed.pixels[i + 3] = SampleImageChannel(ao, packed.extent, x, y, 0);
                 }
             }
             return packed;
+        }
+
+        std::filesystem::path AssetsDirectory()
+        {
+            const char* basePath = SDL_GetBasePath();
+            if (!basePath)
+                throw std::runtime_error(std::string("Cannot locate demo assets: ") +
+                                         SDL_GetError());
+            return std::filesystem::path(
+                       std::u8string(basePath, basePath + std::strlen(basePath))) /
+                   "Assets";
         }
 
         Material LoadTiles(DemoMaterialPaths paths)
         {
             if (paths.albedo.empty())
             {
-                const char* basePath = SDL_GetBasePath();
-                if (!basePath)
-                    throw std::runtime_error(std::string("Cannot locate demo assets: ") +
-                                             SDL_GetError());
-                const auto assets = std::filesystem::path(
-                                        std::u8string(basePath, basePath + std::strlen(basePath))) /
-                                    "Assets";
+                const auto assets = AssetsDirectory();
                 paths.albedo = assets / "checker.png";
                 if (paths.normal.empty())
                     paths.normal = assets / "checker_normal.png";
@@ -294,7 +272,8 @@ namespace Eugenix
         }
     } // namespace
 
-    DemoScene::DemoScene(DemoMaterialPaths paths) : paths_(std::move(paths))
+    DemoScene::DemoScene(DemoMaterialPaths paths, std::filesystem::path modelPath)
+        : paths_(std::move(paths)), modelPath_(std::move(modelPath))
     {
     }
 
@@ -325,6 +304,22 @@ namespace Eugenix
              .material = 1,
              .transform = {{-2.05f, -0.54f, 1.46f}, {0.72f, 0.74f, 0.72f}, -0.58f}},
         };
+        auto model =
+            LoadGltf(modelPath_.empty() ? AssetsDirectory() / "demo_beacon.glb" : modelPath_);
+        const auto meshBase = assets_.meshes.size();
+        const auto materialBase = assets_.materials.size();
+        for (auto& mesh : model.assets.meshes)
+            assets_.meshes.push_back(std::move(mesh));
+        for (auto& material : model.assets.materials)
+            assets_.materials.push_back(std::move(material));
+        for (auto& instance : model.instances)
+        {
+            instance.mesh += meshBase;
+            instance.material += materialBase;
+            instance.transform.position = {2.02f, -1.28f, 1.94f};
+            instance.transform.yaw = 0.22f;
+            instances_.push_back(std::move(instance));
+        }
         orbitYaw_ = freeYaw_ = 0.16f;
         orbitPitch_ = freePitch_ = 0.38f;
         freePosition_.reset();
