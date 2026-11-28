@@ -1,6 +1,7 @@
 #include "VulkanRenderer.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "Graphics/CubeGeometry.hpp"
+#include "Graphics/DemoScene.hpp"
 #include "Graphics/ImageLoader.hpp"
 #include "Platform/IPlatform.hpp"
 #include "Platform/SDLPlatform.hpp"
@@ -48,10 +49,11 @@ namespace Eugenix
 
         ImageData PackReflectionMaps(const ImageData& specular,
                                      const ImageData& roughness,
-                                     const ImageData& metallic)
+                                     const ImageData& metallic,
+                                     const ImageData& ao)
         {
             // Use the largest source by texel count. All channels share one texture and mip chain.
-            const auto* largest = std::max({&specular, &roughness, &metallic},
+            const auto* largest = std::max({&specular, &roughness, &metallic, &ao},
                                            [](const ImageData* a, const ImageData* b)
                                            { return a->pixels.size() < b->pixels.size(); });
             ImageData packed;
@@ -65,7 +67,7 @@ namespace Eugenix
                     packed.pixels[i] = SampleRed(specular, packed.extent, x, y);
                     packed.pixels[i + 1] = SampleRed(roughness, packed.extent, x, y);
                     packed.pixels[i + 2] = SampleRed(metallic, packed.extent, x, y);
-                    packed.pixels[i + 3] = 255;
+                    packed.pixels[i + 3] = SampleRed(ao, packed.extent, x, y);
                 }
             }
             return packed;
@@ -76,11 +78,12 @@ namespace Eugenix
                                    std::filesystem::path normalMapPath,
                                    std::filesystem::path specularMapPath,
                                    std::filesystem::path roughnessMapPath,
-                                   std::filesystem::path metallicMapPath)
+                                   std::filesystem::path metallicMapPath,
+                                   std::filesystem::path aoMapPath)
         : texturePath_(std::move(texturePath)), normalMapPath_(std::move(normalMapPath)),
           specularMapPath_(std::move(specularMapPath)),
           roughnessMapPath_(std::move(roughnessMapPath)),
-          metallicMapPath_(std::move(metallicMapPath))
+          metallicMapPath_(std::move(metallicMapPath)), aoMapPath_(std::move(aoMapPath))
     {
     }
 
@@ -123,6 +126,7 @@ namespace Eugenix
         auto specularPath = specularMapPath_;
         auto roughnessPath = roughnessMapPath_;
         auto metallicPath = metallicMapPath_;
+        auto aoPath = aoMapPath_;
         if (albedoPath.empty())
         {
             const char* basePath = SDL_GetBasePath();
@@ -141,6 +145,8 @@ namespace Eugenix
                 roughnessPath = assets / "checker_roughness.png";
             if (metallicPath.empty())
                 metallicPath = assets / "checker_metallic.png";
+            if (aoPath.empty())
+                aoPath = assets / "checker_ao.png";
         }
 
         const auto albedo = LoadImage(albedoPath);
@@ -153,11 +159,13 @@ namespace Eugenix
                                                      : LoadImage(roughnessPath);
         const auto metallic =
             metallicPath.empty() ? ImageData{{1, 1}, {0, 0, 0, 255}} : LoadImage(metallicPath);
-        const auto reflection = PackReflectionMaps(specular, roughness, metallic);
+        const auto ao =
+            aoPath.empty() ? ImageData{{1, 1}, {255, 255, 255, 255}} : LoadImage(aoPath);
+        const auto reflection = PackReflectionMaps(specular, roughness, metallic, ao);
         const auto maxMipLevels = std::max({RHI::GetMipLevelCount(albedo.extent),
                                             RHI::GetMipLevelCount(normals.extent),
                                             RHI::GetMipLevelCount(reflection.extent)});
-        sampler_ = context_.device->CreateSampler({.addressMode = RHI::AddressMode::ClampToEdge,
+        sampler_ = context_.device->CreateSampler({.addressMode = RHI::AddressMode::Repeat,
                                                    .mipFilter = RHI::Filter::Linear,
                                                    .maxLod = static_cast<float>(maxMipLevels - 1)});
         textureLayout_ = context_.device->CreateBindingLayout({0});
@@ -165,12 +173,12 @@ namespace Eugenix
         normalMap_ = PrepareTexture(normals, RHI::Format::RGBA8_UNorm, "Cube normal map");
         reflectionMap_ =
             PrepareTexture(reflection, RHI::Format::RGBA8_UNorm, "Cube reflection maps");
-        matrixLayout_ = context_.device->CreateBindingLayout(
+        objectLayout_ = context_.device->CreateBindingLayout(
             {.type = RHI::BindingType::UniformBuffer, .stage = RHI::ShaderStage::Vertex});
         previousFrameTime_ = std::chrono::steady_clock::now();
         animationSeconds_ = 0.0f;
-        cameraYaw_ = 0.0f;
-        cameraPitch_ = 0.0f;
+        cameraYaw_ = DemoCameraYaw;
+        cameraPitch_ = DemoCameraPitch;
         return true;
     }
 
@@ -224,7 +232,7 @@ namespace Eugenix
         }
         pipeline_.reset();
         frames_.clear();
-        matrixLayout_.reset();
+        objectLayout_.reset();
         reflectionMap_ = {};
         normalMap_ = {};
         albedo_ = {};
@@ -282,21 +290,23 @@ namespace Eugenix
             if (pipeline_)
                 context_.device->WaitIdle();
             pipeline_ = context_.device->CreateGraphicsPipeline(MakeCubePipelineDesc(
-                *vertexShader_, *fragmentShader_, format, *textureLayout_, *matrixLayout_));
+                *vertexShader_, *fragmentShader_, format, *textureLayout_, *objectLayout_));
             pipelineFormat_ = format;
         }
         const auto extent = target.GetDesc().extent;
         if (frame->frameIndex >= frames_.size())
             frames_.resize(static_cast<std::size_t>(frame->frameIndex) + 1);
         auto& resources = frames_[frame->frameIndex];
-        if (!resources.matrices)
+        while (resources.objects.size() < DemoScene.size())
         {
-            resources.matrices = context_.device->CreateBuffer({sizeof(CubeMatrices),
-                                                                RHI::BufferUsage::Uniform,
-                                                                RHI::MemoryUsage::CPUToGPU,
-                                                                "Cube matrices"});
-            resources.matrixBindings = context_.device->CreateBindingSet(
-                {.layout = matrixLayout_.get(), .buffer = resources.matrices.get()});
+            ObjectResources object;
+            object.uniforms = context_.device->CreateBuffer({sizeof(SceneUniforms),
+                                                             RHI::BufferUsage::Uniform,
+                                                             RHI::MemoryUsage::CPUToGPU,
+                                                             "Scene object uniforms"});
+            object.bindings = context_.device->CreateBindingSet(
+                {.layout = objectLayout_.get(), .buffer = object.uniforms.get()});
+            resources.objects.push_back(std::move(object));
         }
 
         auto depthBefore = RHI::ResourceState::DepthWrite;
@@ -311,10 +321,15 @@ namespace Eugenix
             depthBefore = RHI::ResourceState::Undefined;
         }
 
-        const auto matrices = MakeCubeMatrices(animationSeconds_, extent, cameraYaw_, cameraPitch_);
-        std::memcpy(resources.matrices->Map(), &matrices, sizeof(matrices));
-        resources.matrices->Flush(0, sizeof(matrices));
-        resources.matrices->Unmap();
+        const auto camera = MakeDemoCamera(extent, cameraYaw_, cameraPitch_);
+        for (std::size_t i = 0; i < DemoScene.size(); ++i)
+        {
+            const auto uniforms = MakeSceneUniforms(DemoScene[i], camera, animationSeconds_);
+            auto& buffer = *resources.objects[i].uniforms;
+            std::memcpy(buffer.Map(), &uniforms, sizeof(uniforms));
+            buffer.Flush(0, sizeof(uniforms));
+            buffer.Unmap();
+        }
 
         auto& commands = *frame->commands;
         if (vertexStaging_)
@@ -344,12 +359,15 @@ namespace Eugenix
         commands.SetViewportAndScissor(extent);
         commands.BindPipeline(*pipeline_);
         commands.BindResourceSet(0, *albedo_.bindings);
-        commands.BindResourceSet(1, *resources.matrixBindings);
         commands.BindResourceSet(2, *normalMap_.bindings);
         commands.BindResourceSet(3, *reflectionMap_.bindings);
         commands.BindVertexBuffer(0, *vertexBuffer_);
         commands.BindIndexBuffer(*indexBuffer_, RHI::IndexType::UInt32);
-        commands.DrawIndexed(static_cast<std::uint32_t>(CubeIndices.size()));
+        for (const auto& object : resources.objects)
+        {
+            commands.BindResourceSet(1, *object.bindings);
+            commands.DrawIndexed(static_cast<std::uint32_t>(CubeIndices.size()));
+        }
         commands.EndRendering();
         commands.Barrier(RHI::TextureBarrier{
             &target, RHI::ResourceState::RenderTarget, RHI::ResourceState::Present});

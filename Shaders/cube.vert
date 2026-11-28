@@ -12,27 +12,31 @@ layout(location = 1) out vec2 textureCoordinate;
 layout(location = 2) out vec3 viewPosition;
 layout(location = 3) flat out vec3 viewLightDirection;
 layout(location = 4) flat out vec4 viewTangent;
+layout(location = 5) flat out vec3 materialTint;
 
-layout(std140, set = 1, binding = 0) uniform Matrices
+layout(std140, set = 1, binding = 0) uniform SceneObject
 {
     mat4 model;
     mat4 view;
     mat4 projection;
-} transforms;
+    // RGB задаёт оттенок объекта, W — число повторений текстуры.
+    vec4 surface;
+} object;
 
 void main()
 {
-    vec4 point = transforms.view * transforms.model * vec4(position, 1.0);
-    gl_Position = transforms.projection * point;
+    vec4 point = object.view * object.model * vec4(position, 1.0);
+    gl_Position = object.projection * point;
 
-    // Матрицы модели и вида не масштабируют объект, поэтому нормаль достаточно повернуть.
-    mat3 viewRotation = mat3(transforms.view);
-    mat3 modelViewRotation = viewRotation * mat3(transforms.model);
-    viewNormal = modelViewRotation * normal;
-    // Вращение сохраняет ориентацию базиса. Передаём знак для восстановления битангента.
-    viewTangent = vec4(modelViewRotation * tangent.xyz, tangent.w);
+    mat3 viewRotation = mat3(object.view);
+    mat3 modelView = viewRotation * mat3(object.model);
+    // Нормаль преобразуем обратной транспонированной матрицей, чтобы учесть разный масштаб по осям.
+    viewNormal = transpose(inverse(modelView)) * normal;
+    // Тангент направлен вдоль поверхности, поэтому к нему применяем обычное преобразование.
+    viewTangent = vec4(modelView * tangent.xyz, tangent.w);
     viewPosition = point.xyz;
     // Переводим направление неподвижного света из мировых координат в координаты камеры.
     viewLightDirection = viewRotation * normalize(vec3(-0.60, 0.85, 0.55));
-    textureCoordinate = uv;
+    textureCoordinate = uv * object.surface.w;
+    materialTint = object.surface.rgb;
 }

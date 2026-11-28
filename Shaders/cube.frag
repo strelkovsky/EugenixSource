@@ -5,10 +5,11 @@ layout(location = 1) in vec2 textureCoordinate;
 layout(location = 2) in vec3 viewPosition;
 layout(location = 3) flat in vec3 viewLightDirection;
 layout(location = 4) flat in vec4 viewTangent;
+layout(location = 5) flat in vec3 materialTint;
 layout(set = 0, binding = 0) uniform sampler2D colorTexture;
 // Каналы карты нормалей хранят компоненты вектора. Читаем их без преобразования sRGB.
 layout(set = 2, binding = 0) uniform sampler2D normalTexture;
-// Линейные каналы R, G и B задают силу блика, шероховатость и металличность.
+// Каналы RGBA хранят силу блика, шероховатость, металличность и AO без преобразования sRGB.
 layout(set = 3, binding = 0) uniform sampler2D reflectionTexture;
 layout(location = 0) out vec4 outColor;
 
@@ -30,9 +31,11 @@ void main()
     // В координатах камеры её позиция совпадает с началом отсчёта.
     vec3 toCamera = normalize(-viewPosition);
     float diffuse = max(dot(normal, toLight), 0.0);
-    float lighting = ambient + (1.0 - ambient) * diffuse;
+    vec4 reflection = texture(reflectionTexture, textureCoordinate);
+    // AO ослабляет только фоновый свет. Прямой свет и блики рассчитываются отдельно.
+    float lighting = ambient * reflection.a + (1.0 - ambient) * diffuse;
 
-    vec3 reflection = texture(reflectionTexture, textureCoordinate).rgb;
+
     // Чем выше шероховатость, тем меньше показатель степени и тем шире блик.
     float shininess = exp2(mix(7.0, 3.0, reflection.g));
 
@@ -45,6 +48,7 @@ void main()
     }
 
     vec4 albedo = texture(colorTexture, textureCoordinate);
+    albedo.rgb *= materialTint;
     // У неметалла блик белый, у металла он принимает цвет материала.
     vec3 specularTint = mix(vec3(1.0), albedo.rgb, reflection.b);
     // Маска ослабляет только зеркальный вклад. Рассеянный свет остаётся и в швах.

@@ -1,7 +1,6 @@
 #pragma once
 #include "Graphics/RHI/RHI.hpp"
 #include <array>
-#include <cmath>
 #include <cstddef>
 
 namespace Eugenix
@@ -96,65 +95,11 @@ namespace Eugenix
     inline constexpr auto CubeVertices = MakeCubeVertices();
     inline constexpr auto CubeIndices = MakeCubeIndices();
 
-    // GLSL std140 mat4 values are stored as four aligned columns.
-    struct alignas(16) CubeMatrices
-    {
-        std::array<float, 16> model;
-        std::array<float, 16> view;
-        std::array<float, 16> projection;
-    };
-
-    static_assert(sizeof(CubeMatrices) == 192);
-
-    inline CubeMatrices
-    MakeCubeMatrices(float seconds, RHI::Extent2D extent, float cameraYaw, float cameraPitch)
-    {
-        const float x = 0.4f + seconds * 0.7f;
-        const float y = 0.5f + seconds * 1.1f;
-        const float cx = std::cos(x);
-        const float sx = std::sin(x);
-        const float cy = std::cos(y);
-        const float sy = std::sin(y);
-        const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
-        const float focal = 1.0f / std::tan(0.5f);
-        constexpr float nearPlane = 0.1f;
-        constexpr float farPlane = 100.0f;
-        const float depth = farPlane / (nearPlane - farPlane);
-
-        // The orbit camera stays at a fixed distance and looks at the origin.
-        const float yawCos = std::cos(cameraYaw);
-        const float yawSin = std::sin(cameraYaw);
-        const float pitchCos = std::cos(cameraPitch);
-        const float pitchSin = std::sin(cameraPitch);
-        constexpr float cameraDistance = 4.5f;
-        return {
-            {cy, 0, -sy, 0, sy * sx, cx, cy * sx, 0, sy * cx, -sx, cy * cx, 0, 0, 0, 0, 1},
-            {yawCos,
-             -yawSin * pitchSin,
-             yawSin * pitchCos,
-             0,
-             0,
-             pitchCos,
-             pitchSin,
-             0,
-             -yawSin,
-             -yawCos * pitchSin,
-             yawCos * pitchCos,
-             0,
-             0,
-             0,
-             -cameraDistance,
-             1},
-            // Positive Vulkan viewport height requires a Y flip. NDC depth is [0, 1].
-            {focal / aspect, 0, 0, 0, 0, -focal, 0, 0, 0, 0, depth, -1, 0, 0, nearPlane * depth, 0},
-        };
-    }
-
     inline RHI::GraphicsPipelineDesc MakeCubePipelineDesc(RHI::Shader& vertex,
                                                           RHI::Shader& fragment,
                                                           RHI::Format format,
                                                           RHI::BindingLayout& sampledTexture,
-                                                          RHI::BindingLayout& matrices)
+                                                          RHI::BindingLayout& object)
     {
         RHI::GraphicsPipelineDesc desc;
         desc.vertexShader = &vertex;
@@ -168,7 +113,7 @@ namespace Eugenix
             {2, 0, RHI::Format::RG32_Float, offsetof(CubeVertex, uv)},
             {3, 0, RHI::Format::RGBA32_Float, offsetof(CubeVertex, tangent)},
         };
-        desc.bindingLayouts = {&sampledTexture, &matrices, &sampledTexture, &sampledTexture};
+        desc.bindingLayouts = {&sampledTexture, &object, &sampledTexture, &sampledTexture};
         return desc;
     }
 } // namespace Eugenix

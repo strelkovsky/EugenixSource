@@ -15,7 +15,8 @@ namespace Eugenix
                                 std::filesystem::path normalMapPath = {},
                                 std::filesystem::path specularMapPath = {},
                                 std::filesystem::path roughnessMapPath = {},
-                                std::filesystem::path metallicMapPath = {});
+                                std::filesystem::path metallicMapPath = {},
+                                std::filesystem::path aoMapPath = {});
 
         bool Initialize(SystemRegistry&) override;
         void Shutdown() noexcept override;
@@ -23,11 +24,16 @@ namespace Eugenix
         void WaitIdle() override;
 
     private:
+        struct ObjectResources
+        {
+            std::unique_ptr<RHI::Buffer> uniforms;
+            std::unique_ptr<RHI::BindingSet> bindings;
+        };
+
         struct FrameResources
         {
             std::unique_ptr<RHI::Texture> depth;
-            std::unique_ptr<RHI::Buffer> matrices;
-            std::unique_ptr<RHI::BindingSet> matrixBindings;
+            std::vector<ObjectResources> objects;
         };
 
         struct SampledTexture
@@ -45,6 +51,7 @@ namespace Eugenix
         std::filesystem::path specularMapPath_;
         std::filesystem::path roughnessMapPath_;
         std::filesystem::path metallicMapPath_;
+        std::filesystem::path aoMapPath_;
         Vulkan::Context context_;
         std::unique_ptr<RHI::Shader> vertexShader_;
         std::unique_ptr<RHI::Shader> fragmentShader_;
@@ -58,7 +65,7 @@ namespace Eugenix
         SampledTexture reflectionMap_;
         std::unique_ptr<RHI::Sampler> sampler_;
         std::unique_ptr<RHI::BindingLayout> textureLayout_;
-        std::unique_ptr<RHI::BindingLayout> matrixLayout_;
+        std::unique_ptr<RHI::BindingLayout> objectLayout_;
         std::vector<FrameResources> frames_;
         std::chrono::steady_clock::time_point previousFrameTime_;
         float animationSeconds_ = 0.0f;
