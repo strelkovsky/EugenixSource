@@ -4,6 +4,7 @@
 namespace Eugenix
 {
     class SDLPlatform;
+    class DebugConsole;
 
     class SDLInputSystem final : public IInputSystem
     {
@@ -15,7 +16,11 @@ namespace Eugenix
         [[nodiscard]] SceneCameraInput TakeCameraInput() noexcept override;
 
     private:
+        bool HandleConsoleInput();
+        void SetMouseCapture(bool capture);
+
         SDLPlatform* platform_ = nullptr;
+        DebugConsole* console_ = nullptr;
         InputFrame frame_;
         SceneCameraInput camera_;
     };

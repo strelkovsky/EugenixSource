@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/Log.hpp"
 #include "LevelLoader.hpp"
 #include <map>
 
@@ -8,13 +9,17 @@ namespace Eugenix
     {
     public:
         explicit LevelScene(std::filesystem::path path,
-                            std::filesystem::path environmentOverride = {});
+                            std::filesystem::path environmentOverride = {},
+                            LogFunction log = nullptr);
 
         bool Initialize(SystemRegistry&) override;
         void Shutdown() noexcept override;
         [[nodiscard]] const SceneAssets& GetAssets() const noexcept override;
         void Tick(const SceneTickInput& input) override;
         [[nodiscard]] SceneFrame GetFrame(RHI::Extent2D extent) const override;
+        bool Reload(SystemRegistry& systems, IRenderer& renderer) override;
+        void CollectDebugBoxes(std::vector<DebugBox>& boxes) const override;
+        [[nodiscard]] std::optional<DebugUseRay> GetDebugUseRay() const override;
         // Команда по имени поступает в очередь ближайшего тика.
         bool SendInput(std::string_view target, std::string_view input);
 
@@ -43,12 +48,14 @@ namespace Eugenix
 
         std::filesystem::path path_;
         std::filesystem::path environmentOverride_;
+        LogFunction log_;
         LoadedLevel level_;
         SceneCameraController camera_;
         std::vector<DoorState> doors_;
         std::vector<AxisAlignedBox> colliders_;
         std::optional<CharacterMovement> player_;
         std::optional<std::array<float, 3>> previousTriggerPosition_;
+        std::optional<DebugUseRay> lastUseRay_;
         std::multimap<double, PendingInput> pendingInputs_;
         double simulationSeconds_ = 0.0;
     };

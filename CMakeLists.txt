@@ -8,7 +8,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(EUGENIX_BUILD_APP "Build the SDL application" ON)
 include(CTest)
 
-add_library(EugenixCore STATIC Engine/Core/Application.cpp Engine/Core/SceneSimulation.cpp)
+add_library(EugenixCore STATIC
+    Engine/Core/Application.cpp
+    Engine/Core/Log.cpp
+    Engine/Core/SceneSimulation.cpp
+    Engine/Debug/DebugConsole.cpp)
 target_include_directories(EugenixCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Engine)
 target_compile_features(EugenixCore PUBLIC cxx_std_23)
 add_library(EugenixRHI INTERFACE)
@@ -78,7 +82,8 @@ if(EUGENIX_BUILD_APP)
                             point_shadow.vert light_marker.vert light_marker.frag fullscreen.vert
                             bloom_extract.frag bloom_blur.frag bloom_composite.frag exposure_meter.frag
                             ibl_prefilter.frag skybox.vert skybox.frag scene_depth.vert
-                            ssao.vert ssao.frag ssao_filter.frag ssr.vert ssr.frag)
+                            ssao.vert ssao.frag ssao_filter.frag ssr.vert ssr.frag
+                            debug_overlay.vert debug_overlay.frag)
         string(REPLACE "." "_" SHADER_NAME "${SHADER}")
         set(SPIRV_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER}.spv")
         set(HEADER_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER_NAME}.hpp")
@@ -111,36 +116,18 @@ if(EUGENIX_BUILD_APP)
             BYPRODUCTS "${SPIRV_FILE}" VERBATIM)
         list(APPEND EUGENIX_SHADER_HEADERS "${HEADER_FILE}")
     endforeach()
-    add_library(EugenixVulkan STATIC Engine/Graphics/Vulkan/VulkanBackend.cpp Engine/Graphics/Vulkan/VulkanRenderer.cpp ${EUGENIX_SHADER_HEADERS})
+    add_library(EugenixVulkan STATIC
+        Engine/Graphics/DebugOverlay.cpp
+        Engine/Graphics/Vulkan/VulkanBackend.cpp
+        Engine/Graphics/Vulkan/VulkanRenderer.cpp
+        ${EUGENIX_SHADER_HEADERS})
     target_include_directories(EugenixVulkan PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_link_libraries(EugenixVulkan PUBLIC EugenixPlatform EugenixRHI Vulkan::Vulkan)
-    add_library(EugenixDemoScene STATIC Game/DemoScene.cpp)
-    target_include_directories(EugenixDemoScene PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Game")
-    target_link_libraries(EugenixDemoScene PUBLIC EugenixScene EugenixImages PRIVATE EugenixGltf EugenixPlatform)
-    add_executable(Eugenix Game/main.cpp)
-    target_link_libraries(Eugenix PRIVATE EugenixVulkan EugenixDemoScene EugenixFileSystem EugenixInput)
-    add_custom_target(EugenixAssets
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Eugenix>/Assets/Levels"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker.png"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_normal.png"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_specular.png"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_roughness.png"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_metallic.png"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/checker_ao.png"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/demo_beacon.glb"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/studio.hdr"
-            "$<TARGET_FILE_DIR:Eugenix>/Assets"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/showcase.json"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/showcase_floor.gltf"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_demo.json"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_button.gltf"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_panel.gltf"
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/pressure_plate.gltf"
-            "$<TARGET_FILE_DIR:Eugenix>/Assets/Levels"
-        VERBATIM)
-    add_dependencies(Eugenix EugenixAssets)
+    set_target_properties(EugenixImages EugenixGltf EugenixPhysics EugenixScene PROPERTIES
+        POSITION_INDEPENDENT_CODE ON
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+    add_subdirectory(Game)
 endif()
 
 if(BUILD_TESTING)
@@ -164,7 +151,8 @@ endif()
 option(EUGENIX_VULKAN_SMOKE_TEST "Enable Vulkan integration test (requires a display and Vulkan 1.3 GPU)" OFF)
 if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     add_executable(EugenixVulkanSmoke Tests/VulkanSmoke.cpp)
-    target_link_libraries(EugenixVulkanSmoke PRIVATE EugenixVulkan EugenixDemoScene EugenixFileSystem EugenixInput)
+    target_link_libraries(EugenixVulkanSmoke PRIVATE
+        EugenixVulkan EugenixGameLoader EugenixFileSystem EugenixInput EugenixImages)
     add_dependencies(EugenixVulkanSmoke EugenixAssets)
     target_include_directories(EugenixVulkanSmoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_test(NAME EugenixVulkanSmoke COMMAND EugenixVulkanSmoke)

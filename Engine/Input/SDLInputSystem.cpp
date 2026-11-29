@@ -1,5 +1,7 @@
 #include "SDLInputSystem.hpp"
+#include "Core/Log.hpp"
 #include "Core/SystemRegistry.hpp"
+#include "Debug/DebugConsole.hpp"
 #include "Platform/SDLPlatform.hpp"
 #include <stdexcept>
 
@@ -39,16 +41,75 @@ namespace Eugenix
         if (!platform || !platform->GetWindow())
             throw std::runtime_error("SDL input requires an initialized SDL window");
         platform_ = platform;
+        console_ = systems.TryGet<DebugConsole>();
         return true;
     }
 
     void SDLInputSystem::Shutdown() noexcept
     {
-        if (platform_ && SDL_GetWindowRelativeMouseMode(platform_->GetWindow()))
-            SDL_SetWindowRelativeMouseMode(platform_->GetWindow(), false);
+        if (platform_)
+        {
+            if (console_ && console_->IsOpen())
+                SDL_StopTextInput(platform_->GetWindow());
+            if (SDL_GetWindowRelativeMouseMode(platform_->GetWindow()))
+                SDL_SetWindowRelativeMouseMode(platform_->GetWindow(), false);
+        }
         platform_ = nullptr;
+        console_ = nullptr;
         frame_ = {};
         camera_ = {};
+    }
+
+    bool SDLInputSystem::HandleConsoleInput()
+    {
+        if (!console_)
+            return false;
+        bool consumed = console_->IsOpen();
+        auto* window = platform_->GetWindow();
+        for (const auto& [event, text] : platform_->GetInputEvents())
+        {
+            if (event.type == SDL_EVENT_TEXT_INPUT && console_->IsOpen())
+                console_->AppendText(text);
+            if (event.type != SDL_EVENT_KEY_DOWN)
+                continue;
+            const auto key = event.key.scancode;
+            if (key == SDL_SCANCODE_GRAVE && !event.key.repeat)
+            {
+                const bool open = !console_->IsOpen();
+                if (open)
+                    SetMouseCapture(false);
+                const bool changed = open ? SDL_StartTextInput(window) : SDL_StopTextInput(window);
+                if (changed)
+                    console_->SetOpen(open);
+                else
+                    Log(LogLevel::Warning, "Input", SDL_GetError());
+                consumed = true;
+            }
+            else if (console_->IsOpen())
+            {
+                if (key == SDL_SCANCODE_ESCAPE)
+                {
+                    SDL_StopTextInput(window);
+                    console_->SetOpen(false);
+                }
+                else if (key == SDL_SCANCODE_BACKSPACE)
+                    console_->Backspace();
+                else if ((key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER) &&
+                         !event.key.repeat)
+                    console_->Submit();
+            }
+        }
+        return consumed;
+    }
+
+    void SDLInputSystem::SetMouseCapture(bool capture)
+    {
+        auto* window = platform_->GetWindow();
+        if (SDL_GetWindowRelativeMouseMode(window) != capture &&
+            !SDL_SetWindowRelativeMouseMode(window, capture))
+            Log(LogLevel::Warning,
+                "Input",
+                std::string("Could not change mouse capture: ") + SDL_GetError());
     }
 
     void SDLInputSystem::Update()
@@ -60,10 +121,16 @@ namespace Eugenix
         bool clicked = false;
         bool escapeHeld = false;
         frame_ = {};
+        if (focused && HandleConsoleInput())
+        {
+            // Даже при закрытии консоли её нажатия не передаются игре.
+            camera_ = {.mode = camera_.mode};
+            return;
+        }
         if (focused)
         {
             // Событие сохраняет короткое нажатие, даже если клавишу уже отпустили.
-            for (const auto& event : platform_->GetInputEvents())
+            for (const auto& [event, text] : platform_->GetInputEvents())
             {
                 if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
                 {
@@ -111,9 +178,7 @@ namespace Eugenix
 
         const bool capture = focused && mode == CameraMode::Free && !escapeHeld &&
                              (clicked || (wasCaptured && !resetCapture));
-        if (wasCaptured != capture && !SDL_SetWindowRelativeMouseMode(window, capture))
-            SDL_LogWarn(
-                SDL_LOG_CATEGORY_INPUT, "Could not change mouse capture: %s", SDL_GetError());
+        SetMouseCapture(capture);
         if (!focused)
             return;
 

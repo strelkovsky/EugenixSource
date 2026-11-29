@@ -1,5 +1,7 @@
 #include "Application.hpp"
+#include "Log.hpp"
 #include "SceneSimulation.hpp"
+#include "Debug/DebugConsole.hpp"
 #include "Graphics/IRenderer.hpp"
 #include "Graphics/Scene.hpp"
 #include "Input/IInputSystem.hpp"
@@ -19,8 +21,10 @@ namespace Eugenix
             auto& platform = systems_.Get<IPlatform>();
             auto& renderer = systems_.Get<IRenderer>();
             auto* input = systems_.TryGet<IInputSystem>();
+            auto* console = systems_.TryGet<DebugConsole>();
+            auto* scene = systems_.TryGet<IScene>();
             std::optional<SceneSimulation> simulation;
-            if (auto* scene = systems_.TryGet<IScene>())
+            if (scene)
                 simulation.emplace(*scene, input);
             auto previous = std::chrono::steady_clock::now();
             while (!platform.ShouldClose())
@@ -30,12 +34,30 @@ namespace Eugenix
                     break;
                 if (input)
                     input->Update();
+                if (console && console->TakeReloadRequest())
+                {
+                    try
+                    {
+                        if (scene && scene->Reload(systems_, renderer))
+                        {
+                            simulation.emplace(*scene, input);
+                            Log(LogLevel::Info, "Level", "Reload complete");
+                        }
+                        else
+                            Log(LogLevel::Warning, "Level", "Reload requires a level file");
+                    }
+                    catch (const std::exception& error)
+                    {
+                        Log(LogLevel::Error, "Level", error.what());
+                    }
+                    previous = std::chrono::steady_clock::now();
+                }
                 const auto now = std::chrono::steady_clock::now();
                 if (simulation)
                     simulation->Advance(std::chrono::duration<double>(now - previous).count());
                 previous = now;
                 renderer.RenderFrame();
-                // Until a real renderer provides frame pacing, avoid a busy loop.
+                // При пропуске кадра оставляем паузу между опросами событий.
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             renderer.WaitIdle();

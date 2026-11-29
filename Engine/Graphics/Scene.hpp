@@ -11,6 +11,8 @@
 
 namespace Eugenix
 {
+    class IRenderer;
+
     struct MeshVertex
     {
         std::array<float, 3> position;
@@ -96,12 +98,53 @@ namespace Eugenix
         PointLight pointLight;
     };
 
+    enum class DebugBoxKind
+    {
+        Solid,
+        Door,
+        Trigger,
+        Button,
+        Player
+    };
+
+    struct DebugBox
+    {
+        std::array<float, 3> minimum;
+        std::array<float, 3> maximum;
+        DebugBoxKind kind;
+    };
+
+    enum class DebugRayResult
+    {
+        Miss,
+        Blocked,
+        Button
+    };
+
+    struct DebugUseRay
+    {
+        std::array<float, 3> start;
+        std::array<float, 3> end;
+        DebugRayResult result;
+    };
+
     class IScene : public ISystem
     {
     public:
-        // Рендерер загружает ресурсы при инициализации. Индексы ресурсов стабильны до остановки.
+        // Индексы ресурсов стабильны между загрузками уровня.
         [[nodiscard]] virtual const SceneAssets& GetAssets() const noexcept = 0;
         virtual void Tick(const SceneTickInput& input) = 0;
         [[nodiscard]] virtual SceneFrame GetFrame(RHI::Extent2D extent) const = 0;
+        virtual bool Reload(SystemRegistry&, IRenderer&)
+        {
+            return false;
+        }
+        virtual void CollectDebugBoxes(std::vector<DebugBox>&) const
+        {
+        }
+        [[nodiscard]] virtual std::optional<DebugUseRay> GetDebugUseRay() const
+        {
+            return {};
+        }
     };
 } // namespace Eugenix

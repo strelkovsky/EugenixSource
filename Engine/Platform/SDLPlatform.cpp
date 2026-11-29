@@ -1,5 +1,5 @@
 #include "SDLPlatform.hpp"
-#include <iostream>
+#include "Core/Log.hpp"
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -12,13 +12,15 @@ namespace Eugenix
     {
         if (!SDL_Init(SDL_INIT_VIDEO))
         {
-            std::cerr << "SDL init failed: " << SDL_GetError() << '\n';
+            Log(LogLevel::Error, "Platform", std::string("SDL init failed: ") + SDL_GetError());
             return false;
         }
         initialized_ = true;
         window_ = SDL_CreateWindow(desc_.title.c_str(), desc_.width, desc_.height, desc_.flags);
         if (!window_)
-            std::cerr << "Window creation failed: " << SDL_GetError() << '\n';
+            Log(LogLevel::Error,
+                "Platform",
+                std::string("Window creation failed: ") + SDL_GetError());
         return window_ != nullptr;
     }
     void SDLPlatform::Shutdown() noexcept
@@ -47,7 +49,15 @@ namespace Eugenix
             if ((event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == windowId) ||
                 (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.windowID == windowId) ||
                 (event.type == SDL_EVENT_WINDOW_FOCUS_LOST && event.window.windowID == windowId))
-                inputEvents_.push_back(event);
+                inputEvents_.push_back({event, {}});
+            if (event.type == SDL_EVENT_TEXT_INPUT && event.text.windowID == windowId &&
+                event.text.text)
+            {
+                // Копируем строку, пока SDL владеет данными события.
+                std::string text(event.text.text);
+                event.text.text = nullptr;
+                inputEvents_.push_back({event, std::move(text)});
+            }
         }
     }
     WindowSize SDLPlatform::GetFramebufferSize() const

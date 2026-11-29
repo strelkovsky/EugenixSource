@@ -1,5 +1,6 @@
 #include "Core/SceneSimulation.hpp"
 #include "Core/SystemRegistry.hpp"
+#include "Graphics/NullRenderer.hpp"
 #include "Scene/LevelScene.hpp"
 #include <cmath>
 #include <filesystem>
@@ -230,6 +231,10 @@ namespace
             frame = scene.GetFrame({640, 480});
         };
         advance(1);
+        const auto ray = scene.GetDebugUseRay();
+        Check(ray && ray->result == DebugRayResult::Button &&
+                  std::abs(ray->end[2] - level.buttons.front().bounds.maximum[2]) < 0.001f,
+              "Use debug ray must stop at the hit button");
         input.camera.usePressed = false;
         advance(29);
         Check(lift() == door.closedPosition[1], "Gate moved before the relay delay elapsed");
@@ -237,6 +242,15 @@ namespace
         Check(lift() > door.closedPosition[1], "Delayed Use did not start opening the gate");
         advance(150);
         Check(lift() == door.openPosition[1], "Gate did not fully open");
+        std::vector<DebugBox> boxes;
+        scene.CollectDebugBoxes(boxes);
+        const auto moving =
+            std::find_if(boxes.begin(),
+                         boxes.end(),
+                         [](const DebugBox& box) { return box.kind == DebugBoxKind::Door; });
+        Check(moving != boxes.end() &&
+                  std::abs(moving->minimum[1] - (door.collider->minimum[1] + lift())) < 0.001f,
+              "Debug collider must follow the moving gate");
 
         input.camera.usePressed = true;
         advance(1);
@@ -402,6 +416,11 @@ namespace
             SceneTickInput input{.deltaSeconds = 0.5f};
             input.camera.usePressed = true;
             (void)Step(scene, input);
+            const auto ray = scene.GetDebugUseRay();
+            Check(ray &&
+                      ray->result == (blocked ? DebugRayResult::Blocked : DebugRayResult::Button) &&
+                      std::abs(ray->end[2] - (blocked ? -0.45f : -0.9f)) < 0.001f,
+                  "Use debug ray must retain the actual intersection");
             input.camera.usePressed = false;
             const auto frame = Step(scene, input);
             Check(frame.instances[level.doors[0].firstInstance].transform.position[1] == 0.0f,
@@ -410,6 +429,37 @@ namespace
                       (blocked ? 0.0f : 0.5f),
                   "Use must select the closest button only when it is unobstructed");
         }
+    }
+
+    void TestReload(const std::filesystem::path& path)
+    {
+        std::ofstream(path) << R"({"version":1,"camera":{"position":[0,1,0]},"models":[]})";
+        SystemRegistry systems;
+        auto& scene = systems.Register<IScene, LevelScene>(path);
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize(), "Reload fixture initialization failed");
+        (void)Step(scene,
+                   {.deltaSeconds = 0.25f, .camera = {.moveForward = 1, .usePressed = true}});
+        const auto before = scene.GetFrame({640, 480}).camera.view;
+        std::ofstream(path) << R"({"version":)";
+        bool rejected = false;
+        try
+        {
+            scene.Reload(systems, renderer);
+        }
+        catch (const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        Check(rejected && scene.GetFrame({640, 480}).camera.view == before &&
+                  scene.GetDebugUseRay().has_value(),
+              "Invalid level reload must leave the current scene intact");
+
+        std::ofstream(path) << R"({"version":1,"camera":{"position":[7,1,0]},"models":[]})";
+        Check(scene.Reload(systems, renderer) && !scene.GetDebugUseRay(),
+              "Reload must clear the recorded Use ray");
+        const auto eye = EyePosition(scene.GetFrame({640, 480}).camera);
+        Check(eye == std::array{7.0f, 1.0f, 0.0f}, "Reload must use the edited level");
     }
 } // namespace
 
@@ -427,6 +477,7 @@ int main(int argc, char** argv)
         std::filesystem::create_directories(directory);
         TestNamedTarget(argv[1], directory / "two_doors.json");
         TestButtonOcclusion(argv[1], directory / "two_buttons.json");
+        TestReload(directory / "reload.json");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",

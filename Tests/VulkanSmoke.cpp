@@ -2,13 +2,15 @@
 #include "Graphics/Vulkan/VulkanRenderer.hpp"
 #include "Core/SceneSimulation.hpp"
 #include "Core/SystemRegistry.hpp"
+#include "Core/Log.hpp"
+#include "Debug/DebugConsole.hpp"
 #include "FileSystem/FileSystemModule.hpp"
 #include "Platform/SDLPlatform.hpp"
 #include "Graphics/TriangleGeometry.hpp"
 #include "Graphics/ImageLoader.hpp"
 #include "Input/SDLInputSystem.hpp"
-#include "Scene/LevelScene.hpp"
-#include "DemoScene.hpp"
+#include "GameModuleLoader.hpp"
+#include "IGameModule.hpp"
 #include <SDL3/SDL.h>
 #include "triangle_vert.hpp"
 #include "triangle_frag.hpp"
@@ -20,12 +22,23 @@
 #include <array>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 namespace
 {
     void RunSceneDemo(const std::filesystem::path& levelPath)
     {
+        const Eugenix::GameModuleLoader game;
+        const auto factory = game.GetFactory();
+        int status = -1;
+        if (factory("EugenixGame000", &status) != nullptr ||
+            status != static_cast<int>(Eugenix::InterfaceResult::Unsupported) ||
+            factory(nullptr, nullptr) != nullptr)
+            throw std::runtime_error("Game module accepted an unsupported interface");
+
         Eugenix::SystemRegistry systems;
+        auto& renderer = systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>();
+        auto& scene = game.RegisterScene(systems, {.levelPath = levelPath, .log = &Eugenix::Log});
         auto& files = systems.RegisterFromFactory<Eugenix::IFileSystem>(&Eugenix::CreateInterface,
                                                                         Eugenix::FileSystemVersion);
         files.Mount(Eugenix::AssetsMount,
@@ -36,15 +49,16 @@ namespace
                 .height = 240,
                 .flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN});
         auto& input = systems.Register<Eugenix::IInputSystem, Eugenix::SDLInputSystem>();
-        if (levelPath.empty())
-            systems.Register<Eugenix::IScene, Eugenix::DemoScene>();
-        else
-            systems.Register<Eugenix::IScene, Eugenix::LevelScene>(levelPath);
-        auto& renderer = systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>();
+        auto& console = systems.Register<Eugenix::DebugConsole, Eugenix::DebugConsole>();
+        systems.DependsOn<Eugenix::IInputSystem, Eugenix::IPlatform>();
+        systems.UsesIfPresent<Eugenix::IInputSystem, Eugenix::DebugConsole>();
+        systems.DependsOn<Eugenix::IRenderer, Eugenix::IPlatform, Eugenix::IScene>();
+        systems.UsesIfPresent<Eugenix::IRenderer, Eugenix::IInputSystem, Eugenix::DebugConsole>();
         if (!systems.Initialize())
             throw std::runtime_error("Could not initialize scene demo");
 
-        Eugenix::SceneSimulation simulation(systems.Get<Eugenix::IScene>(), &input);
+        const auto spawn = scene.GetFrame({320, 240}).camera.view;
+        Eugenix::SceneSimulation simulation(scene, &input);
         auto render = [&]()
         {
             for (int i = 0; i < 8; ++i)
@@ -57,6 +71,57 @@ namespace
             }
         };
         render();
+        if (levelPath.filename() == "door_demo.json")
+        {
+            const auto doorBottom = [&]
+            {
+                std::vector<Eugenix::DebugBox> boxes;
+                scene.CollectDebugBoxes(boxes);
+                for (const auto& box : boxes)
+                    if (box.kind == Eugenix::DebugBoxKind::Door)
+                        return box.minimum[1];
+                throw std::runtime_error("Door demo has no door collider");
+            };
+            const auto closed = doorBottom();
+            Eugenix::SceneTickInput step{
+                .deltaSeconds = static_cast<float>(Eugenix::SceneSimulation::TickSeconds)};
+            // Обходим плиту справа, чтобы открыть дверь именно кнопкой и реле.
+            step.camera.moveRight = 1;
+            for (int i = 0; i < 24; ++i)
+                scene.Tick(step);
+            step.camera = {.moveForward = 1};
+            for (int i = 0; i < 54; ++i)
+                scene.Tick(step);
+            step.camera = {.usePressed = true};
+            scene.Tick(step);
+            const auto ray = scene.GetDebugUseRay();
+            if (!ray || ray->result != Eugenix::DebugRayResult::Button)
+                throw std::runtime_error("Door demo Use ray did not hit the button");
+            step.camera = {};
+            for (int i = 0; i < 29; ++i)
+                scene.Tick(step);
+            if (doorBottom() != closed)
+                throw std::runtime_error("Door moved before the relay delay elapsed");
+            for (int i = 0; i < 150; ++i)
+                scene.Tick(step);
+            if (doorBottom() - closed < 2.5f)
+                throw std::runtime_error("Door demo did not open through the game module");
+
+            console.SetOpen(true);
+            console.AppendText("colliders on");
+            console.Submit();
+            console.AppendText("use_ray on");
+            console.Submit();
+            render();
+            console.AppendText("reload");
+            console.Submit();
+            if (!console.TakeReloadRequest() || !scene.Reload(systems, renderer))
+                throw std::runtime_error("Door demo reload was not executed");
+            if (scene.GetDebugUseRay() || doorBottom() != closed ||
+                scene.GetFrame({320, 240}).camera.view != spawn)
+                throw std::runtime_error("Door demo reload did not restore the initial state");
+            render();
+        }
 
         auto* window = static_cast<Eugenix::SDLPlatform&>(platform).GetWindow();
         if (!SDL_SetWindowSize(window, 480, 280) || !SDL_SyncWindow(window))

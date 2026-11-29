@@ -3,7 +3,6 @@
 #include "FileSystem/IFileSystem.hpp"
 #include "Graphics/CubeGeometry.hpp"
 #include "Graphics/GltfLoader.hpp"
-#include "Platform/SDLPlatform.hpp"
 #include "Scene/SceneLighting.hpp"
 #include <algorithm>
 #include <array>
@@ -195,9 +194,8 @@ namespace Eugenix
 
     bool DemoScene::Initialize(SystemRegistry& systems)
     {
-        const auto* files = systems.TryGet<IFileSystem>();
-        const auto directory = files ? std::filesystem::path("assets:/")
-                                     : SDLPlatform::GetApplicationDataDirectory() / "Assets";
+        const auto* files = &systems.Get<IFileSystem>();
+        const std::filesystem::path directory("assets:/");
         assets_.environment = LoadHdrPanorama(
             environmentPath_.empty() ? directory / "studio.hdr" : environmentPath_, files);
         assets_.meshes.push_back(

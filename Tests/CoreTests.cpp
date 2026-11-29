@@ -5,6 +5,7 @@
 #include "Input/IInputSystem.hpp"
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <iostream>
 using namespace Eugenix;
@@ -67,8 +68,9 @@ void test(int mode)
 {
     std::vector<std::string> e;
     SystemRegistry r;
-    r.Register<IA, A>(e);
     r.Register<IB, B>(e, mode);
+    r.Register<IA, A>(e);
+    r.DependsOn<IB, IA>();
     bool threw = false;
     try
     {
@@ -96,6 +98,53 @@ void test(int mode)
 
 namespace
 {
+    void TestDependencyGraph()
+    {
+        std::vector<std::string> events;
+        {
+            SystemRegistry systems;
+            systems.Register<IA, A>(events);
+            systems.UsesIfPresent<IA, IB>();
+            check(systems.Initialize());
+            systems.Shutdown();
+            check(events == std::vector<std::string>({"init A", "stop A"}));
+        }
+        events.clear();
+        {
+            SystemRegistry systems;
+            systems.Register<IA, A>(events);
+            systems.Register<IB, B>(events, 0);
+            systems.UsesIfPresent<IA, IB>();
+            check(systems.Initialize());
+            systems.Shutdown();
+            check(events == std::vector<std::string>({"init B", "init A", "stop A", "stop B"}));
+        }
+        events.clear();
+        for (const bool cycle : {false, true})
+        {
+            SystemRegistry systems;
+            systems.Register<IA, A>(events);
+            systems.DependsOn<IA, IB>();
+            if (cycle)
+            {
+                systems.Register<IB, B>(events, 0);
+                systems.DependsOn<IB, IA>();
+            }
+            bool rejected = false;
+            try
+            {
+                systems.Initialize();
+            }
+            catch (const std::logic_error& error)
+            {
+                const std::string_view message(error.what());
+                rejected = message.starts_with(cycle ? "Cyclic system dependency"
+                                                     : "Missing system dependency");
+            }
+            check(rejected && events.empty());
+        }
+    }
+
     class TickRecorder final : public IScene
     {
     public:
@@ -201,6 +250,7 @@ int main()
         test(0);
         test(1);
         test(2);
+        TestDependencyGraph();
         TestFixedSimulation();
     }
     catch (const std::exception& e)

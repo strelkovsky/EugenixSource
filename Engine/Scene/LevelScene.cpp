@@ -1,9 +1,11 @@
 #include "LevelScene.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "FileSystem/IFileSystem.hpp"
+#include "Graphics/IRenderer.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 namespace Eugenix
@@ -50,8 +52,10 @@ namespace Eugenix
         }
     } // namespace
 
-    LevelScene::LevelScene(std::filesystem::path path, std::filesystem::path environmentOverride)
-        : path_(std::move(path)), environmentOverride_(std::move(environmentOverride))
+    LevelScene::LevelScene(std::filesystem::path path,
+                           std::filesystem::path environmentOverride,
+                           LogFunction log)
+        : path_(std::move(path)), environmentOverride_(std::move(environmentOverride)), log_(log)
     {
     }
 
@@ -79,6 +83,11 @@ namespace Eugenix
                             [&](const auto& box) { return Overlaps(playerBounds, box); }))
                 throw std::runtime_error("Player spawn overlaps a solid collider");
         }
+        if (log_)
+        {
+            const auto label = path_.generic_u8string();
+            log_(LogLevel::Info, "Level", "Loaded " + std::string(label.begin(), label.end()));
+        }
         return true;
     }
 
@@ -88,6 +97,7 @@ namespace Eugenix
         colliders_.clear();
         player_.reset();
         previousTriggerPosition_.reset();
+        lastUseRay_.reset();
         pendingInputs_.clear();
         simulationSeconds_ = 0.0;
         level_ = {};
@@ -96,6 +106,42 @@ namespace Eugenix
     const SceneAssets& LevelScene::GetAssets() const noexcept
     {
         return level_.assets;
+    }
+
+    bool LevelScene::Reload(SystemRegistry& systems, IRenderer& renderer)
+    {
+        LevelScene replacement(path_, environmentOverride_, log_);
+        replacement.Initialize(systems);
+        // Пока CPU- и GPU-ресурсы не готовы, текущая сцена остаётся доступной.
+        renderer.ReplaceSceneAssets(replacement.GetAssets());
+        static_assert(std::is_nothrow_move_assignable_v<LevelScene>);
+        *this = std::move(replacement);
+        return true;
+    }
+
+    void LevelScene::CollectDebugBoxes(std::vector<DebugBox>& boxes) const
+    {
+        for (std::size_t i = 0; i < colliders_.size(); ++i)
+        {
+            const auto kind =
+                i < level_.colliders.size() ? DebugBoxKind::Solid : DebugBoxKind::Door;
+            boxes.push_back({colliders_[i].minimum, colliders_[i].maximum, kind});
+        }
+        for (const auto& trigger : level_.triggers)
+            boxes.push_back(
+                {trigger.bounds.minimum, trigger.bounds.maximum, DebugBoxKind::Trigger});
+        for (const auto& button : level_.buttons)
+            boxes.push_back({button.bounds.minimum, button.bounds.maximum, DebugBoxKind::Button});
+        if (player_)
+        {
+            const auto box = player_->GetBounds();
+            boxes.push_back({box.minimum, box.maximum, DebugBoxKind::Player});
+        }
+    }
+
+    std::optional<DebugUseRay> LevelScene::GetDebugUseRay() const
+    {
+        return lastUseRay_;
     }
 
     void LevelScene::CheckTriggers(const std::array<float, 3>& position,
@@ -116,8 +162,6 @@ namespace Eugenix
 
     void LevelScene::UseButton(double at)
     {
-        if (level_.buttons.empty())
-            return;
         constexpr float reach = 2.0f;
         const auto& eye = camera_.GetFreePosition();
         const auto forward = camera_.GetFreeForward();
@@ -127,10 +171,14 @@ namespace Eugenix
 
         // Ближайший твёрдый объём ограничивает луч. Кнопка может касаться его поверхности.
         double limit = 1.0;
+        auto result = DebugRayResult::Miss;
         for (const auto& collider : colliders_)
         {
-            if (const auto hit = SegmentEntry(collider, eye, end))
-                limit = std::min(limit, *hit);
+            if (const auto hit = SegmentEntry(collider, eye, end); hit && *hit <= limit)
+            {
+                limit = *hit;
+                result = DebugRayResult::Blocked;
+            }
         }
         const LevelButton* closest = nullptr;
         for (const auto& button : level_.buttons)
@@ -140,11 +188,16 @@ namespace Eugenix
             {
                 closest = &button;
                 limit = *hit;
+                result = DebugRayResult::Button;
             }
         }
         // Луч строится по положению камеры в конце тика.
         if (closest)
             EmitOutputs(closest->onUse, at);
+        // Отладка показывает результат того же пересечения, которое использует действие.
+        for (std::size_t axis = 0; axis < end.size(); ++axis)
+            end[axis] = std::lerp(eye[axis], end[axis], static_cast<float>(limit));
+        lastUseRay_ = DebugUseRay{eye, end, result};
     }
 
     bool LevelScene::SendInput(std::string_view target, std::string_view input)

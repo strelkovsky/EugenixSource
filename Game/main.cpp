@@ -1,11 +1,12 @@
 #include "Core/Application.hpp"
+#include "Core/Log.hpp"
+#include "Debug/DebugConsole.hpp"
 #include "FileSystem/FileSystemModule.hpp"
 #include "Graphics/Vulkan/VulkanRenderer.hpp"
 #include "Input/SDLInputSystem.hpp"
 #include "Platform/SDLPlatform.hpp"
-#include "Scene/LevelScene.hpp"
-#include "DemoScene.hpp"
-#include <array>
+#include "GameModuleLoader.hpp"
+#include "IGameModule.hpp"
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -14,10 +15,7 @@ int main(int argc, char** argv)
 {
     try
     {
-        std::filesystem::path modelPath;
-        std::filesystem::path environmentPath;
-        std::filesystem::path levelPath;
-        std::array<std::filesystem::path, 6> textures;
+        Eugenix::GameLaunchOptions options{.log = &Eugenix::Log};
         std::size_t textureCount = 0;
         const auto usage = []
         {
@@ -32,11 +30,11 @@ int main(int argc, char** argv)
             const std::string_view argument = argv[i];
             std::filesystem::path* option = nullptr;
             if (argument == "--model")
-                option = &modelPath;
+                option = &options.modelPath;
             else if (argument == "--environment")
-                option = &environmentPath;
+                option = &options.environmentPath;
             else if (argument == "--level")
-                option = &levelPath;
+                option = &options.levelPath;
             if (option)
             {
                 if (!option->empty() || i + 1 == argc || std::string_view(argv[i + 1]).empty() ||
@@ -45,13 +43,15 @@ int main(int argc, char** argv)
                 *option = argv[++i];
                 continue;
             }
-            if (textureCount == textures.size())
+            if (textureCount == options.textures.size())
                 return usage();
-            textures[textureCount++] = argv[i];
+            options.textures[textureCount++] = argv[i];
         }
-        if (!levelPath.empty() && (!modelPath.empty() || textureCount != 0))
+        if (!options.levelPath.empty() && (!options.modelPath.empty() || textureCount != 0))
             return usage();
 
+        // Библиотека остаётся загруженной до уничтожения приложения и реестра.
+        const Eugenix::GameModuleLoader gameModule;
         Eugenix::Application app;
         auto& systems = app.GetSystems();
         auto& files = systems.RegisterFromFactory<Eugenix::IFileSystem>(&Eugenix::CreateInterface,
@@ -60,25 +60,19 @@ int main(int argc, char** argv)
                     Eugenix::SDLPlatform::GetApplicationDataDirectory() / "Assets");
         systems.Register<Eugenix::IPlatform, Eugenix::SDLPlatform>(
             Eugenix::WindowDesc{.flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN});
+        systems.Register<Eugenix::DebugConsole, Eugenix::DebugConsole>();
         systems.Register<Eugenix::IInputSystem, Eugenix::SDLInputSystem>();
-        if (!levelPath.empty())
-            systems.Register<Eugenix::IScene, Eugenix::LevelScene>(levelPath, environmentPath);
-        else
-            systems.Register<Eugenix::IScene, Eugenix::DemoScene>(
-                Eugenix::DemoMaterialPaths{.albedo = textures[0],
-                                           .normal = textures[1],
-                                           .specular = textures[2],
-                                           .roughness = textures[3],
-                                           .metallic = textures[4],
-                                           .ao = textures[5]},
-                modelPath,
-                environmentPath);
         systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>();
+        gameModule.RegisterScene(systems, options);
+        systems.DependsOn<Eugenix::IInputSystem, Eugenix::IPlatform>();
+        systems.UsesIfPresent<Eugenix::IInputSystem, Eugenix::DebugConsole>();
+        systems.DependsOn<Eugenix::IRenderer, Eugenix::IPlatform, Eugenix::IScene>();
+        systems.UsesIfPresent<Eugenix::IRenderer, Eugenix::IInputSystem, Eugenix::DebugConsole>();
         return app.Run();
     }
     catch (const std::exception& error)
     {
-        std::cerr << "Fatal error: " << error.what() << '\n';
+        Eugenix::Log(Eugenix::LogLevel::Error, "Engine", error.what());
         return 1;
     }
 }
