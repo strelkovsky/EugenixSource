@@ -5,6 +5,11 @@
 
 namespace Eugenix
 {
+    namespace
+    {
+        constexpr double ClipBlendSeconds = 0.12;
+    } // namespace
+
     std::optional<std::size_t> LevelScene::CurrentClip(std::size_t index) const
     {
         return animations_[index].clip ? animations_[index].clip
@@ -22,6 +27,30 @@ namespace Eugenix
         return model.loop ? std::fmod(elapsed, duration) : std::min(elapsed, duration);
     }
 
+    void LevelScene::EvaluateAnimationPose(std::size_t index,
+                                           double now,
+                                           std::vector<AnimationNode>& pose) const
+    {
+        const auto& model = level_.animatedModels[index];
+        const auto& state = animations_[index];
+        const auto clip = CurrentClip(index);
+        SampleAnimation(*model.asset,
+                        clip ? &model.asset->clips[*clip] : nullptr,
+                        static_cast<float>(AnimationTime(index, now)),
+                        pose);
+        if (const auto& transition = state.transition)
+        {
+            const auto elapsed = now - transition->startedAt;
+            if (transition->duration == 0)
+                pose = transition->sourcePose;
+            else if (elapsed < transition->duration)
+            {
+                const float t = static_cast<float>(std::max(0.0, elapsed) / transition->duration);
+                BlendAnimationPose(transition->sourcePose, pose, t * t * (3 - 2 * t));
+            }
+        }
+    }
+
     void LevelScene::ControlAnimation(std::size_t index,
                                       AnimationCommand command,
                                       std::string_view parameter,
@@ -33,31 +62,72 @@ namespace Eugenix
             return;
         if (command == AnimationCommand::Stop)
         {
+            if (state.transition && state.transition->duration > 0)
+            {
+                if (at - state.transition->startedAt < state.transition->duration)
+                {
+                    // Пауза во время смешивания фиксирует видимую позу целиком.
+                    AnimationTransition frozen{{}, at, 0};
+                    EvaluateAnimationPose(index, at, frozen.sourcePose);
+                    state.transition = std::move(frozen);
+                }
+                else
+                    state.transition.reset();
+                state.sampledAt.reset();
+            }
             state.stoppedAt = AnimationTime(index, at);
             state.playing = false;
             state.nextEvent.reset();
             return;
         }
-        auto clip = CurrentClip(index);
+        const auto previous = CurrentClip(index);
+        const double previousTime = AnimationTime(index, at);
+        auto clip = previous;
+        double offset = 0;
+        bool reversing = false;
         if (command == AnimationCommand::Select)
             clip = model.FindClip(parameter);
         else if (command == AnimationCommand::Toggle)
         {
-            // Одноразовый клип доигрывает до крайней позы, чтобы защёлка не перескакивала.
-            if (state.playing && !model.loop &&
-                at - state.startedAt < model.asset->clips[*clip].duration)
-                return;
             clip = state.clip == model.clip ? model.alternateClip : model.clip;
+            if (clip && !model.loop && state.clip &&
+                ((previous == model.clip && clip == model.alternateClip) ||
+                 (previous == model.alternateClip && clip == model.clip)))
+            {
+                const double outgoingEnd =
+                    model.MarkerFor(*previous).value_or(model.asset->clips[*previous].duration);
+                const double incomingEnd =
+                    model.MarkerFor(*clip).value_or(model.asset->clips[*clip].duration);
+                if (outgoingEnd > 0 && previousTime < outgoingEnd)
+                {
+                    // Парные клипы описывают ход в противоположных направлениях до точки контакта.
+                    offset = (1.0 - previousTime / outgoingEnd) * incomingEnd;
+                    reversing = true;
+                }
+            }
         }
         if (!clip)
             return;
+        const auto marker = model.MarkerFor(*clip);
+        const bool playMarker = marker && (!reversing || offset < *marker);
+        double duration = ClipBlendSeconds;
+        if (playMarker && *marker > offset)
+            duration = std::min(duration, *marker - offset);
+        if (clip != previous || previousTime != offset || state.transition)
+        {
+            // При повторном переключении берём результат текущего смешивания на момент команды.
+            AnimationTransition transition{{}, at, duration};
+            EvaluateAnimationPose(index, at, transition.sourcePose);
+            state.transition = std::move(transition);
+        }
+
         state.clip = clip;
         state.sampledAt.reset();
         state.nextEvent.reset();
-        state.startedAt = at;
+        state.startedAt = at - offset;
         state.playing = true;
-        if (const auto marker = model.MarkerFor(*clip))
-            state.nextEvent = at + *marker;
+        if (playMarker)
+            state.nextEvent = at + (*marker - offset);
     }
 
     std::optional<std::size_t> LevelScene::NextAnimationEvent(double until) const
@@ -108,10 +178,18 @@ namespace Eugenix
                 state.stoppedAt = clip->duration;
                 state.playing = false;
             }
-            if (state.sampledAt == time)
+            if (state.transition && state.transition->duration > 0 &&
+                now - state.transition->startedAt >= state.transition->duration)
+            {
+                state.transition.reset();
+                state.sampledAt.reset();
+            }
+            const bool blending = state.transition && state.transition->duration > 0;
+            if (!blending && state.sampledAt == time)
                 continue;
             state.sampledAt = time;
-            SampleAnimation(asset, clip, time, pose, world);
+            EvaluateAnimationPose(index, now, pose);
+            BuildAnimationMatrices(asset, pose, world);
             palettes.resize(asset.skins.size());
             for (std::size_t i = 0; i < asset.skins.size(); ++i)
             {

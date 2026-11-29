@@ -22,6 +22,30 @@ namespace Eugenix
             return value;
         }
 
+        Vec4 Slerp(const Vec4& a, Vec4 b, float t)
+        {
+            // Меняем знак второго кватерниона, чтобы вращение шло по кратчайшей дуге.
+            float dot = std::inner_product(a.begin(), a.end(), b.begin(), 0.0f);
+            if (dot < 0)
+            {
+                dot = -dot;
+                for (auto& component : b)
+                    component = -component;
+            }
+            float weightA = 1 - t;
+            float weightB = t;
+            if (dot < 0.9995f)
+            {
+                const float angle = std::acos(dot);
+                weightA = std::sin((1 - t) * angle) / std::sin(angle);
+                weightB = std::sin(t * angle) / std::sin(angle);
+            }
+            Vec4 result;
+            for (std::size_t i = 0; i < result.size(); ++i)
+                result[i] = a[i] * weightA + b[i] * weightB;
+            return result;
+        }
+
         Vec4 Interpolate(const AnimationChannel& channel, float time)
         {
             const auto& times = channel.times;
@@ -41,7 +65,9 @@ namespace Eugenix
             const float dt = times[right] - times[left];
             const float t = (time - times[left]) / dt;
             const auto& a = key(left);
-            auto b = key(right);
+            const auto& b = key(right);
+            if (!cubic && channel.path == AnimationPath::Rotation)
+                return Slerp(a, b, t);
             float scaleA = 1.0f - t;
             float scaleB = t;
             Vec4 result{};
@@ -54,23 +80,6 @@ namespace Eugenix
                 for (std::size_t i = 0; i < 4; ++i)
                     result[i] = dt * ((t3 - 2 * t2 + t) * values[left * 3 + 2][i] +
                                       (t3 - t2) * values[right * 3][i]);
-            }
-            else if (channel.path == AnimationPath::Rotation)
-            {
-                // Для LINEAR вращаемся по кратчайшей дуге между кватернионами.
-                float dot = std::inner_product(a.begin(), a.end(), b.begin(), 0.0f);
-                if (dot < 0)
-                {
-                    dot = -dot;
-                    for (auto& component : b)
-                        component = -component;
-                }
-                if (dot < 0.9995f)
-                {
-                    const float angle = std::acos(dot);
-                    scaleA = std::sin((1 - t) * angle) / std::sin(angle);
-                    scaleB = std::sin(t * angle) / std::sin(angle);
-                }
             }
             for (std::size_t i = 0; i < 4; ++i)
                 result[i] += a[i] * scaleA + b[i] * scaleB;
@@ -111,8 +120,7 @@ namespace Eugenix
     void SampleAnimation(const SkeletalAnimation& animation,
                          const AnimationClip* clip,
                          float time,
-                         std::vector<AnimationNode>& pose,
-                         std::vector<AnimationMatrix>& world)
+                         std::vector<AnimationNode>& pose)
     {
         pose = animation.nodes;
         if (clip)
@@ -133,6 +141,38 @@ namespace Eugenix
                     break;
                 }
             }
+    }
+
+    void BlendAnimationPose(std::span<const AnimationNode> source,
+                            std::span<AnimationNode> destination,
+                            float weight)
+    {
+        if (weight == 0)
+        {
+            std::ranges::copy(source, destination.begin());
+            return;
+        }
+        // Смешиваем локальные TRS до вычисления матриц и скиннинга.
+        for (std::size_t i = 0; i < destination.size(); ++i)
+        {
+            auto& node = destination[i];
+            if (node.matrix)
+                continue;
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                node.translation[axis] =
+                    std::lerp(source[i].translation[axis], node.translation[axis], weight);
+                node.scale[axis] = std::lerp(source[i].scale[axis], node.scale[axis], weight);
+            }
+            node.rotation =
+                Slerp(UnitQuaternion(source[i].rotation), UnitQuaternion(node.rotation), weight);
+        }
+    }
+
+    void BuildAnimationMatrices(const SkeletalAnimation& animation,
+                                std::span<const AnimationNode> pose,
+                                std::vector<AnimationMatrix>& world)
+    {
         world.resize(pose.size());
         for (const auto i : animation.nodeOrder)
         {

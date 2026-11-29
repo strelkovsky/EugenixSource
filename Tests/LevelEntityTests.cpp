@@ -1729,7 +1729,6 @@ namespace
         Check(opening.position != initial.position && opening.normal != initial.normal &&
                   !audio.IsPlaying(0) && audio.commandCounts[0] == 0,
               "Skin did not deform before the event or the click was premature");
-        press();
         advance(0.11f);
         Check(audio.commandCounts[0] == 0, "Opening sounded before 0.42 seconds");
         advance(0.02f);
@@ -1787,6 +1786,71 @@ namespace
         advance(0.9f);
         Check(arm().position == opened.position && audio.commandCounts[0] == 1,
               "The saved command did not retain its original clip name");
+
+        const auto distance = [](const auto& a, const auto& b)
+        { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
+        const auto samePose = [&](const auto& a, const auto& b)
+        {
+            return distance(a.position, b.position) < 1e-5f && distance(a.normal, b.normal) < 1e-5f;
+        };
+        Check(scene.Reload(systems, renderer), "Could not reset the animation demo");
+        press();
+        advance(0.16f);
+        const auto beforeReverse = arm();
+        press();
+        Check(samePose(arm(), beforeReverse), "Reversing the latch jumped to another pose");
+        advance(0.04f);
+        const auto duringBlend = arm();
+        Check(distance(duringBlend.position, initial.position) <
+                      distance(beforeReverse.position, initial.position) &&
+                  audio.commandCounts[0] == 0 && scene.SaveSession(save),
+              "The latch did not move towards closed silently or could not save its transition");
+        advance(0.03f);
+        const auto expectedPose = arm();
+        scene.LoadSession(save, systems, renderer);
+        Check(samePose(arm(), duringBlend) && audio.commandCounts[0] == 0,
+              "Loading mid-transition changed the pose or played an early click");
+        advance(0.03f);
+        Check(samePose(arm(), expectedPose), "Loading mid-transition changed subsequent motion");
+        advance(0.15f);
+        Check(audio.commandCounts[0] == 0, "The resumed closing clip clicked before contact");
+        advance(0.02f);
+        Check(audio.commandCounts[0] == 1, "The resumed closing clip missed its marker");
+        advance(0.75f);
+        Check(samePose(arm(), initial) && audio.commandCounts[0] == 1,
+              "The interrupted opening clip emitted a click or the latch stayed open");
+
+        Check(scene.Reload(systems, renderer), "Could not reset the animation demo");
+        press();
+        advance(0.18f);
+        press();
+        advance(0.04f);
+        const auto beforeSecondReverse = arm();
+        press();
+        Check(samePose(arm(), beforeSecondReverse),
+              "Interrupting an active blend changed the pose");
+        advance(0.20f);
+        Check(audio.commandCounts[0] == 0, "A canceled clip played its marker after rapid toggles");
+        advance(0.10f);
+        Check(audio.commandCounts[0] == 1, "The active clip missed its marker after rapid toggles");
+        advance(0.60f);
+        Check(samePose(arm(), opened) && audio.commandCounts[0] == 1,
+              "Rapid toggles did not return to the open pose with a single click");
+
+        Check(scene.Reload(systems, renderer), "Could not reset the animation demo");
+        press();
+        advance(0.16f);
+        press();
+        advance(0.04f);
+        const auto beforeStop = arm();
+        Check(scene.SendInput("mechanism", "StopAnimation"), "Cannot stop an active transition");
+        advance(0.5f);
+        Check(samePose(arm(), beforeStop) && audio.commandCounts[0] == 0 && scene.SaveSession(save),
+              "Stopping a transition did not freeze its pose silently");
+        scene.LoadSession(save, systems, renderer);
+        advance(0.5f);
+        Check(samePose(arm(), beforeStop) && audio.commandCounts[0] == 0,
+              "Loading a stopped transition changed its pose or restored a canceled marker");
     }
 
     void TestDoorEvents(const std::filesystem::path& demo, const std::filesystem::path& dir)

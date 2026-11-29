@@ -78,8 +78,13 @@ namespace Eugenix
     void SampleAnimation(const SkeletalAnimation& animation,
                          const AnimationClip* clip,
                          float time,
-                         std::vector<AnimationNode>& pose,
-                         std::vector<AnimationMatrix>& world);
+                         std::vector<AnimationNode>& pose);
+    void BlendAnimationPose(std::span<const AnimationNode> source,
+                            std::span<AnimationNode> destination,
+                            float weight);
+    void BuildAnimationMatrices(const SkeletalAnimation& animation,
+                                std::span<const AnimationNode> pose,
+                                std::vector<AnimationMatrix>& world);
     void SkinMesh(std::span<const MeshVertex> source,
                   std::span<const SkinInfluence> influences,
                   std::span<const AnimationMatrix> palette,

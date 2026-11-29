@@ -124,6 +124,13 @@ namespace Eugenix
             std::optional<AxisAlignedBox> bounds;
         };
 
+        struct AnimationTransition
+        {
+            std::vector<AnimationNode> sourcePose;
+            double startedAt;
+            double duration;
+        };
+
         struct AnimationPlayback
         {
             bool playing = false;
@@ -132,6 +139,7 @@ namespace Eugenix
             double stoppedAt = 0;
             std::optional<double> nextEvent;
             std::optional<float> sampledAt;
+            std::optional<AnimationTransition> transition;
             std::vector<std::vector<MeshVertex>> vertices;
         };
 
@@ -193,6 +201,9 @@ namespace Eugenix
                               double at);
         [[nodiscard]] std::optional<std::size_t> CurrentClip(std::size_t index) const;
         [[nodiscard]] double AnimationTime(std::size_t index, double now) const;
+        void EvaluateAnimationPose(std::size_t index,
+                                   double now,
+                                   std::vector<AnimationNode>& pose) const;
         [[nodiscard]] std::optional<std::size_t> NextAnimationEvent(double until) const;
         void EmitAnimationEvent(std::size_t index);
         void UpdateAnimationPoses(double now);

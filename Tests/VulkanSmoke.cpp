@@ -166,6 +166,19 @@ namespace
             if (arm() != initial)
                 throw std::runtime_error("The latch did not return to the closed pose");
             render();
+
+            scene.Tick({.camera = {.usePressed = true}});
+            scene.Tick({.deltaSeconds = 0.16f});
+            renderer.RenderFrame();
+            const auto beforeReverse = arm();
+            scene.Tick({.camera = {.usePressed = true}});
+            if (arm() != beforeReverse)
+                throw std::runtime_error("The latch jumped when switching clips");
+            scene.Tick({.deltaSeconds = 0.04f});
+            renderer.RenderFrame();
+            if (arm() == beforeReverse || arm() == initial)
+                throw std::runtime_error("The latch has no intermediate pose after switching clips");
+            render();
         }
         if (levelPath.filename() == "movement_demo.json")
         {

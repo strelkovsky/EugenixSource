@@ -84,6 +84,20 @@ namespace Eugenix
                            {"playing", state.playing}};
             if (state.nextEvent)
                 animation["eventRemaining"] = std::max(0.0, *state.nextEvent - simulationSeconds_);
+            if (const auto& transition = state.transition)
+            {
+                Json pose = Json::array();
+                for (const auto& node : transition->sourcePose)
+                    pose.push_back({{"translation", node.translation},
+                                    {"rotation", node.rotation},
+                                    {"scale", node.scale}});
+                animation["transition"] = {{"duration", transition->duration},
+                                           {"elapsed",
+                                            std::clamp(simulationSeconds_ - transition->startedAt,
+                                                       0.0,
+                                                       transition->duration)},
+                                           {"sourcePose", std::move(pose)}};
+            }
             session["animations"].push_back(std::move(animation));
         }
 
@@ -226,6 +240,25 @@ namespace Eugenix
                 state.playing = playing;
                 state.startedAt = -time;
                 state.stoppedAt = time;
+                if (const auto transition = entry.find("transition"); transition != entry.end())
+                {
+                    const auto duration = transition->at("duration").get<double>();
+                    const auto elapsed = transition->at("elapsed").get<double>();
+                    const auto& nodes = ReadArray(*transition, "sourcePose");
+                    if (!std::isfinite(duration) || !std::isfinite(elapsed) || elapsed < 0 ||
+                        duration < elapsed || nodes.size() != model.asset->nodes.size() ||
+                        !selected || (duration == 0 && playing))
+                        throw std::runtime_error("Invalid saved animation transition: " + name);
+                    // Иерархия и постоянные матрицы берутся из модели, снимок хранит только TRS.
+                    auto pose = model.asset->nodes;
+                    for (std::size_t i = 0; i < pose.size(); ++i)
+                    {
+                        pose[i].translation = ReadVector<3>(nodes[i], "translation");
+                        pose[i].rotation = ReadVector<4>(nodes[i], "rotation");
+                        pose[i].scale = ReadVector<3>(nodes[i], "scale");
+                    }
+                    state.transition = AnimationTransition{std::move(pose), -elapsed, duration};
+                }
                 if (const auto event = entry.find("eventRemaining"); event != entry.end())
                 {
                     const double remaining = event->get<double>();
