@@ -1,6 +1,7 @@
 #include "Graphics/Vulkan/VulkanBackend.hpp"
 #include "Graphics/Vulkan/VulkanRenderer.hpp"
 #include "Core/SceneSimulation.hpp"
+#include "Core/LevelTransition.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "Core/Log.hpp"
 #include "Debug/DebugConsole.hpp"
@@ -10,6 +11,7 @@
 #include "Platform/SDLPlatform.hpp"
 #include "Graphics/TriangleGeometry.hpp"
 #include "Resources/ImageLoader.hpp"
+#include "Scene/EntityClassRegistry.hpp"
 #include "Input/SDLInputSystem.hpp"
 #include "GameModuleLoader.hpp"
 #include "IGameModule.hpp"
@@ -62,11 +64,13 @@ namespace
         auto* entityDuplicator = game.GetLevelEntityDuplication();
         auto* history = game.GetLevelEditHistory();
         const auto* viewport = game.GetLevelViewport();
+        auto* entityClasses = game.GetLevelEntityClasses();
+        auto* transition = game.GetLevelTransition();
         if (!inspection || !editor || !ioEditor || !ioStructure || !entityEditor ||
-            !entityRenamer || !entityDuplicator || !history || !viewport || editor != ioEditor ||
-            ioEditor != ioStructure || ioStructure != entityEditor ||
-            entityEditor != entityRenamer || entityRenamer != entityDuplicator ||
-            entityDuplicator != history)
+            !entityRenamer || !entityDuplicator || !history || !viewport || !entityClasses ||
+            !transition || editor != ioEditor || ioEditor != ioStructure ||
+            ioStructure != entityEditor || entityEditor != entityRenamer ||
+            entityRenamer != entityDuplicator || entityDuplicator != history)
             throw std::runtime_error(
                 "Game module did not expose compatible level editing interfaces");
         auto& tools = systems.Register<Eugenix::ImGuiTools, Eugenix::ImGuiTools>(inspection,
@@ -77,6 +81,7 @@ namespace
                                                                                  entityDuplicator,
                                                                                  history);
         tools.SetLevelViewport(viewport);
+        tools.SetEntityClasses(entityClasses);
         systems.DependsOn<Eugenix::ImGuiTools, Eugenix::IPlatform, Eugenix::IScene>();
         systems.UsesIfPresent<Eugenix::ImGuiTools, Eugenix::DebugConsole>();
         systems.DependsOn<Eugenix::IInputSystem, Eugenix::IPlatform>();
@@ -184,6 +189,36 @@ namespace
                 doorPosition() != closedPosition || scene.GetFrame({320, 240}).camera.view != spawn)
                 throw std::runtime_error("Door demo reload did not restore the initial state");
             render();
+        }
+        else if (levelPath.filename() == "transition_start.json")
+        {
+            const auto* definition = entityClasses->GetEntityClass("exit_portal");
+            if (!definition || definition->type != "trigger_changelevel" ||
+                entityClasses->GetEntityProperties("exit_portal") !=
+                    std::vector<std::string>{"transition_exit.json"})
+                throw std::runtime_error("The game module did not register the transition trigger");
+
+            scene.Tick({.deltaSeconds = 0.4f, .camera = {.moveRight = 1}});
+            scene.Tick({.deltaSeconds = 0.9f, .camera = {.moveForward = 1}});
+            scene.Tick({.camera = {.usePressed = true}});
+            const auto ray = scene.GetDebugUseRay();
+            if (!ray || ray->result != Eugenix::DebugRayResult::Button ||
+                transition->ApplyPendingLevelChange(systems, renderer))
+                throw std::runtime_error("Expected the button to open the gate before transition");
+            scene.Tick({.deltaSeconds = 3.0f});
+            scene.Tick({.deltaSeconds = 0.4f, .camera = {.moveRight = -1}});
+            scene.Tick({.deltaSeconds = 1.5f, .camera = {.moveForward = 1}});
+            if (!transition->ApplyPendingLevelChange(systems, renderer))
+                throw std::runtime_error("Walking through the portal did not load the next level");
+            const auto destination = inspection->InspectLevel();
+            if (destination.entities.size() != 1 || destination.entities[0].name != "arrival" ||
+                scene.GetFrame({320, 240}).camera.view == spawn ||
+                transition->ApplyPendingLevelChange(systems, renderer))
+                throw std::runtime_error("The next level must start at its own spawn");
+            render();
+            if (!scene.Reload(systems, renderer) ||
+                inspection->InspectLevel().entities.front().name != "arrival")
+                throw std::runtime_error("Reload did not use the destination level");
         }
 
         auto* window = static_cast<Eugenix::SDLPlatform&>(platform).GetWindow();

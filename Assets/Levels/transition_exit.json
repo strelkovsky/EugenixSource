@@ -1,0 +1,26 @@
+{
+    "version": 1,
+    "environment": "../studio.hdr",
+    "camera": {"spawn": "arrival"},
+    "player": {},
+    "directionalLight": {
+        "direction": [0.15, 1.0, 0.40],
+        "intensity": 1.7,
+        "shadowCenter": [0, 1.2, 0],
+        "shadowHalfExtent": [6.2, 5.5, 7.0]
+    },
+    "pointLight": {"position": [0, 2.1, -0.6], "range": 5.5, "color": [1.0, 0.37, 0.13], "intensity": 7.0},
+    "models": [
+        {"path": "showcase_floor.gltf", "scale": [1.0, 1.0, 1.55]},
+        {"path": "../demo_beacon.glb", "position": [0, 0, -1.25], "scale": [1.4, 1.4, 1.4]},
+        {"path": "door_panel.gltf", "position": [0, 0, -2.1], "scale": [2.1, 1, 1]}
+    ],
+    "colliders": [
+        {"position": [0, -0.20, 0], "halfExtent": [4.0, 0.20, 4.805]},
+        {"position": [0, 0.95, -1.25], "halfExtent": [0.42, 0.95, 0.42]},
+        {"position": [0, 1.12, -2.1], "halfExtent": [1.97, 1.12, 0.172]}
+    ],
+    "entities": [
+        {"type": "spawn", "name": "arrival", "position": [0, 1.58, 2.75], "pitchDegrees": 8}
+    ]
+}

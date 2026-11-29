@@ -1,4 +1,4 @@
-add_library(EugenixGame MODULE GameModule.cpp DemoScene.cpp)
+add_library(EugenixGame MODULE GameModule.cpp DemoScene.cpp EntityClasses.cpp)
 target_link_libraries(EugenixGame PRIVATE EugenixScene EugenixResources)
 set_target_properties(EugenixGame PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
@@ -33,6 +33,8 @@ add_custom_target(EugenixAssets
         "${PROJECT_SOURCE_DIR}/Assets/Levels/showcase.json"
         "${PROJECT_SOURCE_DIR}/Assets/Levels/showcase_floor.gltf"
         "${PROJECT_SOURCE_DIR}/Assets/Levels/door_demo.json"
+        "${PROJECT_SOURCE_DIR}/Assets/Levels/transition_start.json"
+        "${PROJECT_SOURCE_DIR}/Assets/Levels/transition_exit.json"
         "${PROJECT_SOURCE_DIR}/Assets/Levels/door_button.gltf"
         "${PROJECT_SOURCE_DIR}/Assets/Levels/door_panel.gltf"
         "${PROJECT_SOURCE_DIR}/Assets/Levels/pressure_plate.gltf"

@@ -1,5 +1,6 @@
 #pragma once
 #include "Debug/LevelInspection.hpp"
+#include "EntityClassRegistry.hpp"
 #include "SceneCameraController.hpp"
 #include <filesystem>
 #include <string_view>
@@ -12,7 +13,8 @@ namespace Eugenix
     enum class LevelTargetKind : std::uint8_t
     {
         Door,
-        Relay
+        Relay,
+        RegisteredTrigger
     };
 
     struct LevelTarget
@@ -25,7 +27,7 @@ namespace Eugenix
     struct LevelOutput
     {
         LevelTarget target;
-        LevelInput input;
+        std::string_view input;
         float delaySeconds = 0.0f;
         // Позиция в сохранённом событии. У новой связи позиции ещё нет.
         std::optional<std::size_t> savedIndex;
@@ -53,6 +55,7 @@ namespace Eugenix
     {
         AxisAlignedBox bounds;
         std::vector<LevelOutput> onEnter;
+        std::size_t entityIndex;
     };
 
     struct LevelButton
@@ -74,6 +77,8 @@ namespace Eugenix
         Transform reference;
         std::optional<AxisAlignedBox> referenceBounds;
         LevelOutputHistory outputHistory;
+        const EntityClass* entityClass = nullptr;
+        std::vector<std::string> properties;
     };
 
     struct LoadedLevel
@@ -95,8 +100,9 @@ namespace Eugenix
         std::vector<LevelEntityPlacement> placements;
     };
 
-    [[nodiscard]] std::optional<LevelInput> FindLevelInput(LevelTargetKind kind,
-                                                           std::string_view input);
+    [[nodiscard]] std::optional<std::string_view>
+    FindLevelInput(const LoadedLevel& level, LevelTarget target, std::string_view input);
+    [[nodiscard]] const char* EntityOutputEvent(const LoadedLevel& level, std::size_t entity);
     std::vector<LevelOutput>& EntityOutputs(LoadedLevel& level, std::size_t entityIndex);
     const std::vector<LevelOutput>& EntityOutputs(const LoadedLevel& level,
                                                   std::size_t entityIndex);
@@ -104,7 +110,8 @@ namespace Eugenix
     // Переопределение панорамы берётся из аргументов запуска и считается от рабочей папки.
     [[nodiscard]] LoadedLevel LoadLevel(const std::filesystem::path& path,
                                         const std::filesystem::path& environmentOverride = {},
-                                        const IFileSystem* files = nullptr);
+                                        const IFileSystem* files = nullptr,
+                                        const EntityClassRegistry* classes = nullptr);
 
     // Возвращает текущий объём двери, если у неё есть коллизия.
     std::optional<AxisAlignedBox>

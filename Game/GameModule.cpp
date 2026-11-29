@@ -2,6 +2,7 @@
 #include "Core/InterfaceFactory.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "DemoScene.hpp"
+#include "EntityClasses.hpp"
 #include "Scene/LevelScene.hpp"
 #include <cstring>
 #include <memory>
@@ -11,7 +12,11 @@ namespace Eugenix
 {
     namespace
     {
-        class GameModule final : public IGameModule, public ILevelEditHistory, public ILevelViewport
+        class GameModule final : public IGameModule,
+                                 public ILevelEditHistory,
+                                 public ILevelViewport,
+                                 public ILevelEntityClasses,
+                                 public ILevelTransition
         {
         public:
             void Configure(const GameLaunchOptions& options) override
@@ -35,8 +40,12 @@ namespace Eugenix
                         options_.environmentPath);
                 }
                 else
+                {
+                    if (classes_.Classes().empty())
+                        RegisterGameEntityClasses(classes_);
                     scene_ = std::make_unique<LevelScene>(
-                        options_.levelPath, options_.environmentPath, options_.log);
+                        options_.levelPath, options_.environmentPath, options_.log, &classes_);
+                }
                 return scene_->Initialize(systems);
             }
 
@@ -67,6 +76,12 @@ namespace Eugenix
             bool Reload(SystemRegistry& systems, IRenderer& renderer) override
             {
                 return scene_->Reload(systems, renderer);
+            }
+
+            bool ApplyPendingLevelChange(SystemRegistry& systems, IRenderer& renderer) override
+            {
+                auto* level = Editor();
+                return level && level->ApplyPendingLevelChange(systems, renderer);
             }
 
             void CollectDebugBoxes(std::vector<DebugBox>& boxes) const override
@@ -229,13 +244,53 @@ namespace Eugenix
                     level->SetEditGestureActive(active);
             }
 
-        private:
-            [[nodiscard]] ILevelEditHistory* Editor() const noexcept
+            std::span<const EntityClass* const> GetEntityClasses() const noexcept override
             {
-                return dynamic_cast<ILevelEditHistory*>(scene_.get());
+                const auto* level = Editor();
+                return level ? level->GetEntityClasses() : std::span<const EntityClass* const>{};
+            }
+
+            const EntityClass* GetEntityClass(std::string_view name) const noexcept override
+            {
+                const auto* level = Editor();
+                return level ? level->GetEntityClass(name) : nullptr;
+            }
+
+            std::vector<std::string> GetEntityProperties(std::string_view name) const override
+            {
+                const auto* level = Editor();
+                if (!level)
+                    throw std::runtime_error("Entity editing requires a level file");
+                return level->GetEntityProperties(name);
+            }
+
+            void AddRegisteredEntity(std::string_view type,
+                                     const LevelEntityCreation& placement,
+                                     std::span<const std::string> properties) override
+            {
+                auto* level = Editor();
+                if (!level)
+                    throw std::runtime_error("Entity editing requires a level file");
+                level->AddRegisteredEntity(type, placement, properties);
+            }
+
+            void SetEntityProperties(std::string_view name,
+                                     std::span<const std::string> properties) override
+            {
+                auto* level = Editor();
+                if (!level)
+                    throw std::runtime_error("Entity editing requires a level file");
+                level->SetEntityProperties(name, properties);
+            }
+
+        private:
+            [[nodiscard]] LevelScene* Editor() const noexcept
+            {
+                return dynamic_cast<LevelScene*>(scene_.get());
             }
 
             GameLaunchOptions options_;
+            EntityClassRegistry classes_;
             std::unique_ptr<IScene> scene_;
         };
     } // namespace
@@ -260,9 +315,11 @@ namespace Eugenix
             name && std::strcmp(name, LevelEntityDuplicationVersion) == 0;
         const bool editHistory = name && std::strcmp(name, LevelEditHistoryVersion) == 0;
         const bool viewport = name && std::strcmp(name, LevelViewportVersion) == 0;
+        const bool entityClasses = name && std::strcmp(name, LevelEntityClassesVersion) == 0;
+        const bool transition = name && std::strcmp(name, LevelTransitionVersion) == 0;
         const bool supported = game || inspection || editing || ioEditing || ioStructureEditing ||
                                entityEditing || entityRenaming || entityDuplication ||
-                               editHistory || viewport;
+                               editHistory || viewport || entityClasses || transition;
         if (returnCode)
             *returnCode =
                 static_cast<int>(supported ? InterfaceResult::Ok : InterfaceResult::Unsupported);
@@ -275,6 +332,10 @@ namespace Eugenix
             return static_cast<ILevelInspection*>(&module);
         if (viewport)
             return static_cast<ILevelViewport*>(&module);
+        if (entityClasses)
+            return static_cast<ILevelEntityClasses*>(&module);
+        if (transition)
+            return static_cast<ILevelTransition*>(&module);
         if (editing)
             return static_cast<ILevelEditing*>(&module);
         if (ioEditing)

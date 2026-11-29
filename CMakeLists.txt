@@ -87,6 +87,7 @@ if(EUGENIX_BUILD_APP)
         "${imgui_SOURCE_DIR}/imgui_draw.cpp"
         "${imgui_SOURCE_DIR}/imgui_tables.cpp"
         "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+        "${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp"
         "${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp")
     target_include_directories(EugenixImGui SYSTEM PUBLIC "${imgui_SOURCE_DIR}")
     target_link_libraries(EugenixImGui PRIVATE SDL3::SDL3)
@@ -179,8 +180,9 @@ if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     add_test(NAME EugenixVulkanCubeSmoke COMMAND EugenixVulkanSmoke --cube)
     add_test(NAME EugenixVulkanLevelSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/showcase.json)
     add_test(NAME EugenixVulkanDoorDemoSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/door_demo.json)
-    set_tests_properties(EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke PROPERTIES
+    add_test(NAME EugenixVulkanLevelTransitionSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/transition_start.json)
+    set_tests_properties(EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles")
-    set_tests_properties(EugenixVulkanSmoke EugenixVulkanCubeSmoke EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke PROPERTIES
+    set_tests_properties(EugenixVulkanSmoke EugenixVulkanCubeSmoke EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
         FAIL_REGULAR_EXPRESSION "Validation Error|SYNC-HAZARD")
 endif()

@@ -1,4 +1,5 @@
 #include "Application.hpp"
+#include "LevelTransition.hpp"
 #include "Log.hpp"
 #include "SceneSimulation.hpp"
 #include "Debug/DebugConsole.hpp"
@@ -56,6 +57,22 @@ namespace Eugenix
                 if (simulation)
                     simulation->Advance(std::chrono::duration<double>(now - previous).count());
                 previous = now;
+                if (scene && transition_)
+                {
+                    try
+                    {
+                        if (transition_->ApplyPendingLevelChange(systems_, renderer))
+                        {
+                            simulation.emplace(*scene, input);
+                            previous = std::chrono::steady_clock::now();
+                        }
+                    }
+                    catch (const std::exception& error)
+                    {
+                        Log(LogLevel::Error, "Level transition", error.what());
+                        previous = std::chrono::steady_clock::now();
+                    }
+                }
                 renderer.RenderFrame();
                 // При пропуске кадра оставляем паузу между опросами событий.
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));

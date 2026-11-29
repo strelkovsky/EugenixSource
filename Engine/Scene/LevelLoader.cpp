@@ -23,7 +23,7 @@ namespace Eugenix
         using OrderedJson = nlohmann::ordered_json;
         using Vector = std::array<float, 3>;
         using Spawns = std::unordered_map<std::string, SceneCameraSpawn>;
-        constexpr std::array EntityTypes{"spawn", "trigger", "button", "relay", "door"};
+        constexpr auto& EntityTypes = BuiltInEntityTypes;
 
         void ExpectObject(const Json& value, std::string_view name)
         {
@@ -266,7 +266,7 @@ namespace Eugenix
                     throw std::runtime_error(field +
                                              ".target does not name an input target: " + name);
                 const auto& inputName = ReadString(object.at("input"), field + ".input");
-                const auto input = FindLevelInput(target->second.kind, inputName);
+                const auto input = FindLevelInput(level, target->second, inputName);
                 if (!input)
                     throw std::runtime_error(field + ".input is unsupported by " + name + ": " +
                                              inputName);
@@ -291,7 +291,15 @@ namespace Eugenix
             return outputs;
         }
 
-        Spawns ReadEntities(const Json& entities, ModelPlacements& models)
+        void ValidateEntityProperty(const EntityKey& key, std::string_view value)
+        {
+            if ((key.required && value.empty()) || value.find('\0') != std::string_view::npos)
+                throw std::runtime_error("Invalid entity property: " + std::string(key.name));
+        }
+
+        Spawns ReadEntities(const Json& entities,
+                            ModelPlacements& models,
+                            const EntityClassRegistry* classes)
         {
             Spawns spawns;
             std::unordered_set<std::string> names;
@@ -308,6 +316,7 @@ namespace Eugenix
                         throw std::runtime_error("Duplicate entity name: " + name);
                     auto& placement = level.placements.emplace_back();
                     placement.firstInstance = level.instances.size();
+                    const auto* definition = classes ? classes->Find(type) : nullptr;
 
                     if (type == "spawn")
                     {
@@ -355,7 +364,7 @@ namespace Eugenix
                                                offset});
                         level.entities.push_back({name, InspectionEntityKind::Door, transform});
                     }
-                    else if (type == "trigger" || type == "button")
+                    else if (type == "trigger" || type == "button" || definition)
                     {
                         const auto center = VectorValue(object.at("position"), "position");
                         const auto bounds = ReadBox(object, center);
@@ -371,7 +380,22 @@ namespace Eugenix
                         else
                         {
                             placement.objectIndex = level.triggers.size();
-                            level.triggers.push_back({bounds});
+                            level.triggers.push_back(
+                                {.bounds = bounds, .entityIndex = entityIndex});
+                            placement.entityClass = definition;
+                            if (definition && !definition->inputs.empty())
+                                level.targets.emplace(
+                                    name,
+                                    LevelTarget{LevelTargetKind::RegisteredTrigger,
+                                                placement.objectIndex,
+                                                entityIndex});
+                            if (definition)
+                                for (const auto& key : definition->keys)
+                                {
+                                    auto value = object.value(std::string(key.name), std::string{});
+                                    ValidateEntityProperty(key, value);
+                                    placement.properties.push_back(std::move(value));
+                                }
                         }
                         if (const auto model = object.find("model"); model != object.end())
                             models.Place(*model, &*level.entities.back().transform);
@@ -415,7 +439,7 @@ namespace Eugenix
                       "entities",
                       [&](const Json& object, std::size_t entityIndex)
                       {
-                          const auto* event = LevelOutputEvent(level.entities[entityIndex].kind);
+                          const auto* event = EntityOutputEvent(level, entityIndex);
                           if (!event)
                               return;
                           const auto field = object.find(event);
@@ -430,14 +454,27 @@ namespace Eugenix
         }
     } // namespace
 
-    std::optional<LevelInput> FindLevelInput(LevelTargetKind kind, std::string_view input)
+    std::optional<std::string_view>
+    FindLevelInput(const LoadedLevel& level, LevelTarget target, std::string_view input)
     {
-        const auto entity = kind == LevelTargetKind::Door ? InspectionEntityKind::Door
-                                                          : InspectionEntityKind::Relay;
+        if (target.kind == LevelTargetKind::RegisteredTrigger)
+        {
+            const auto inputs = level.placements[target.entityIndex].entityClass->inputs;
+            const auto found = std::ranges::find(inputs, input, &EntityInputDefinition::name);
+            return found == inputs.end() ? std::nullopt : std::optional{found->name};
+        }
+        const auto entity = target.kind == LevelTargetKind::Door ? InspectionEntityKind::Door
+                                                                 : InspectionEntityKind::Relay;
         for (const auto command : LevelInputs(entity))
             if (input == LevelInputName(command))
-                return command;
+                return LevelInputName(command);
         return std::nullopt;
+    }
+
+    const char* EntityOutputEvent(const LoadedLevel& level, std::size_t entity)
+    {
+        const auto* definition = level.placements.at(entity).entityClass;
+        return definition ? definition->output : LevelOutputEvent(level.entities.at(entity).kind);
     }
 
     namespace
@@ -471,15 +508,18 @@ namespace Eugenix
 
     LoadedLevel LoadLevel(const std::filesystem::path& path,
                           const std::filesystem::path& environmentOverride,
-                          const IFileSystem* files)
+                          const IFileSystem* files,
+                          const EntityClassRegistry* classes)
     {
-        return LoadLevelDocument(ReadWholeFile(path, files), path, environmentOverride, files);
+        return LoadLevelDocument(
+            ReadWholeFile(path, files), path, environmentOverride, files, classes);
     }
 
     LoadedLevel LoadLevelDocument(std::span<const std::uint8_t> data,
                                   const std::filesystem::path& path,
                                   const std::filesystem::path& environmentOverride,
-                                  const IFileSystem* files)
+                                  const IFileSystem* files,
+                                  const EntityClassRegistry* classes)
     {
         const auto utf8 = path.u8string();
         const std::string label(utf8.begin(), utf8.end());
@@ -513,7 +553,7 @@ namespace Eugenix
                       "models",
                       [&](const Json& model, std::size_t) { models.Place(model); });
             const auto spawns = document.contains("entities")
-                                    ? ReadEntities(document.at("entities"), models)
+                                    ? ReadEntities(document.at("entities"), models, classes)
                                     : Spawns{};
             level.camera = ReadCamera(document.at("camera"), spawns);
             if (const auto& camera = document.at("camera"); camera.contains("spawn"))
@@ -574,8 +614,11 @@ namespace Eugenix
             {
                 if (!candidate.is_object() || candidate.value("name", std::string{}) != entity.name)
                     continue;
-                if (entry || candidate.value("type", std::string{}) !=
-                                 EntityTypes[static_cast<std::size_t>(entity.kind)])
+                const auto* definition = level.placements[index].entityClass;
+                const std::string_view type =
+                    definition ? definition->type
+                               : EntityTypes[static_cast<std::size_t>(entity.kind)];
+                if (entry || candidate.value("type", std::string{}) != type)
                     throw std::runtime_error("Entity changed on disk: " + entity.name);
                 entry = &candidate;
             }
@@ -605,7 +648,7 @@ namespace Eugenix
             const auto& outputs = EntityOutputs(level, index);
             auto& history = level.placements[index].outputHistory;
             const auto& entity = level.entities[index];
-            const auto* name = LevelOutputEvent(entity.kind);
+            const auto* name = EntityOutputEvent(level, index);
             auto& source = findEntity(index);
             const auto event = source.find(name);
             const bool structural =
@@ -619,7 +662,7 @@ namespace Eugenix
                 return object.is_object() &&
                        object.value("target", std::string{}) ==
                            level.entities[expected.target.entityIndex].name &&
-                       object.value("input", std::string{}) == LevelInputName(expected.input) &&
+                       object.value("input", std::string{}) == expected.input &&
                        object.value("delaySeconds", 0.0f) == expected.delaySeconds;
             };
             const auto slot = [&](std::size_t position) -> OrderedJson&
@@ -633,7 +676,7 @@ namespace Eugenix
                 // Цель могла быть переименована после загрузки уровня.
                 (void)findEntity(output.target.entityIndex);
                 object["target"] = level.entities[output.target.entityIndex].name;
-                object["input"] = LevelInputName(output.input);
+                object["input"] = output.input;
                 object["delaySeconds"] = output.delaySeconds;
             };
             const auto hasChanges = [&](const LevelOutput& output)
@@ -728,15 +771,18 @@ namespace Eugenix
         }
 
         OrderedJson::iterator FindDocumentEntity(OrderedJson& entities,
-                                                 const InspectionEntity& expected)
+                                                 const InspectionEntity& expected,
+                                                 const EntityClass* definition)
         {
             const auto isNamed = [&](const auto& entry)
             { return entry.value("name", std::string{}) == expected.name; };
             const auto entity = std::ranges::find_if(entities, isNamed);
             if (entity == entities.end())
                 throw std::runtime_error("Entity is missing: " + expected.name);
-            if (entity->value("type", std::string{}) !=
-                    EntityTypes[static_cast<std::size_t>(expected.kind)] ||
+            const std::string_view type =
+                definition ? definition->type
+                           : EntityTypes[static_cast<std::size_t>(expected.kind)];
+            if (entity->value("type", std::string{}) != type ||
                 std::ranges::any_of(std::next(entity), entities.end(), isNamed))
                 throw std::runtime_error("Entity changed on disk: " + expected.name);
             return entity;
@@ -744,7 +790,8 @@ namespace Eugenix
 
         void UpdateOutputTargets(OrderedJson& entities,
                                  std::string_view name,
-                                 std::optional<std::string_view> replacement)
+                                 std::optional<std::string_view> replacement,
+                                 const EntityClassRegistry* classes)
         {
             // Меняем только поле цели. При удалении цели убираем строку целиком.
             const auto shouldErase = [&](OrderedJson& output)
@@ -758,12 +805,15 @@ namespace Eugenix
             };
             for (auto& source : entities)
             {
-                const auto kind =
-                    std::ranges::find(EntityTypes, source.value("type", std::string{}));
-                if (kind == EntityTypes.end())
-                    continue;
-                const auto* event =
-                    LevelOutputEvent(static_cast<InspectionEntityKind>(kind - EntityTypes.begin()));
+                const auto type = source.value("type", std::string{});
+                const auto* definition = classes ? classes->Find(type) : nullptr;
+                const char* event = nullptr;
+                if (definition)
+                    event = definition->output;
+                else if (const auto kind = std::ranges::find(EntityTypes, type);
+                         kind != EntityTypes.end())
+                    event = LevelOutputEvent(
+                        static_cast<InspectionEntityKind>(kind - EntityTypes.begin()));
                 if (!event)
                     continue;
                 const auto outputs = source.find(event);
@@ -781,9 +831,27 @@ namespace Eugenix
                     source.erase(outputs);
             }
         }
+
+        void WriteEntityProperties(OrderedJson& entity,
+                                   const EntityClass& definition,
+                                   std::span<const std::string> properties)
+        {
+            if (properties.size() != definition.keys.size())
+                throw std::runtime_error("Entity property count does not match the class");
+            for (std::size_t i = 0; i < properties.size(); ++i)
+            {
+                const auto& key = definition.keys[i];
+                const auto& value = properties[i];
+                ValidateEntityProperty(key, value);
+                entity[std::string(key.name)] = value;
+            }
+        }
     } // namespace
 
-    void InsertLevelEntity(OrderedJson& document, const LevelEntityCreation& creation)
+    void InsertLevelEntity(OrderedJson& document,
+                           const LevelEntityCreation& creation,
+                           const EntityClass* definition,
+                           std::span<const std::string> properties)
     {
         const auto kind = static_cast<std::size_t>(creation.kind);
         if (kind >= EntityTypes.size())
@@ -793,7 +861,8 @@ namespace Eugenix
         auto& entities = document.at("entities");
         RequireAvailableEntityName(entities, creation.name);
 
-        OrderedJson entity = {{"type", EntityTypes[kind]}, {"name", creation.name}};
+        const std::string_view type = definition ? definition->type : EntityTypes[kind];
+        OrderedJson entity = {{"type", type}, {"name", creation.name}};
         switch (creation.kind)
         {
         case InspectionEntityKind::Spawn:
@@ -818,14 +887,29 @@ namespace Eugenix
             entity["openSeconds"] = 2.4f;
             break;
         }
+        if (definition)
+            WriteEntityProperties(entity, *definition, properties);
         entities.push_back(std::move(entity));
     }
 
-    void EraseLevelEntity(OrderedJson& document, const InspectionEntity& expected)
+    void SetLevelEntityProperties(OrderedJson& document,
+                                  const InspectionEntity& expected,
+                                  const EntityClass& definition,
+                                  std::span<const std::string> properties)
+    {
+        auto& entities = document.at("entities");
+        WriteEntityProperties(
+            *FindDocumentEntity(entities, expected, &definition), definition, properties);
+    }
+
+    void EraseLevelEntity(OrderedJson& document,
+                          const InspectionEntity& expected,
+                          const EntityClass* definition,
+                          const EntityClassRegistry* classes)
     {
         const auto& name = expected.name;
         auto& entities = document.at("entities");
-        const auto entity = FindDocumentEntity(entities, expected);
+        const auto entity = FindDocumentEntity(entities, expected, definition);
 
         auto& camera = document.at("camera");
         if (camera.value("spawn", std::string{}) == name)
@@ -855,28 +939,32 @@ namespace Eugenix
         }
         entities.erase(entity);
 
-        UpdateOutputTargets(entities, name, std::nullopt);
+        UpdateOutputTargets(entities, name, std::nullopt, classes);
     }
 
     void RenameLevelEntity(OrderedJson& document,
                            const InspectionEntity& expected,
-                           std::string_view newName)
+                           std::string_view newName,
+                           const EntityClass* definition,
+                           const EntityClassRegistry* classes)
     {
         auto& entities = document.at("entities");
-        const auto entity = FindDocumentEntity(entities, expected);
+        const auto entity = FindDocumentEntity(entities, expected, definition);
         RequireAvailableEntityName(entities, newName);
         entity->at("name") = newName;
-        UpdateOutputTargets(entities, expected.name, newName);
+        UpdateOutputTargets(entities, expected.name, newName, classes);
 
         auto& camera = document.at("camera");
         if (camera.value("spawn", std::string{}) == expected.name)
             camera["spawn"] = newName;
     }
 
-    std::string DuplicateLevelEntity(OrderedJson& document, const InspectionEntity& expected)
+    std::string DuplicateLevelEntity(OrderedJson& document,
+                                     const InspectionEntity& expected,
+                                     const EntityClass* definition)
     {
         auto& entities = document.at("entities");
-        const auto source = FindDocumentEntity(entities, expected);
+        const auto source = FindDocumentEntity(entities, expected, definition);
         const auto baseName = expected.name + "_copy";
         auto name = baseName;
         const auto nameIsTaken = [&](const auto& entity)

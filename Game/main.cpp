@@ -54,6 +54,7 @@ int main(int argc, char** argv)
         // Библиотека остаётся загруженной до уничтожения приложения и реестра.
         const Eugenix::GameModuleLoader gameModule;
         Eugenix::Application app;
+        app.SetLevelTransition(gameModule.GetLevelTransition());
         auto& systems = app.GetSystems();
         auto& files = systems.RegisterFromFactory<Eugenix::IFileSystem>(&Eugenix::CreateInterface,
                                                                         Eugenix::FileSystemVersion);
@@ -71,6 +72,7 @@ int main(int argc, char** argv)
             gameModule.GetLevelEntityDuplication(),
             gameModule.GetLevelEditHistory());
         tools.SetLevelViewport(gameModule.GetLevelViewport());
+        tools.SetEntityClasses(gameModule.GetLevelEntityClasses());
         systems.Register<Eugenix::IInputSystem, Eugenix::SDLInputSystem>();
         systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>();
         gameModule.RegisterScene(systems, options);

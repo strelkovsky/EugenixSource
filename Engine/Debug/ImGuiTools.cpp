@@ -4,8 +4,10 @@
 #include "DebugConsole.hpp"
 #include "LevelInspection.hpp"
 #include "Platform/SDLPlatform.hpp"
+#include "Scene/EntityClassRegistry.hpp"
 #include <backends/imgui_impl_sdl3.h>
 #include <imgui.h>
+#include <misc/cpp/imgui_stdlib.h>
 #include <algorithm>
 #include <limits>
 #include <numbers>
@@ -40,6 +42,17 @@ namespace Eugenix
             // Клавиша открытия консоли и её текстовое событие приходят отдельно.
             return character < ' ' || character > '~' || character == '`' || character == '~';
         }
+
+        void DrawClassFields(const EntityClass& definition, std::span<std::string> values)
+        {
+            for (std::size_t i = 0; i < definition.keys.size(); ++i)
+            {
+                const std::string label(definition.keys[i].name);
+                ImGui::SetNextItemWidth(250.0f);
+                ImGui::InputText(label.c_str(), &values[i]);
+            }
+        }
+
     } // namespace
 
     ImGuiTools::ImGuiTools(const ILevelInspection* level,
@@ -126,6 +139,11 @@ namespace Eugenix
     void ImGuiTools::SetLevelViewport(const ILevelViewport* viewport) noexcept
     {
         viewport_ = viewport;
+    }
+
+    void ImGuiTools::SetEntityClasses(ILevelEntityClasses* classes) noexcept
+    {
+        entityClasses_ = classes;
     }
 
     std::optional<DebugBox> ImGuiTools::GetSelectionBounds() const
@@ -261,7 +279,14 @@ namespace Eugenix
                         selected = entity;
                         selected_ = entity->name;
                     }
-                    ImGui::TextDisabled("%s", KindName(entity->kind));
+                    const auto* definition =
+                        entityClasses_ ? entityClasses_->GetEntityClass(entity->name) : nullptr;
+                    if (definition)
+                        ImGui::TextDisabled("%.*s",
+                                            static_cast<int>(definition->label.size()),
+                                            definition->label.data());
+                    else
+                        ImGui::TextDisabled("%s", KindName(entity->kind));
                     ImGui::PopID();
                 }
                 ImGui::EndChild();
@@ -269,7 +294,11 @@ namespace Eugenix
                 ImGui::BeginChild("selection", {0, 0});
                 ImGui::PushID(selected->name.c_str());
                 ImGui::TextUnformatted(selected->name.c_str());
-                ImGui::TextDisabled("%s", KindName(selected->kind));
+                const auto* definition =
+                    entityClasses_ ? entityClasses_->GetEntityClass(selected->name) : nullptr;
+                ImGui::TextDisabled("%s",
+                                    definition ? std::string(definition->type).c_str()
+                                               : KindName(selected->kind));
                 if (canEditEntities)
                 {
                     if (entityRenamer_)
@@ -284,6 +313,8 @@ namespace Eugenix
                     }
                     DrawRemoveEntity(*selected);
                 }
+                if (definition)
+                    DrawRegisteredProperties(*selected, *definition);
                 DrawTransform(*selected);
                 const auto index = static_cast<std::size_t>(selected - level.entities.begin());
                 DrawLinks(level, index, true);
@@ -300,6 +331,8 @@ namespace Eugenix
         if (ImGui::Button("Add entity"))
         {
             newEntityKind_ = static_cast<std::size_t>(InspectionEntityKind::Relay);
+            newEntityClass_ = nullptr;
+            entityProperties_.clear();
             newEntityName_.fill(0);
             newEntityModel_.fill(0);
             newEntityPosition_ = {};
@@ -316,42 +349,72 @@ namespace Eugenix
                                    InspectionEntityKind::Door};
         const auto kind = kinds[newEntityKind_];
         ImGui::SetNextItemWidth(250.0f);
-        if (ImGui::BeginCombo("Type", KindName(kind)))
+        const std::string classLabel =
+            newEntityClass_ ? std::string(newEntityClass_->label) : KindName(kind);
+        if (ImGui::BeginCombo("Type", classLabel.c_str()))
         {
             for (std::size_t i = 0; i < kinds.size(); ++i)
             {
-                if (ImGui::Selectable(KindName(kinds[i]), kind == kinds[i]))
+                if (ImGui::Selectable(KindName(kinds[i]), !newEntityClass_ && kind == kinds[i]))
                 {
+                    newEntityClass_ = nullptr;
+                    entityProperties_.clear();
                     newEntityKind_ = i;
                     newEntityPosition_[1] = kinds[i] == InspectionEntityKind::Spawn ? 1.58f : 0.0f;
                 }
-                if (kind == kinds[i])
+                if (!newEntityClass_ && kind == kinds[i])
                     ImGui::SetItemDefaultFocus();
             }
+            if (entityClasses_)
+                for (const auto* definition : entityClasses_->GetEntityClasses())
+                {
+                    const std::string label(definition->label);
+                    if (ImGui::Selectable(label.c_str(), definition == newEntityClass_))
+                    {
+                        newEntityClass_ = definition;
+                        newEntityKind_ = static_cast<std::size_t>(InspectionEntityKind::Trigger);
+                        newEntityPosition_[1] = 0.0f;
+                        entityProperties_.assign(definition->keys.size(), {});
+                    }
+                    if (definition == newEntityClass_)
+                        ImGui::SetItemDefaultFocus();
+                }
             ImGui::EndCombo();
         }
+        const auto placementKind = kinds[newEntityKind_];
         ImGui::SetNextItemWidth(250.0f);
         ImGui::InputText("Name", newEntityName_.data(), newEntityName_.size());
-        if (kind != InspectionEntityKind::Relay)
+        if (placementKind != InspectionEntityKind::Relay)
         {
             ImGui::SetNextItemWidth(250.0f);
             ImGui::InputFloat3("Position", newEntityPosition_.data(), "%.3f");
         }
-        if (kind == InspectionEntityKind::Door || kind == InspectionEntityKind::Trigger ||
-            kind == InspectionEntityKind::Button)
+        if (placementKind == InspectionEntityKind::Door ||
+            placementKind == InspectionEntityKind::Trigger ||
+            placementKind == InspectionEntityKind::Button)
         {
             ImGui::SetNextItemWidth(250.0f);
-            const auto* hint = kind == InspectionEntityKind::Door ? "Required" : "Optional";
+            const auto* hint =
+                placementKind == InspectionEntityKind::Door ? "Required" : "Optional";
             ImGui::InputTextWithHint(
                 "glTF model path", hint, newEntityModel_.data(), newEntityModel_.size());
         }
+        if (newEntityClass_)
+            DrawClassFields(*newEntityClass_, entityProperties_);
 
         if (ImGui::Button("Create"))
         {
             try
             {
-                entityEditor_->AddEntity(
-                    {kind, newEntityName_.data(), newEntityPosition_, newEntityModel_.data()});
+                const LevelEntityCreation placement{placementKind,
+                                                    newEntityName_.data(),
+                                                    newEntityPosition_,
+                                                    newEntityModel_.data()};
+                if (newEntityClass_)
+                    entityClasses_->AddRegisteredEntity(
+                        newEntityClass_->type, placement, entityProperties_);
+                else
+                    entityEditor_->AddEntity(placement);
                 selected_ = newEntityName_.data();
                 editorStatus_.clear();
                 ImGui::CloseCurrentPopup();
@@ -367,6 +430,58 @@ namespace Eugenix
         if (!entityDialogError_.empty())
             ImGui::TextWrapped("%s", entityDialogError_.c_str());
         ImGui::EndPopup();
+    }
+
+    void ImGuiTools::DrawRegisteredProperties(const InspectionEntity& entity,
+                                              const EntityClass& definition)
+    {
+        if (definition.keys.empty())
+            return;
+        if (ImGui::SmallButton("Edit properties"))
+        {
+            entityProperties_ = entityClasses_->GetEntityProperties(entity.name);
+            entityDialogError_.clear();
+            ImGui::OpenPopup("Entity properties");
+        }
+        if (!ImGui::BeginPopupModal(
+                "Entity properties", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            return;
+        DrawClassFields(definition, entityProperties_);
+        if (ImGui::Button("Apply"))
+        {
+            try
+            {
+                entityClasses_->SetEntityProperties(entity.name, entityProperties_);
+                ImGui::CloseCurrentPopup();
+            }
+            catch (const std::exception& error)
+            {
+                entityDialogError_ = error.what();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel"))
+            ImGui::CloseCurrentPopup();
+        if (!entityDialogError_.empty())
+            ImGui::TextWrapped("%s", entityDialogError_.c_str());
+        ImGui::EndPopup();
+    }
+
+    std::vector<std::string_view> ImGuiTools::InputNames(const InspectionEntity& entity) const
+    {
+        std::vector<std::string_view> names;
+        if (const auto* definition =
+                entityClasses_ ? entityClasses_->GetEntityClass(entity.name) : nullptr)
+        {
+            for (const auto& input : definition->inputs)
+                names.push_back(input.name);
+        }
+        else
+        {
+            for (const auto input : LevelInputs(entity.kind))
+                names.emplace_back(LevelInputName(input));
+        }
+        return names;
     }
 
     void ImGuiTools::DrawRenameEntity(const InspectionEntity& entity)
@@ -462,8 +577,11 @@ namespace Eugenix
 
     void ImGuiTools::DrawLinks(const LevelInspection& level, std::size_t entity, bool outgoing)
     {
-        const bool editable =
-            outgoing && ioEditor_ && LevelOutputEvent(level.entities[entity].kind);
+        const auto& source = level.entities[entity];
+        const auto* definition =
+            entityClasses_ ? entityClasses_->GetEntityClass(source.name) : nullptr;
+        const bool editable = outgoing && ioEditor_ &&
+                              (definition ? definition->output : LevelOutputEvent(source.kind));
         ImGui::SeparatorText(outgoing ? "Outputs" : "Inputs");
         if (!ImGui::BeginTable(outgoing ? "outputs" : "inputs",
                                editable ? 5 : 4,
@@ -513,15 +631,15 @@ namespace Eugenix
                                                [&](const auto& candidate)
                                                {
                                                    return &candidate != &level.entities[entity] &&
-                                                          !LevelInputs(candidate.kind).empty();
+                                                          !InputNames(candidate).empty();
                                                });
-            if (target == level.entities.end() && !LevelInputs(level.entities[entity].kind).empty())
+            if (target == level.entities.end() && !InputNames(source).empty())
                 target = level.entities.begin() + static_cast<std::ptrdiff_t>(entity);
             ImGui::BeginDisabled(target == level.entities.end());
             if (ImGui::SmallButton("Add output"))
             {
                 newLink_ = {static_cast<std::size_t>(target - level.entities.begin()),
-                            LevelInputName(LevelInputs(target->kind).front())};
+                            InputNames(*target).front()};
                 ImGui::OpenPopup("add-io-link");
             }
             ImGui::EndDisabled();
@@ -543,7 +661,7 @@ namespace Eugenix
             draft = {edge.target, edge.input, edge.delaySeconds};
         }
         auto& [target, input, delay] = draft;
-        if (target >= level.entities.size() || LevelInputs(level.entities[target].kind).empty())
+        if (target >= level.entities.size() || InputNames(level.entities[target]).empty())
         {
             ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
@@ -557,17 +675,15 @@ namespace Eugenix
             for (std::size_t i = 0; i < level.entities.size(); ++i)
             {
                 const auto& entity = level.entities[i];
-                const auto inputs = LevelInputs(entity.kind);
+                const auto inputs = InputNames(entity);
                 if (inputs.empty())
                     continue;
                 ImGui::PushID(static_cast<int>(i));
                 if (ImGui::Selectable(entity.name.c_str(), i == target) && i != target)
                 {
                     target = i;
-                    if (std::ranges::none_of(inputs,
-                                             [&](LevelInput option)
-                                             { return input == LevelInputName(option); }))
-                        input = LevelInputName(inputs.front());
+                    if (std::ranges::find(inputs, input) == inputs.end())
+                        input = inputs.front();
                     changed = true;
                 }
                 if (i == target)
@@ -578,17 +694,18 @@ namespace Eugenix
         }
 
         ImGui::SetNextItemWidth(200.0f);
-        if (ImGui::BeginCombo("Command", input.data()))
+        const std::string command(input);
+        if (ImGui::BeginCombo("Command", command.c_str()))
         {
-            for (const auto option : LevelInputs(level.entities[target].kind))
+            for (const auto option : InputNames(level.entities[target]))
             {
-                const auto* name = LevelInputName(option);
-                if (ImGui::Selectable(name, input == name) && input != name)
+                const std::string name(option);
+                if (ImGui::Selectable(name.c_str(), input == option) && input != option)
                 {
-                    input = name;
+                    input = option;
                     changed = true;
                 }
-                if (input == name)
+                if (input == option)
                     ImGui::SetItemDefaultFocus();
             }
             ImGui::EndCombo();

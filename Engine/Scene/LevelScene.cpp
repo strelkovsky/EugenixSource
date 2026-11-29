@@ -69,8 +69,10 @@ namespace Eugenix
     }
     LevelScene::LevelScene(std::filesystem::path path,
                            std::filesystem::path environmentOverride,
-                           LogFunction log)
-        : path_(std::move(path)), environmentOverride_(std::move(environmentOverride)), log_(log)
+                           LogFunction log,
+                           const EntityClassRegistry* classes)
+        : path_(std::move(path)), environmentOverride_(std::move(environmentOverride)), log_(log),
+          classes_(classes)
     {
     }
 
@@ -79,7 +81,8 @@ namespace Eugenix
         files_ = systems.TryGet<IFileSystem>();
         savedDocument_ =
             std::make_shared<const std::vector<std::uint8_t>>(ReadWholeFile(path_, files_));
-        InitializeLevel(LoadLevelDocument(*savedDocument_, path_, environmentOverride_, files_));
+        InitializeLevel(
+            LoadLevelDocument(*savedDocument_, path_, environmentOverride_, files_, classes_));
         undo_.reserve(MaxEditHistory);
         redo_.reserve(MaxEditHistory);
         if (log_)
@@ -127,6 +130,7 @@ namespace Eugenix
         previousTriggerPosition_.reset();
         lastUseRay_.reset();
         pendingInputs_.clear();
+        pendingLevel_.reset();
         meshBounds_.clear();
         editedEntities_.clear();
         editedIoSources_.clear();
@@ -147,13 +151,31 @@ namespace Eugenix
 
     bool LevelScene::Reload(SystemRegistry& systems, IRenderer& renderer)
     {
-        LevelScene replacement(path_, environmentOverride_, log_);
+        ReplaceLevel(path_, systems, renderer);
+        return true;
+    }
+
+    bool LevelScene::ApplyPendingLevelChange(SystemRegistry& systems, IRenderer& renderer)
+    {
+        auto pending = std::exchange(pendingLevel_, std::nullopt);
+        if (!pending)
+            return false;
+        const auto reference =
+            std::filesystem::path(std::u8string(pending->begin(), pending->end()));
+        ReplaceLevel(ResolveFileReference(path_, reference), systems, renderer);
+        return true;
+    }
+
+    void LevelScene::ReplaceLevel(const std::filesystem::path& path,
+                                  SystemRegistry& systems,
+                                  IRenderer& renderer)
+    {
+        LevelScene replacement(path, environmentOverride_, log_, classes_);
         replacement.Initialize(systems);
         // Пока CPU- и GPU-ресурсы не готовы, текущая сцена остаётся доступной.
         renderer.ReplaceSceneAssets(replacement.GetAssets());
         static_assert(std::is_nothrow_move_assignable_v<LevelScene>);
         *this = std::move(replacement);
-        return true;
     }
 
     void LevelScene::CollectDebugBoxes(std::vector<DebugBox>& boxes) const
@@ -188,14 +210,14 @@ namespace Eugenix
         LevelInspection result{.entities = level_.entities};
         for (std::size_t source = 0; source < level_.entities.size(); ++source)
         {
-            const auto* event = LevelOutputEvent(level_.entities[source].kind);
+            const auto* event = EntityOutputEvent(level_, source);
             if (!event)
                 continue;
             for (const auto& output : EntityOutputs(level_, source))
                 result.connections.push_back({source,
                                               output.target.entityIndex,
                                               event,
-                                              LevelInputName(output.input),
+                                              std::string(output.input),
                                               output.delaySeconds});
         }
         // Дверь может сдвинуться после загрузки, поэтому читаем её текущее положение.
@@ -250,7 +272,7 @@ namespace Eugenix
     {
         for (std::size_t source = 0; source < level_.entities.size(); ++source)
         {
-            if (!LevelOutputEvent(level_.entities[source].kind))
+            if (!EntityOutputEvent(level_, source))
                 continue;
             const auto count = EntityOutputs(level_, source).size();
             if (index < count)
@@ -269,7 +291,7 @@ namespace Eugenix
         const auto entity = level_.targets.find(std::string(target));
         if (entity == level_.targets.end())
             throw std::runtime_error("Entity does not accept I/O inputs: " + std::string(target));
-        const auto command = FindLevelInput(entity->second.kind, input);
+        const auto command = FindLevelInput(level_, entity->second, input);
         if (!command)
             throw std::runtime_error("Unsupported input for " + std::string(target) + ": " +
                                      std::string(input));
@@ -309,7 +331,7 @@ namespace Eugenix
                                    float delaySeconds)
     {
         auto& editor = EditingScene();
-        if (!LevelOutputEvent(editor.level_.entities.at(source).kind))
+        if (!EntityOutputEvent(editor.level_, source))
             throw std::runtime_error("Entity has no I/O output event");
         const auto output = editor.MakeOutput(target, input, delaySeconds);
         auto before = PrepareEdit();
@@ -356,8 +378,9 @@ namespace Eugenix
 
     std::unique_ptr<LevelScene> LevelScene::LoadEditorScene(const Document& document) const
     {
-        auto scene = std::make_unique<LevelScene>(path_, environmentOverride_);
-        scene->InitializeLevel(LoadLevelDocument(*document, path_, environmentOverride_, files_));
+        auto scene = std::make_unique<LevelScene>(path_, environmentOverride_, nullptr, classes_);
+        scene->InitializeLevel(
+            LoadLevelDocument(*document, path_, environmentOverride_, files_, classes_));
         return scene;
     }
 
@@ -386,7 +409,7 @@ namespace Eugenix
         {
             const auto& entity = editor.level_.entities[i];
             state.transforms.push_back(entity.transform);
-            if (LevelOutputEvent(entity.kind))
+            if (EntityOutputEvent(editor.level_, i))
                 state.outputs[i] = EntityOutputs(editor.level_, i);
         }
         return state;
@@ -486,7 +509,7 @@ namespace Eugenix
         state.editedIoSources.reserve(editor->level_.entities.size());
         editor->ApplyEditTransforms(state.transforms);
         for (std::size_t i = 0; i < state.outputs.size(); ++i)
-            if (LevelOutputEvent(editor->level_.entities[i].kind))
+            if (EntityOutputEvent(editor->level_, i))
                 EntityOutputs(editor->level_, i) = std::move(state.outputs[i]);
         editor->editedEntities_ = std::move(state.editedEntities);
         editor->editedIoSources_ = std::move(state.editedIoSources);
@@ -531,24 +554,76 @@ namespace Eugenix
     void LevelScene::RemoveEntity(std::string_view name)
     {
         const auto& entity = EditableEntity(name);
-        StageEntityChange([&](auto& document) { EraseLevelEntity(document, entity); });
+        const auto* definition = GetEntityClass(name);
+        StageEntityChange([&](auto& document)
+                          { EraseLevelEntity(document, entity, definition, classes_); });
     }
 
     void LevelScene::RenameEntity(std::string_view name, std::string_view newName)
     {
         const auto& entity = EditableEntity(name);
+        const auto* definition = GetEntityClass(name);
         if (entity.name != newName)
-            StageEntityChange([&](auto& document)
-                              { RenameLevelEntity(document, entity, newName); });
+            StageEntityChange(
+                [&](auto& document)
+                { RenameLevelEntity(document, entity, newName, definition, classes_); });
     }
 
     std::string LevelScene::DuplicateEntity(std::string_view name)
     {
         const auto& entity = EditableEntity(name);
+        const auto* definition = GetEntityClass(name);
         std::string copyName;
         StageEntityChange([&](auto& document)
-                          { copyName = DuplicateLevelEntity(document, entity); });
+                          { copyName = DuplicateLevelEntity(document, entity, definition); });
         return copyName;
+    }
+
+    std::span<const EntityClass* const> LevelScene::GetEntityClasses() const noexcept
+    {
+        return classes_ ? classes_->Classes() : std::span<const EntityClass* const>{};
+    }
+
+    const EntityClass* LevelScene::GetEntityClass(std::string_view name) const noexcept
+    {
+        const auto& level = entityDraft_ ? entityDraft_->scene->level_ : level_;
+        const auto found = std::ranges::find(level.entities, name, &InspectionEntity::name);
+        return found == level.entities.end()
+                   ? nullptr
+                   : level.placements[static_cast<std::size_t>(found - level.entities.begin())]
+                         .entityClass;
+    }
+
+    std::vector<std::string> LevelScene::GetEntityProperties(std::string_view name) const
+    {
+        const auto& level = entityDraft_ ? entityDraft_->scene->level_ : level_;
+        const auto& entity = EditableEntity(name);
+        return level.placements[static_cast<std::size_t>(&entity - level.entities.data())]
+            .properties;
+    }
+
+    void LevelScene::AddRegisteredEntity(std::string_view type,
+                                         const LevelEntityCreation& placement,
+                                         std::span<const std::string> properties)
+    {
+        const auto* definition = classes_ ? classes_->Find(type) : nullptr;
+        if (!definition || placement.kind != InspectionEntityKind::Trigger)
+            throw std::runtime_error("Unknown registered trigger class");
+        StageEntityChange([&](auto& document)
+                          { InsertLevelEntity(document, placement, definition, properties); });
+    }
+
+    void LevelScene::SetEntityProperties(std::string_view name,
+                                         std::span<const std::string> properties)
+    {
+        const auto& entity = EditableEntity(name);
+        const auto* definition = GetEntityClass(name);
+        if (!definition)
+            throw std::runtime_error("Entity has no registered properties");
+        if (!std::ranges::equal(GetEntityProperties(name), properties))
+            StageEntityChange(
+                [&](auto& document)
+                { SetLevelEntityProperties(document, entity, *definition, properties); });
     }
 
     bool LevelScene::HasUnsavedChanges() const noexcept
@@ -601,7 +676,18 @@ namespace Eugenix
             if (previousTriggerPosition_ && Contains(trigger.bounds, from))
                 continue;
             if (const auto entry = SegmentEntry(trigger.bounds, from, position))
-                EmitOutputs(trigger.onEnter, simulationSeconds_ + elapsed * *entry);
+            {
+                const double at = simulationSeconds_ + elapsed * *entry;
+                const auto& placement = level_.placements[trigger.entityIndex];
+                if (!placement.entityClass)
+                    EmitOutputs(trigger.onEnter, at);
+                else if (!placement.entityClass->touchInput.empty())
+                    pendingInputs_.emplace(at,
+                                           PendingInput{{LevelTargetKind::RegisteredTrigger,
+                                                         placement.objectIndex,
+                                                         trigger.entityIndex},
+                                                        placement.entityClass->touchInput});
+            }
         }
         previousTriggerPosition_ = position;
     }
@@ -651,7 +737,7 @@ namespace Eugenix
         const auto entity = level_.targets.find(std::string(target));
         if (entity == level_.targets.end())
             return false;
-        const auto command = FindLevelInput(entity->second.kind, input);
+        const auto command = FindLevelInput(level_, entity->second, input);
         if (!command)
             return false;
         pendingInputs_.emplace(simulationSeconds_, PendingInput{entity->second, *command});
@@ -686,14 +772,31 @@ namespace Eugenix
                 EmitOutputs(level_.relays[index].onTrigger, at);
                 continue;
             }
+            if (command.target.kind == LevelTargetKind::RegisteredTrigger)
+            {
+                const auto& placement = level_.placements[command.target.entityIndex];
+                const auto inputs = placement.entityClass->inputs;
+                const auto handler =
+                    std::ranges::find(inputs, command.input, &EntityInputDefinition::name);
+                const auto action = handler->invoke(placement.properties);
+                if (!action.nextLevel.empty())
+                {
+                    if (pendingLevel_)
+                        continue;
+                    pendingLevel_.emplace(action.nextLevel);
+                }
+                if (action.fireOutput)
+                    EmitOutputs(level_.triggers[index].onEnter, at);
+                continue;
+            }
 
             // До команды дверь движется в прежнем направлении, после неё может развернуться.
             UpdateDoor(index, at);
             auto& state = doors_[index];
-            if (command.input == LevelInput::Toggle)
+            if (command.input == "toggle")
                 state.opening = !state.opening;
             else
-                state.opening = command.input == LevelInput::Open;
+                state.opening = command.input == "open";
         }
     }
 
@@ -745,6 +848,8 @@ namespace Eugenix
 
     void LevelScene::Tick(const SceneTickInput& input)
     {
+        if (pendingLevel_)
+            return;
         const double elapsed = std::max(0.0f, input.deltaSeconds);
         const double until = simulationSeconds_ + elapsed;
         const auto initialPosition =

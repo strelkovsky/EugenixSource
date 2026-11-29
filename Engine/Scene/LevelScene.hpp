@@ -1,17 +1,23 @@
 #pragma once
 #include "Core/Log.hpp"
+#include "Core/LevelTransition.hpp"
 #include "LevelLoader.hpp"
 #include <map>
 #include <memory>
 
 namespace Eugenix
 {
-    class LevelScene final : public IScene, public ILevelEditHistory, public ILevelViewport
+    class LevelScene final : public IScene,
+                             public ILevelEditHistory,
+                             public ILevelViewport,
+                             public ILevelEntityClasses,
+                             public ILevelTransition
     {
     public:
         explicit LevelScene(std::filesystem::path path,
                             std::filesystem::path environmentOverride = {},
-                            LogFunction log = nullptr);
+                            LogFunction log = nullptr,
+                            const EntityClassRegistry* classes = nullptr);
 
         bool Initialize(SystemRegistry&) override;
         void Shutdown() noexcept override;
@@ -19,6 +25,7 @@ namespace Eugenix
         void Tick(const SceneTickInput& input) override;
         [[nodiscard]] SceneFrame GetFrame(RHI::Extent2D extent) const override;
         bool Reload(SystemRegistry& systems, IRenderer& renderer) override;
+        bool ApplyPendingLevelChange(SystemRegistry& systems, IRenderer& renderer) override;
         void CollectDebugBoxes(std::vector<DebugBox>& boxes) const override;
         [[nodiscard]] std::optional<DebugUseRay> GetDebugUseRay() const override;
         [[nodiscard]] std::optional<std::string>
@@ -51,6 +58,17 @@ namespace Eugenix
         void SetEditGestureActive(bool active) noexcept override;
         [[nodiscard]] bool HasUnsavedChanges() const noexcept override;
         void SaveLevel() override;
+        [[nodiscard]] std::span<const EntityClass* const>
+        GetEntityClasses() const noexcept override;
+        [[nodiscard]] const EntityClass*
+        GetEntityClass(std::string_view name) const noexcept override;
+        [[nodiscard]] std::vector<std::string>
+        GetEntityProperties(std::string_view name) const override;
+        void AddRegisteredEntity(std::string_view type,
+                                 const LevelEntityCreation& placement,
+                                 std::span<const std::string> properties) override;
+        void SetEntityProperties(std::string_view name,
+                                 std::span<const std::string> properties) override;
         // Команда по имени поступает в очередь ближайшего тика.
         bool SendInput(std::string_view target, std::string_view input);
 
@@ -66,7 +84,7 @@ namespace Eugenix
         struct PendingInput
         {
             LevelTarget target;
-            LevelInput input;
+            std::string_view input;
         };
 
         using Document = std::shared_ptr<const std::vector<std::uint8_t>>;
@@ -93,6 +111,9 @@ namespace Eugenix
         };
 
         void InitializeLevel(LoadedLevel level);
+        void ReplaceLevel(const std::filesystem::path& path,
+                          SystemRegistry& systems,
+                          IRenderer& renderer);
         void BuildMeshBounds();
         [[nodiscard]] const AxisAlignedBox* InteractionBounds(std::size_t entity) const;
         [[nodiscard]] bool IsInInspector(const InspectionEntity& entity) const;
@@ -125,6 +146,7 @@ namespace Eugenix
         std::filesystem::path environmentOverride_;
         LogFunction log_;
         const IFileSystem* files_ = nullptr;
+        const EntityClassRegistry* classes_ = nullptr;
         LoadedLevel level_;
         std::vector<AxisAlignedBox> meshBounds_;
         Document savedDocument_;
@@ -142,6 +164,7 @@ namespace Eugenix
         std::optional<std::array<float, 3>> previousTriggerPosition_;
         std::optional<DebugUseRay> lastUseRay_;
         std::multimap<double, PendingInput> pendingInputs_;
+        std::optional<std::string> pendingLevel_;
         double simulationSeconds_ = 0.0;
     };
 } // namespace Eugenix

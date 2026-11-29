@@ -182,9 +182,9 @@ namespace
         const auto& button = level.buttons.front().onUse;
         const auto& relay = level.relays.front().onTrigger;
         Check(button.size() == 1 && button.front().target.kind == LevelTargetKind::Relay &&
-                  button.front().input == LevelInput::Trigger && relay.size() == 1 &&
+                  button.front().input == "trigger" && relay.size() == 1 &&
                   relay.front().target.kind == LevelTargetKind::Door &&
-                  relay.front().target.index == 0 && relay.front().input == LevelInput::Toggle &&
+                  relay.front().target.index == 0 && relay.front().input == "toggle" &&
                   relay.front().delaySeconds == 0.5f,
               "Demo button must toggle the gate through the delayed relay");
         SystemRegistry systems;
@@ -1288,6 +1288,90 @@ namespace
               "The click must stop at unowned geometry in front of the button");
     }
 
+    void TestRegisteredEntity(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        // Второе описание проверяет, что загрузчик и I/O используют реестр классов.
+        static constexpr std::array keys{EntityKey{"destination", true}};
+        static constexpr std::array inputs{
+            EntityInputDefinition{"Travel",
+                                  +[](std::span<const std::string> values) -> EntityInputResult
+                                  { return {.fireOutput = true, .nextLevel = values.front()}; }}};
+        static constexpr EntityClass portal{
+            "test_portal", "Test portal", keys, inputs, "Travel", "OnTravel"};
+        EntityClassRegistry registry;
+        registry.Register(portal);
+        const auto path = CopyDoorDemo(demo, dir);
+        std::ofstream(path.parent_path() / "test_exit.json")
+            << R"({"version":1,"camera":{"position":[2,1,3]},"models":[],"entities":[)"
+               R"({"type":"spawn","name":"destination","position":[2,1,3]}]})";
+        const auto model = LoadLevel(path).doors.front().firstInstance;
+        SystemRegistry systems;
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(
+            path, std::filesystem::path{}, nullptr, &registry));
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize(), "Could not initialize registered entity fixture");
+
+        scene.AddRegisteredEntity("test_portal",
+                                  {InspectionEntityKind::Trigger, "portal", {-3, 0, 0}},
+                                  std::array<std::string, 1>{"missing.json"});
+        Check(scene.GetEntityClass("portal") == &portal &&
+                  scene.GetEntityProperties("portal") == std::vector<std::string>{"missing.json"},
+              "Inspector must expose the same registered descriptor and its properties");
+        const auto draft = scene.InspectLevel();
+        const auto index = [&](std::string_view name)
+        {
+            const auto match = std::ranges::find(draft.entities, name, &InspectionEntity::name);
+            Check(match != draft.entities.end(), "Registered entity target is missing");
+            return static_cast<std::size_t>(match - draft.entities.begin());
+        };
+        scene.AddConnection(index("portal"), "lift_gate", "open", 0);
+        scene.AddConnection(index("gate_relay"), "portal", "Travel", 0.25f);
+        scene.RenameEntity("portal", "renamed_portal");
+        scene.SaveLevel();
+        Check(scene.Reload(systems, renderer) && !scene.SendInput("renamed_portal", "trigger") &&
+                  scene.SendInput("renamed_portal", "Travel"),
+              "The class must keep its named input and reject undeclared commands");
+        const auto reloaded = scene.InspectLevel();
+        Check(std::ranges::any_of(reloaded.connections,
+                                  [&](const auto& link)
+                                  {
+                                      return link.output == "OnTravel" &&
+                                             reloaded.entities[link.source].name ==
+                                                 "renamed_portal";
+                                  }),
+              "The declared output must survive rename, save and reload");
+        const auto lift = [&]
+        { return scene.GetFrame({640, 480}).instances[model].transform.position[1]; };
+        const auto closed = lift();
+        scene.Tick({.deltaSeconds = 0.1f});
+        Check(lift() > closed, "Registered handler did not fire its declared output");
+        bool rejected = false;
+        try
+        {
+            scene.ApplyPendingLevelChange(systems, renderer);
+        }
+        catch (const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        Check(rejected && scene.GetEntityClass("renamed_portal") == &portal &&
+                  !scene.ApplyPendingLevelChange(systems, renderer),
+              "A failed transition must preserve the active scene and consume the request");
+
+        scene.SetEntityProperties("renamed_portal", std::array<std::string, 1>{"test_exit.json"});
+        scene.SaveLevel();
+        Check(scene.Reload(systems, renderer) && scene.SendInput("gate_relay", "trigger"),
+              "Updated registered properties must save and reload");
+        scene.Tick({.deltaSeconds = 0.2f});
+        Check(!scene.ApplyPendingLevelChange(systems, renderer),
+              "Registered inputs must honor the link delay");
+        scene.Tick({.deltaSeconds = 0.1f});
+        Check(scene.ApplyPendingLevelChange(systems, renderer) &&
+                  scene.InspectLevel().entities.front().name == "destination" &&
+                  EyePosition(scene.GetFrame({640, 480}).camera) == std::array{2.0f, 1.0f, 3.0f},
+              "The queued input must load the destination at its spawn");
+    }
+
     void TestTransformEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
     {
         const auto path = CopyDoorDemo(demo, dir);
@@ -1406,6 +1490,7 @@ int main(int argc, char** argv)
         TestEntityDuplication(argv[1], directory / "entity-duplicate");
         TestEditHistory(argv[1], directory / "edit-history");
         TestViewportPicking(argv[1], directory / "viewport-picking");
+        TestRegisteredEntity(argv[1], directory / "registered-entity");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",

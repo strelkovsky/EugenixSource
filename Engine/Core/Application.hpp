@@ -2,6 +2,8 @@
 #include "SystemRegistry.hpp"
 namespace Eugenix
 {
+    class ILevelTransition;
+
     class Application final
     {
     public:
@@ -11,8 +13,13 @@ namespace Eugenix
         }
 
         int Run();
+        void SetLevelTransition(ILevelTransition* transition) noexcept
+        {
+            transition_ = transition;
+        }
 
     private:
         SystemRegistry systems_;
+        ILevelTransition* transition_ = nullptr;
     };
 } // namespace Eugenix

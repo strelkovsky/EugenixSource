@@ -1,0 +1,56 @@
+{
+    "version": 1,
+    "environment": "../studio.hdr",
+    "camera": {"spawn": "entrance"},
+    "player": {},
+    "directionalLight": {
+        "direction": [-0.48, 1.0, 0.64],
+        "intensity": 2.3,
+        "shadowCenter": [0, 1.7, 0],
+        "shadowHalfExtent": [6.2, 5.5, 7.0]
+    },
+    "pointLight": {"position": [1.68, 2.0, 0.8], "range": 4.4, "color": [0.36, 0.69, 1.0], "intensity": 5.0},
+    "models": [
+        {"path": "showcase_floor.gltf", "scale": [1.0, 1.0, 1.55]},
+        {"path": "door_panel.gltf", "position": [-2.52, 0, -0.85], "scale": [1.68, 1, 1]},
+        {"path": "door_panel.gltf", "position": [2.52, 0, -0.85], "scale": [1.68, 1, 1]},
+        {"path": "../demo_beacon.glb", "position": [1.22, 0, -0.45]}
+    ],
+    "colliders": [
+        {"position": [0, -0.20, 0], "halfExtent": [4.0, 0.20, 4.805]},
+        {"position": [-2.52, 1.12, -0.85], "halfExtent": [1.58, 1.12, 0.172]},
+        {"position": [2.52, 1.12, -0.85], "halfExtent": [1.58, 1.12, 0.172]},
+        {"position": [1.22, 0.65, -0.45], "halfExtent": [0.30, 0.65, 0.24]}
+    ],
+    "entities": [
+        {"type": "spawn", "name": "entrance", "position": [0, 1.58, 4.15], "pitchDegrees": 8},
+        {
+            "type": "button",
+            "name": "wall_button",
+            "position": [1.22, 1.30, -0.10],
+            "halfExtent": [0.18, 0.18, 0.10],
+            "model": {"path": "door_button.gltf"},
+            "onUse": {"target": "gate_relay", "input": "trigger"}
+        },
+        {
+            "type": "relay",
+            "name": "gate_relay",
+            "onTrigger": {"target": "lift_gate", "input": "open", "delaySeconds": 0.5}
+        },
+        {
+            "type": "door",
+            "name": "lift_gate",
+            "model": {"path": "door_panel.gltf", "position": [0, 0, -0.85]},
+            "collider": {"position": [0, 1.12, 0], "halfExtent": [0.94, 1.12, 0.172]},
+            "openOffset": [0, 2.60, 0],
+            "openSeconds": 2.4
+        },
+        {
+            "type": "trigger_changelevel",
+            "name": "exit_portal",
+            "position": [0, 0, -2.75],
+            "halfExtent": [0.84, 1.65, 0.50],
+            "map": "transition_exit.json"
+        }
+    ]
+}

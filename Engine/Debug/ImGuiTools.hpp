@@ -21,6 +21,8 @@ namespace Eugenix
     class ILevelEntityDuplication;
     class ILevelEditHistory;
     class ILevelViewport;
+    class ILevelEntityClasses;
+    struct EntityClass;
     class SDLPlatform;
     struct InspectionEntity;
     struct LevelInspection;
@@ -43,6 +45,7 @@ namespace Eugenix
         [[nodiscard]] std::optional<DebugBox> GetSelectionBounds() const;
         void SetInspectorOpen(bool open) noexcept;
         void SetLevelViewport(const ILevelViewport* viewport) noexcept;
+        void SetEntityClasses(ILevelEntityClasses* classes) noexcept;
 
     private:
         struct LinkDraft
@@ -56,6 +59,10 @@ namespace Eugenix
         void DrawInspector(const SceneCamera* camera);
         void SelectFromViewport(const SceneCamera* camera);
         void DrawAddEntity();
+        void DrawRegisteredProperties(const InspectionEntity& entity,
+                                      const EntityClass& definition);
+        [[nodiscard]] std::vector<std::string_view>
+        InputNames(const InspectionEntity& entity) const;
         void DrawRenameEntity(const InspectionEntity& entity);
         void DrawDuplicateEntity(const InspectionEntity& entity);
         void DrawRemoveEntity(const InspectionEntity& entity);
@@ -77,6 +84,7 @@ namespace Eugenix
         ILevelEntityDuplication* entityDuplicator_;
         ILevelEditHistory* history_;
         const ILevelViewport* viewport_ = nullptr;
+        ILevelEntityClasses* entityClasses_ = nullptr;
         SDLPlatform* platform_ = nullptr;
         DebugConsole* console_ = nullptr;
         ImGuiContext* context_ = nullptr;
@@ -88,6 +96,8 @@ namespace Eugenix
         std::string editorStatus_;
         LinkDraft newLink_;
         std::size_t newEntityKind_ = 0;
+        const EntityClass* newEntityClass_ = nullptr;
+        std::vector<std::string> entityProperties_;
         std::array<char, 129> newEntityName_{};
         std::array<char, 1024> newEntityModel_{};
         std::array<float, 3> newEntityPosition_{};

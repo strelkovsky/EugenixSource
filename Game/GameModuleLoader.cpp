@@ -1,4 +1,5 @@
 #include "GameModuleLoader.hpp"
+#include "Core/LevelTransition.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "Debug/LevelInspection.hpp"
 #include "FileSystem/IFileSystem.hpp"
@@ -95,6 +96,22 @@ namespace Eugenix
         const auto* viewport =
             static_cast<ILevelViewport*>(factory_(LevelViewportVersion, &status));
         return status == static_cast<int>(InterfaceResult::Ok) ? viewport : nullptr;
+    }
+
+    ILevelEntityClasses* GameModuleLoader::GetLevelEntityClasses() const noexcept
+    {
+        int status = static_cast<int>(InterfaceResult::Unsupported);
+        auto* classes =
+            static_cast<ILevelEntityClasses*>(factory_(LevelEntityClassesVersion, &status));
+        return status == static_cast<int>(InterfaceResult::Ok) ? classes : nullptr;
+    }
+
+    ILevelTransition* GameModuleLoader::GetLevelTransition() const noexcept
+    {
+        int status = static_cast<int>(InterfaceResult::Unsupported);
+        auto* transition =
+            static_cast<ILevelTransition*>(factory_(LevelTransitionVersion, &status));
+        return status == static_cast<int>(InterfaceResult::Ok) ? transition : nullptr;
     }
 
     IScene& GameModuleLoader::RegisterScene(SystemRegistry& systems,

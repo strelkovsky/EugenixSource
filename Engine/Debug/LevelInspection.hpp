@@ -14,6 +14,8 @@ namespace Eugenix
     inline constexpr char LevelEntityDuplicationVersion[] = "EugenixLevelEditing006";
     inline constexpr char LevelEditHistoryVersion[] = "EugenixLevelEditing007";
     inline constexpr char LevelViewportVersion[] = "EugenixLevelViewport001";
+    inline constexpr char LevelEntityClassesVersion[] = "EugenixLevelEntityClasses001";
+    struct EntityClass;
 
     enum class InspectionEntityKind
     {
@@ -176,5 +178,22 @@ namespace Eugenix
         PickEntity(const SceneCamera& camera, std::array<float, 2> ndc) const = 0;
         [[nodiscard]] virtual std::optional<DebugBox>
         GetSelectionBounds(std::string_view name) const = 0;
+    };
+
+    class ILevelEntityClasses
+    {
+    public:
+        virtual ~ILevelEntityClasses() = default;
+        [[nodiscard]] virtual std::span<const EntityClass* const>
+        GetEntityClasses() const noexcept = 0;
+        [[nodiscard]] virtual const EntityClass*
+        GetEntityClass(std::string_view name) const noexcept = 0;
+        [[nodiscard]] virtual std::vector<std::string>
+        GetEntityProperties(std::string_view name) const = 0;
+        virtual void AddRegisteredEntity(std::string_view type,
+                                         const LevelEntityCreation& placement,
+                                         std::span<const std::string> properties) = 0;
+        virtual void SetEntityProperties(std::string_view name,
+                                         std::span<const std::string> properties) = 0;
     };
 } // namespace Eugenix
