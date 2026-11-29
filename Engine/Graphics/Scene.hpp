@@ -105,7 +105,8 @@ namespace Eugenix
         Trigger,
         Button,
         Player,
-        Selection
+        Selection,
+        TraceHit
     };
 
     struct DebugBox

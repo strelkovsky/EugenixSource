@@ -115,7 +115,7 @@ namespace Eugenix
     void SceneCameraController::Tick(const SceneCameraInput& controls,
                                      float deltaSeconds,
                                      CharacterMovement* player,
-                                     std::span<const AxisAlignedBox> obstacles)
+                                     const CollisionWorld& collision)
     {
         mode_ = controls.mode;
         constexpr float fullTurn = 2.0f * std::numbers::pi_v<float>;
@@ -146,7 +146,7 @@ namespace Eugenix
             player->Update({heading.right[0] * right - heading.back[0] * forward,
                             heading.right[2] * right - heading.back[2] * forward},
                            deltaSeconds,
-                           obstacles);
+                           collision);
             freePosition_ = player->GetEyePosition();
             return;
         }

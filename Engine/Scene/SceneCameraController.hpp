@@ -19,7 +19,7 @@ namespace Eugenix
         void Tick(const SceneCameraInput& controls,
                   float deltaSeconds,
                   CharacterMovement* player = nullptr,
-                  std::span<const AxisAlignedBox> obstacles = {});
+                  const CollisionWorld& collision = {});
         [[nodiscard]] SceneCamera GetCamera(RHI::Extent2D extent) const;
         [[nodiscard]] std::array<float, 3> GetFreeForward() const;
 

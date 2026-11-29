@@ -39,34 +39,6 @@ namespace Eugenix
 
     } // namespace
 
-    std::optional<double> LevelScene::SegmentEntry(const AxisAlignedBox& box,
-                                                   const std::array<float, 3>& from,
-                                                   const std::array<float, 3>& to)
-    {
-        double enter = 0.0;
-        double leave = 1.0;
-        for (std::size_t axis = 0; axis < from.size(); ++axis)
-        {
-            const double start = from[axis];
-            const double step = static_cast<double>(to[axis]) - start;
-            const double minimum = box.minimum[axis] - start;
-            const double maximum = box.maximum[axis] - start;
-            if (step == 0.0)
-            {
-                if (minimum > 0.0 || maximum < 0.0)
-                    return std::nullopt;
-                continue;
-            }
-            const double firstPlane = minimum / step;
-            const double lastPlane = maximum / step;
-            const auto [first, last] = std::minmax(firstPlane, lastPlane);
-            enter = std::max(enter, first);
-            leave = std::min(leave, last);
-            if (enter > leave)
-                return std::nullopt;
-        }
-        return enter;
-    }
     LevelScene::LevelScene(std::filesystem::path path,
                            std::filesystem::path environmentOverride,
                            LogFunction log,
@@ -115,23 +87,23 @@ namespace Eugenix
         camera_.Reset(level_.camera);
         doors_.assign(level_.doors.size(), {});
         previousTriggerPosition_.reset();
-        colliders_ = level_.colliders;
+        collision_ = {};
+        // Индексы первых коллайдеров совпадают с индексами кнопок. При равном попадании
+        // кнопка на поверхности твёрдого объёма получает приоритет.
+        for (const auto& button : level_.buttons)
+            collision_.AddCollider(button.bounds, CollisionLayer::Interactable);
+        for (const auto& bounds : level_.colliders)
+            collision_.AddCollider(bounds, CollisionLayer::Solid);
         for (std::size_t i = 0; i < level_.doors.size(); ++i)
-        {
             if (const auto& bounds = level_.doors[i].collider)
-            {
-                doors_[i].colliderIndex = colliders_.size();
-                colliders_.push_back(*bounds);
-            }
-        }
+                doors_[i].collider = collision_.AddCollider(*bounds, CollisionLayer::Solid);
         if (level_.player)
         {
             player_.emplace(*level_.camera.position, *level_.player);
             const auto playerBounds = player_->GetBounds();
-            if (std::any_of(colliders_.begin(),
-                            colliders_.end(),
-                            [&](const auto& box) { return Overlaps(playerBounds, box); }))
+            if (collision_.SweepBox(playerBounds, {}, CollisionLayer::Solid))
                 throw std::runtime_error("Player spawn overlaps a solid collider");
+            playerCollider_ = collision_.AddCollider(playerBounds, CollisionLayer::Character);
         }
     }
 
@@ -141,10 +113,12 @@ namespace Eugenix
             audio_->ReplaceEmitters({}, {});
         audio_ = nullptr;
         doors_.clear();
-        colliders_.clear();
+        collision_ = {};
         player_.reset();
+        playerCollider_.reset();
         previousTriggerPosition_.reset();
         lastUseRay_.reset();
+        lastUseHit_.reset();
         pendingInputs_.clear();
         pendingLevel_.reset();
         meshBounds_.clear();
@@ -202,22 +176,26 @@ namespace Eugenix
 
     void LevelScene::CollectDebugBoxes(std::vector<DebugBox>& boxes) const
     {
-        for (std::size_t i = 0; i < colliders_.size(); ++i)
-        {
-            const auto kind =
-                i < level_.colliders.size() ? DebugBoxKind::Solid : DebugBoxKind::Door;
-            boxes.push_back({colliders_[i].minimum, colliders_[i].maximum, kind});
-        }
+        for (const auto& box : level_.colliders)
+            boxes.push_back({box.minimum, box.maximum, DebugBoxKind::Solid});
+        for (const auto& door : doors_)
+            if (door.collider)
+            {
+                const auto& box = collision_.GetBounds(*door.collider);
+                boxes.push_back({box.minimum, box.maximum, DebugBoxKind::Door});
+            }
         for (const auto& trigger : level_.triggers)
             boxes.push_back(
                 {trigger.bounds.minimum, trigger.bounds.maximum, DebugBoxKind::Trigger});
         for (const auto& button : level_.buttons)
             boxes.push_back({button.bounds.minimum, button.bounds.maximum, DebugBoxKind::Button});
-        if (player_)
+        if (playerCollider_)
         {
-            const auto box = player_->GetBounds();
+            const auto& box = collision_.GetBounds(*playerCollider_);
             boxes.push_back({box.minimum, box.maximum, DebugBoxKind::Player});
         }
+        if (lastUseHit_)
+            boxes.push_back(*lastUseHit_);
     }
 
     std::optional<DebugUseRay> LevelScene::GetDebugUseRay() const
@@ -286,8 +264,13 @@ namespace Eugenix
                                                        transform,
                                                        door ? DoorFraction(door->progress) : 0.0f,
                                                        occupied ? &*occupied : nullptr);
-        if (door && door->colliderIndex)
-            colliders_[*door->colliderIndex] = *movingBounds;
+        if (door && door->collider)
+            collision_.SetBounds(*door->collider, *movingBounds);
+        if (level_.entities[index].kind == InspectionEntityKind::Button)
+        {
+            const auto button = level_.placements[index].objectIndex;
+            collision_.SetBounds(button, level_.buttons[button].bounds);
+        }
         if (const auto emitter = level_.placements[index].audioEmitter; audio_ && emitter)
             audio_->SetEmitterPosition(*emitter, transform.position);
     }
@@ -729,34 +712,27 @@ namespace Eugenix
         for (std::size_t axis = 0; axis < end.size(); ++axis)
             end[axis] += reach * forward[axis];
 
-        // Ближайший твёрдый объём ограничивает луч. Кнопка может касаться его поверхности.
-        double limit = 1.0;
-        auto result = DebugRayResult::Miss;
-        for (const auto& collider : colliders_)
-        {
-            if (const auto hit = SegmentEntry(collider, eye, end); hit && *hit <= limit)
-            {
-                limit = *hit;
-                result = DebugRayResult::Blocked;
-            }
-        }
-        const LevelButton* closest = nullptr;
-        for (const auto& button : level_.buttons)
-        {
-            const auto hit = SegmentEntry(button.bounds, eye, end);
-            if (hit && (*hit < limit || (*hit == limit && !closest)))
-            {
-                closest = &button;
-                limit = *hit;
-                result = DebugRayResult::Button;
-            }
-        }
         // Луч строится по положению камеры в конце тика.
-        if (closest)
-            EmitOutputs(closest->onUse, at);
-        // Отладка показывает результат того же пересечения, которое использует действие.
-        for (std::size_t axis = 0; axis < end.size(); ++axis)
-            end[axis] = std::lerp(eye[axis], end[axis], static_cast<float>(limit));
+        const auto hit =
+            collision_.TraceRay(eye, end, CollisionLayer::Solid | CollisionLayer::Interactable);
+        auto result = DebugRayResult::Miss;
+        lastUseHit_.reset();
+        if (hit)
+        {
+            if (hit->collider < level_.buttons.size())
+            {
+                result = DebugRayResult::Button;
+                EmitOutputs(level_.buttons[hit->collider].onUse, at);
+            }
+            else
+                result = DebugRayResult::Blocked;
+
+            // Сохраняем точку и объём на момент попадания, в том числе для движущейся двери.
+            for (std::size_t axis = 0; axis < end.size(); ++axis)
+                end[axis] = std::lerp(eye[axis], end[axis], static_cast<float>(hit->fraction));
+            const auto& box = collision_.GetBounds(hit->collider);
+            lastUseHit_ = DebugBox{box.minimum, box.maximum, DebugBoxKind::TraceHit};
+        }
         lastUseRay_ = DebugUseRay{eye, end, result};
     }
 
@@ -846,9 +822,9 @@ namespace Eugenix
         for (std::size_t axis = 0; axis < position.size(); ++axis)
             position[axis] =
                 std::lerp(door.closedPosition[axis], door.openPosition[axis], fraction);
-        if (state.colliderIndex)
+        if (state.collider)
         {
-            auto& collider = colliders_[*state.colliderIndex];
+            const auto& collider = collision_.GetBounds(*state.collider);
             const auto& oldPosition = level_.instances[door.firstInstance].transform.position;
             std::array<float, 3> displacement;
             AxisAlignedBox next;
@@ -859,14 +835,12 @@ namespace Eugenix
                 next.minimum[axis] = door.collider->minimum[axis] + offset;
                 next.maximum[axis] = door.collider->maximum[axis] + offset;
             }
-            if (player_)
-            {
-                const auto playerBounds = player_->GetBounds();
-                // Дверь ждёт, если её движение пересекло бы объём игрока.
-                if (Overlaps(next, playerBounds) || SweepBox(collider, displacement, playerBounds))
-                    return;
-            }
-            collider = next;
+            // Дверь ждёт, если её движение пересекло бы объём игрока.
+            if (playerCollider_ &&
+                (collision_.SweepBox(collider, displacement, CollisionLayer::Character) ||
+                 collision_.SweepBox(next, {}, CollisionLayer::Character)))
+                return;
+            collision_.SetBounds(*state.collider, next);
         }
         state.progress = progress;
         // Все примитивы двери используют одно смещение и сохраняют свои матрицы glTF.
@@ -884,7 +858,9 @@ namespace Eugenix
         const double until = simulationSeconds_ + elapsed;
         const auto initialPosition =
             player_ ? player_->GetFeetPosition() : camera_.GetFreePosition();
-        camera_.Tick(input.camera, input.deltaSeconds, player_ ? &*player_ : nullptr, colliders_);
+        camera_.Tick(input.camera, input.deltaSeconds, player_ ? &*player_ : nullptr, collision_);
+        if (playerCollider_)
+            collision_.SetBounds(*playerCollider_, player_->GetBounds());
         if (audio_)
             audio_->SetListener(GetAudioListener());
         // Для ходьбы проверяем ноги, для летающей камеры её координаты.

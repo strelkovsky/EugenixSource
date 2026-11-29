@@ -107,12 +107,50 @@ namespace
         return eye;
     }
 
+    void TestCollisionQueries()
+    {
+        CollisionWorld world;
+        const auto button =
+            world.AddCollider({{1, 0, 0}, {1.25f, 1, 1}}, CollisionLayer::Interactable);
+        const auto wall = world.AddCollider({{1, 0, 0}, {1.02f, 1, 1}}, CollisionLayer::Solid);
+        const auto farther = world.AddCollider({{2, 0, 0}, {3, 1, 1}}, CollisionLayer::Solid);
+        const auto player = world.AddCollider({{0, 0, 0}, {0.5f, 1, 1}}, CollisionLayer::Character);
+        constexpr std::array start{0.0f, 0.5f, 0.5f};
+        constexpr std::array end{4.0f, 0.5f, 0.5f};
+        const auto use =
+            world.TraceRay(start, end, CollisionLayer::Solid | CollisionLayer::Interactable);
+        Check(use && use->collider == button && use->fraction == 0.25,
+              "A coplanar button must win the tie with a solid wall");
+        const auto solid = world.TraceRay(start, end, CollisionLayer::Solid);
+        Check(solid && solid->collider == wall && solid->fraction == 0.25,
+              "Ray must return the nearest eligible collider");
+        constexpr AxisAlignedBox hull{{0, 0, 0}, {0.5f, 1, 1}};
+        const auto sweep = world.SweepBox(hull, {4, 0, 0}, CollisionLayer::Solid);
+        Check(sweep && sweep->collider == wall && sweep->fraction == 0.125 && sweep->axis == 0 &&
+                  !sweep->startsOverlapping,
+              "Swept box must stop at the front face of a thin wall");
+        const auto overlap = world.SweepBox(hull, {}, CollisionLayer::Character);
+        Check(overlap && overlap->collider == player && overlap->fraction == 0 &&
+                  overlap->startsOverlapping,
+              "Zero displacement must report an existing overlap");
+        constexpr AxisAlignedBox touching{{0.5f, 0, 0}, {1, 0.5f, 0.5f}};
+        Check(!world.SweepBox(touching, {0, 1, 0}, CollisionLayer::Solid) &&
+                  !world.SweepBox(touching, {-1, 0, 0}, CollisionLayer::Solid),
+              "Side contact must permit sliding and moving away");
+        world.SetBounds(wall, {{1, 2, 0}, {1.02f, 3, 1}});
+        const auto next = world.TraceRay(start, end, CollisionLayer::Solid);
+        Check(next && next->collider == farther && next->fraction == 0.5,
+              "Ray must see the updated bounds of a moved collider");
+    }
+
     void TestCharacterMovement()
     {
         constexpr PlayerMovementSettings settings;
         constexpr AxisAlignedBox floor{{-10.0f, -0.3f, -10.0f}, {10.0f, 0.0f, 10.0f}};
         constexpr AxisAlignedBox wall{{-10.0f, 0.0f, -0.025f}, {10.0f, 3.0f, 0.025f}};
-        constexpr std::array walls{floor, wall};
+        CollisionWorld walls;
+        walls.AddCollider(floor, CollisionLayer::Solid);
+        walls.AddCollider(wall, CollisionLayer::Solid);
         CharacterMovement player({0.0f, 2.5f, 1.2f}, settings);
         player.Update({}, 0.25f, walls);
         Check(player.GetEyePosition()[1] < 2.5f, "Gravity did not move the player");
@@ -127,7 +165,10 @@ namespace
 
         constexpr AxisAlignedBox step{{-1.0f, 0.0f, -1.0f}, {1.0f, 0.12f, 0.2f}};
         constexpr AxisAlignedBox ceiling{{-2.0f, 1.94f, -2.0f}, {2.0f, 2.1f, 2.0f}};
-        constexpr std::array steps{floor, step, ceiling};
+        CollisionWorld steps;
+        steps.AddCollider(floor, CollisionLayer::Solid);
+        steps.AddCollider(step, CollisionLayer::Solid);
+        steps.AddCollider(ceiling, CollisionLayer::Solid);
         CharacterMovement walker({0.0f, settings.eyeHeight, 1.0f}, settings);
         walker.Update({0.0f, -1.0f}, 0.45f, steps);
         Check(walker.GetFeetPosition()[2] < 0.0f &&
@@ -276,7 +317,6 @@ namespace
         SystemRegistry systems;
         auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(path));
         Check(systems.Initialize(), "Door demo initialization failed");
-        Check(scene.SendInput("lift_gate", "open"), "Could not open the gate by name");
         SceneTickInput input{.deltaSeconds = 0.05f};
         const auto advance = [&](int count)
         {
@@ -284,17 +324,54 @@ namespace
                 scene.Tick(input);
             return scene.GetFrame({640, 480});
         };
-        advance(54);
-        input.camera.moveForward = 1;
-        const auto occupied = advance(33);
+        const auto height = [&](const SceneFrame& frame)
+        { return frame.instances[door.firstInstance].transform.position[1]; };
+
+        // Обходим плиту и возвращаемся к центру прохода между стойками.
+        input.camera.moveRight = 1;
+        advance(6);
+        input.camera = {.moveForward = 1};
+        advance(22);
+        input.camera = {.moveRight = -1};
+        advance(6);
+        input.camera = {.moveForward = 1};
+        const auto closed = advance(12);
+        const auto stopped = EyePosition(closed.camera);
+        Check(height(closed) == door.closedPosition[1] &&
+                  std::abs(stopped[2] - (door.collider->maximum[2] + level.player->halfWidth)) <
+                      0.003f,
+              "Closed gate did not block walking");
+        input.camera = {.usePressed = true};
+        advance(1);
+        const auto blocked = scene.GetDebugUseRay();
+        Check(blocked && blocked->result == DebugRayResult::Blocked &&
+                  std::abs(blocked->end[2] - door.collider->maximum[2]) < 0.001f,
+              "Closed gate did not stop the Use ray at its surface");
+        std::vector<DebugBox> boxes;
+        scene.CollectDebugBoxes(boxes);
+        const auto highlight = std::ranges::find(boxes, DebugBoxKind::TraceHit, &DebugBox::kind);
+        Check(highlight != boxes.end() && highlight->minimum == door.collider->minimum &&
+                  highlight->maximum == door.collider->maximum,
+              "Debug highlight did not identify the collider hit by the Use ray");
+
+        input.camera = {};
+        Check(scene.SendInput("lift_gate", "open"), "Could not open the gate by name");
+        Check(height(advance(54)) == door.openPosition[1], "Gate did not fully open");
+        input.camera = {.usePressed = true};
+        advance(1);
+        const auto clear = scene.GetDebugUseRay();
+        Check(clear && clear->result == DebugRayResult::Miss &&
+                  clear->end[2] < door.collider->minimum[2],
+              "Open gate still blocked the Use ray");
+
+        input.camera = {.moveForward = 1};
+        const auto occupied = advance(3);
         const auto z = EyePosition(occupied.camera)[2];
         Check(z > door.collider->minimum[2] && z < door.collider->maximum[2],
               "Player did not enter the doorway");
 
         input.camera.moveForward = 0;
         Check(scene.SendInput("lift_gate", "close"), "Could not close the gate by name");
-        const auto height = [&](const SceneFrame& frame)
-        { return frame.instances[door.firstInstance].transform.position[1]; };
         const auto resting = height(advance(60));
         Check(resting < door.openPosition[1] &&
                   resting - door.closedPosition[1] + door.collider->minimum[1] >=
@@ -1564,6 +1641,7 @@ int main(int argc, char** argv)
     try
     {
         Check(argc == 3, "Expected a demo level and a fixture directory");
+        TestCollisionQueries();
         TestCharacterMovement();
         TestDoor(argv[1]);
         TestWalkThroughGate(argv[1]);

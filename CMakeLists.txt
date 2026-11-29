@@ -54,7 +54,9 @@ if(EUGENIX_BUILD_APP OR BUILD_TESTING)
         URL_HASH SHA256=4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(nlohmann_json)
-    add_library(EugenixPhysics STATIC Engine/Physics/CharacterMovement.cpp)
+    add_library(EugenixPhysics STATIC
+        Engine/Physics/CollisionWorld.cpp
+        Engine/Physics/CharacterMovement.cpp)
     target_include_directories(EugenixPhysics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Engine)
     add_library(EugenixScene STATIC
         Engine/Scene/LevelLoader.cpp

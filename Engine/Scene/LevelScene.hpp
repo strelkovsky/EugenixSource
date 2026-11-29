@@ -78,7 +78,7 @@ namespace Eugenix
             double progress = 0.0;
             double updatedAt = 0.0;
             bool opening = false;
-            std::optional<std::size_t> colliderIndex;
+            std::optional<ColliderId> collider;
         };
 
         struct PendingInput
@@ -121,9 +121,6 @@ namespace Eugenix
         void BuildMeshBounds();
         [[nodiscard]] const AxisAlignedBox* InteractionBounds(std::size_t entity) const;
         [[nodiscard]] bool IsInInspector(const InspectionEntity& entity) const;
-        [[nodiscard]] static std::optional<double> SegmentEntry(const AxisAlignedBox& box,
-                                                                const std::array<float, 3>& from,
-                                                                const std::array<float, 3>& to);
         [[nodiscard]] LevelScene& EditingScene() noexcept;
         [[nodiscard]] std::unique_ptr<LevelScene> LoadEditorScene(const Document& document) const;
         [[nodiscard]] EditState CaptureEditState();
@@ -164,10 +161,12 @@ namespace Eugenix
         bool editGestureRecorded_ = false;
         SceneCameraController camera_;
         std::vector<DoorState> doors_;
-        std::vector<AxisAlignedBox> colliders_;
+        CollisionWorld collision_;
         std::optional<CharacterMovement> player_;
+        std::optional<ColliderId> playerCollider_;
         std::optional<std::array<float, 3>> previousTriggerPosition_;
         std::optional<DebugUseRay> lastUseRay_;
+        std::optional<DebugBox> lastUseHit_;
         std::multimap<double, PendingInput> pendingInputs_;
         std::optional<std::string> pendingLevel_;
         double simulationSeconds_ = 0.0;
