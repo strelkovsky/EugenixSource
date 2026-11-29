@@ -25,6 +25,8 @@ namespace Eugenix
 
         float CameraAspect(RHI::Extent2D extent)
         {
+            if (extent.width == 0 || extent.height == 0)
+                return 16.0f / 9.0f;
             return static_cast<float>(extent.width) / static_cast<float>(extent.height);
         }
 
@@ -94,55 +96,47 @@ namespace Eugenix
 
     void SceneCameraController::Reset(const SceneCameraSpawn& spawn)
     {
+        mode_ = CameraMode::Free;
         orbitYaw_ = freeYaw_ = spawn.yaw;
         orbitPitch_ = freePitch_ = spawn.pitch;
         orbitDistance_ = spawn.orbitDistance;
-        freePosition_ = spawn.position;
         orbitTarget_ = {0.0f, 0.25f, 0.0f};
-        if (freePosition_)
+        const auto basis = MakeCameraBasis(spawn.yaw, spawn.pitch);
+        if (spawn.position)
         {
             // Центр орбиты лежит на луче взгляда из точки старта.
-            const auto basis = MakeCameraBasis(spawn.yaw, spawn.pitch);
-            orbitTarget_ = OrbitPosition(*freePosition_, basis, -orbitDistance_);
+            freePosition_ = *spawn.position;
+            orbitTarget_ = OrbitPosition(freePosition_, basis, -orbitDistance_);
         }
+        else
+            freePosition_ = OrbitPosition(orbitTarget_, basis, orbitDistance_);
     }
 
-    SceneCamera SceneCameraController::Update(const SceneFrameInput& input,
-                                              CharacterMovement* player,
-                                              std::span<const AxisAlignedBox> obstacles)
+    void SceneCameraController::Tick(const SceneCameraInput& controls,
+                                     float deltaSeconds,
+                                     CharacterMovement* player,
+                                     std::span<const AxisAlignedBox> obstacles)
     {
-        const auto& controls = input.camera;
-        const float orbitDistance = AdjustOrbitDistance(input.extent, orbitDistance_);
+        mode_ = controls.mode;
         constexpr float fullTurn = 2.0f * std::numbers::pi_v<float>;
-        if (controls.mode == CameraMode::Orbit)
+        if (mode_ == CameraMode::Orbit)
         {
             constexpr float orbitSpeed = 1.1f;
             constexpr float pitchLimit = 1.35f;
             orbitYaw_ = std::remainder(
-                orbitYaw_ + controls.orbitHorizontal * orbitSpeed * input.deltaSeconds, fullTurn);
+                orbitYaw_ + controls.orbitHorizontal * orbitSpeed * deltaSeconds, fullTurn);
             orbitPitch_ =
-                std::clamp(orbitPitch_ + controls.orbitVertical * orbitSpeed * input.deltaSeconds,
+                std::clamp(orbitPitch_ + controls.orbitVertical * orbitSpeed * deltaSeconds,
                            -pitchLimit,
                            pitchLimit);
-            const auto basis = MakeCameraBasis(orbitYaw_, orbitPitch_);
-            return MakeCamera(input.extent,
-                              OrbitPosition(orbitTarget_, basis, orbitDistance),
-                              basis,
-                              orbitDistance);
+            return;
         }
-
-        // Если точка старта не задана, берём исходное положение орбитальной камеры.
-        if (!freePosition_)
-            freePosition_ =
-                OrbitPosition(orbitTarget_, MakeCameraBasis(freeYaw_, freePitch_), orbitDistance);
 
         constexpr float mouseSensitivity = 0.0025f;
         constexpr float pitchLimit = 1.55334f;
         freeYaw_ = std::remainder(freeYaw_ - controls.mouseX * mouseSensitivity, fullTurn);
         freePitch_ =
             std::clamp(freePitch_ + controls.mouseY * mouseSensitivity, -pitchLimit, pitchLimit);
-        const auto basis = MakeCameraBasis(freeYaw_, freePitch_);
-
         const float forward = static_cast<float>(controls.moveForward);
         const float right = static_cast<float>(controls.moveRight);
         if (player)
@@ -151,20 +145,36 @@ namespace Eugenix
             const auto heading = MakeCameraBasis(freeYaw_, 0.0f);
             player->Update({heading.right[0] * right - heading.back[0] * forward,
                             heading.right[2] * right - heading.back[2] * forward},
-                           input.deltaSeconds,
+                           deltaSeconds,
                            obstacles);
             freePosition_ = player->GetEyePosition();
-            return MakeCamera(input.extent, *freePosition_, basis, orbitDistance);
+            return;
         }
 
+        const auto basis = MakeCameraBasis(freeYaw_, freePitch_);
         constexpr float moveSpeed = 3.0f;
         // Делим на длину ввода, чтобы два нажатия не ускоряли движение по диагонали.
-        const float step =
-            moveSpeed * input.deltaSeconds / std::max(1.0f, std::hypot(forward, right));
-        for (std::size_t axis = 0; axis < freePosition_->size(); ++axis)
-            (*freePosition_)[axis] +=
-                (basis.right[axis] * right - basis.back[axis] * forward) * step;
+        const float step = moveSpeed * deltaSeconds / std::max(1.0f, std::hypot(forward, right));
+        for (std::size_t axis = 0; axis < freePosition_.size(); ++axis)
+            freePosition_[axis] += (basis.right[axis] * right - basis.back[axis] * forward) * step;
+    }
 
-        return MakeCamera(input.extent, *freePosition_, basis, orbitDistance);
+    SceneCamera SceneCameraController::GetCamera(RHI::Extent2D extent) const
+    {
+        const float orbitDistance = AdjustOrbitDistance(extent, orbitDistance_);
+        if (mode_ == CameraMode::Orbit)
+        {
+            const auto basis = MakeCameraBasis(orbitYaw_, orbitPitch_);
+            return MakeCamera(
+                extent, OrbitPosition(orbitTarget_, basis, orbitDistance), basis, orbitDistance);
+        }
+        return MakeCamera(
+            extent, freePosition_, MakeCameraBasis(freeYaw_, freePitch_), orbitDistance);
+    }
+
+    std::array<float, 3> SceneCameraController::GetFreeForward() const
+    {
+        const auto back = MakeCameraBasis(freeYaw_, freePitch_).back;
+        return {-back[0], -back[1], -back[2]};
     }
 } // namespace Eugenix

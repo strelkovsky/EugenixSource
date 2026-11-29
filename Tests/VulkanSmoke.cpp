@@ -1,5 +1,6 @@
 #include "Graphics/Vulkan/VulkanBackend.hpp"
 #include "Graphics/Vulkan/VulkanRenderer.hpp"
+#include "Core/SceneSimulation.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "FileSystem/FileSystemModule.hpp"
 #include "Platform/SDLPlatform.hpp"
@@ -43,12 +44,14 @@ namespace
         if (!systems.Initialize())
             throw std::runtime_error("Could not initialize scene demo");
 
+        Eugenix::SceneSimulation simulation(systems.Get<Eugenix::IScene>(), &input);
         auto render = [&]()
         {
             for (int i = 0; i < 8; ++i)
             {
                 platform.PollEvents();
                 input.Update();
+                simulation.Advance(Eugenix::SceneSimulation::TickSeconds);
                 renderer.RenderFrame();
                 SDL_Delay(8);
             }

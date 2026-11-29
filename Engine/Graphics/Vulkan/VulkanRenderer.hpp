@@ -109,7 +109,7 @@ namespace Eugenix
         void UpdateAutoExposure(FrameResources& resources, float delta);
         void UpdateExposureTitle() const;
 
-        IScene* scene_ = nullptr;
+        const IScene* scene_ = nullptr;
         SDLPlatform* platform_ = nullptr;
         IInputSystem* input_ = nullptr;
         std::string windowTitle_;
@@ -146,7 +146,6 @@ namespace Eugenix
         bool environmentPending_ = false;
         std::vector<FrameResources> frames_;
         std::chrono::steady_clock::time_point previousFrameTime_;
-        float animationSeconds_ = 0.0f;
         float exposureEv_ = 0.0f;
         float targetExposureEv_ = 0.0f;
         int exposureDirection_ = 0;

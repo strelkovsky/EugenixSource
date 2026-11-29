@@ -1,3 +1,4 @@
+#include "Core/SceneSimulation.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "Scene/LevelScene.hpp"
 #include <cmath>
@@ -18,6 +19,12 @@ namespace
             throw std::runtime_error(message);
     }
 
+    SceneFrame Step(IScene& scene, const SceneTickInput& input)
+    {
+        scene.Tick(input);
+        return scene.GetFrame({640, 480});
+    }
+
     void TestDoor(const std::filesystem::path& path)
     {
         const auto level = LoadLevel(path);
@@ -32,8 +39,8 @@ namespace
         SystemRegistry systems;
         auto& scene = systems.Register<IScene, LevelScene>(path);
         Check(systems.Initialize(), "Level initialization failed");
-        SceneFrameInput input{.extent = {640, 480}};
-        auto frame = scene.Update(input);
+        SceneTickInput input;
+        auto frame = scene.GetFrame({640, 480});
         const auto doorY = [&]
         { return frame.instances[door.firstInstance].transform.position[1]; };
         const auto& [x, y, z] = *level.camera.position;
@@ -47,18 +54,18 @@ namespace
         input.camera.mode = CameraMode::Orbit;
         input.camera.orbitHorizontal = 1;
         for (int i = 0; i < 10; ++i)
-            frame = scene.Update(input);
+            frame = Step(scene, input);
         Check(doorY() == door.closedPosition[1], "Door opened in orbit mode");
 
         input.camera.mode = CameraMode::Free;
         input.camera.moveForward = 1;
         for (int i = 0; i < 5; ++i)
-            frame = scene.Update(input);
+            frame = Step(scene, input);
         Check(doorY() == door.closedPosition[1], "Door opened before reaching the plate");
 
-        // Один длинный кадр пересекает триггер насквозь. Дверь движется только после входа.
+        // Один длинный тик пересекает триггер насквозь. Дверь движется только после входа.
         input.deltaSeconds = 1.0f;
-        frame = scene.Update(input);
+        frame = Step(scene, input);
         const float entryTime = (z - trigger.bounds.maximum[2]) / level.player->speed;
         const float progress = (1.5f - entryTime) / door.openSeconds;
         const float eased = progress * progress * (3.0f - 2.0f * progress);
@@ -77,7 +84,7 @@ namespace
         input.deltaSeconds = 0.1f;
         input.camera.moveForward = -1;
         for (int i = 0; i < 16; ++i)
-            frame = scene.Update(input);
+            frame = Step(scene, input);
         Check(doorY() == door.openPosition[1], "Door must stay open after leaving the trigger");
     }
 
@@ -130,13 +137,13 @@ namespace
         SystemRegistry systems;
         auto& scene = systems.Register<IScene, LevelScene>(path);
         Check(systems.Initialize(), "Door demo initialization failed");
-        SceneFrameInput input{.extent = {640, 480}, .deltaSeconds = 0.05f};
+        SceneTickInput input{.deltaSeconds = 0.05f};
         input.camera.moveForward = 1;
         bool waited = false;
         bool stepped = false;
         for (int i = 0; i < 80; ++i)
         {
-            const auto frame = scene.Update(input);
+            const auto frame = Step(scene, input);
             const auto eye = EyePosition(frame.camera);
             const float lift =
                 frame.instances[door.firstInstance].transform.position[1] - door.closedPosition[1];
@@ -168,46 +175,46 @@ namespace
         SystemRegistry systems;
         auto& scene = systems.Register<IScene, LevelScene>(path);
         Check(systems.Initialize(), "Door demo initialization failed");
-        SceneFrameInput input{.extent = {640, 480}, .deltaSeconds = 0.4f};
+        SceneTickInput input{.deltaSeconds = 0.4f};
         input.camera.moveRight = 1;
-        (void)scene.Update(input);
+        (void)Step(scene, input);
 
         input.camera.moveRight = 0;
         input.camera.usePressed = true;
-        (void)scene.Update(input);
+        (void)Step(scene, input);
         input.camera.usePressed = false;
-        auto frame = scene.Update(input);
+        auto frame = Step(scene, input);
         const auto lift = [&] { return frame.instances[door.firstInstance].transform.position[1]; };
         Check(lift() == door.closedPosition[1], "Button worked outside the use distance");
 
         // Обходим напольную плиту справа, чтобы проверить только кнопку.
         input.deltaSeconds = 0.9f;
         input.camera.moveForward = 1;
-        frame = scene.Update(input);
+        frame = Step(scene, input);
         Check(lift() == door.closedPosition[1], "Door opened without pressing Use");
         input.deltaSeconds = 0.4f;
         input.camera.moveForward = 0;
         input.camera.usePressed = true;
         input.camera.mode = CameraMode::Orbit;
-        (void)scene.Update(input);
+        (void)Step(scene, input);
         input.camera.mode = CameraMode::Free;
         input.camera.usePressed = false;
-        frame = scene.Update(input);
+        frame = Step(scene, input);
         Check(lift() == door.closedPosition[1], "Button worked in orbit mode");
 
         input.camera.usePressed = true;
         input.camera.mouseX = 400.0f;
-        (void)scene.Update(input);
+        (void)Step(scene, input);
         input.camera.usePressed = false;
         input.camera.mouseX = -400.0f;
-        frame = scene.Update(input);
+        frame = Step(scene, input);
         Check(lift() == door.closedPosition[1], "Button worked while looking away");
 
         input.camera.usePressed = true;
         input.camera.mouseX = 0.0f;
-        (void)scene.Update(input);
+        (void)Step(scene, input);
         input.camera.usePressed = false;
-        frame = scene.Update(input);
+        frame = Step(scene, input);
         Check(lift() > door.closedPosition[1], "Use did not open the gate");
     }
 
@@ -264,9 +271,18 @@ namespace
         SystemRegistry systems;
         auto& scene = systems.Register<IScene, LevelScene>(path);
         Check(systems.Initialize(), "Named target level initialization failed");
-        const auto frame = scene.Update({.extent = {640, 480}, .deltaSeconds = 0.5f});
+        const auto wide = scene.GetFrame({1280, 720});
+        const auto narrow = scene.GetFrame({320, 640});
+        Check(wide.camera.view == narrow.camera.view &&
+                  wide.camera.projection != narrow.camera.projection &&
+                  narrow.instances[right].transform.position[1] == 0.0f,
+              "Reading a frame must only adapt the camera projection");
+        SceneSimulation simulation(scene);
+        for (int i = 0; i < 30; ++i)
+            simulation.Advance(SceneSimulation::TickSeconds);
+        const auto frame = scene.GetFrame({640, 480});
         Check(frame.instances[left].transform.position[1] == 0.0f &&
-                  frame.instances[right].transform.position[1] == 0.5f,
+                  std::abs(frame.instances[right].transform.position[1] - 0.5f) < 1e-5f,
               "A spawn inside the trigger must open only the named door");
     }
 
@@ -297,11 +313,11 @@ namespace
             SystemRegistry systems;
             auto& scene = systems.Register<IScene, LevelScene>(path);
             Check(systems.Initialize(), "Button fixture initialization failed");
-            SceneFrameInput input{.extent = {640, 480}, .deltaSeconds = 0.5f};
+            SceneTickInput input{.deltaSeconds = 0.5f};
             input.camera.usePressed = true;
-            (void)scene.Update(input);
+            (void)Step(scene, input);
             input.camera.usePressed = false;
-            const auto frame = scene.Update(input);
+            const auto frame = Step(scene, input);
             Check(frame.instances[level.doors[0].firstInstance].transform.position[1] == 0.0f,
                   "Use selected a farther button");
             Check(frame.instances[level.doors[1].firstInstance].transform.position[1] ==

@@ -12,7 +12,8 @@ namespace Eugenix
         bool Initialize(SystemRegistry&) override;
         void Shutdown() noexcept override;
         [[nodiscard]] const SceneAssets& GetAssets() const noexcept override;
-        [[nodiscard]] SceneFrame Update(const SceneFrameInput& input) override;
+        void Tick(const SceneTickInput& input) override;
+        [[nodiscard]] SceneFrame GetFrame(RHI::Extent2D extent) const override;
 
     private:
         struct DoorState
@@ -25,7 +26,7 @@ namespace Eugenix
 
         void CheckTriggers(const std::array<float, 3>& position,
                            const std::array<float, 3>& initialPosition);
-        void UseButton(const SceneCamera& camera, const std::array<float, 3>& eye);
+        void UseButton();
         void RequestDoorOpen(std::size_t index, float activationFraction);
         void UpdateDoors(float deltaSeconds);
 

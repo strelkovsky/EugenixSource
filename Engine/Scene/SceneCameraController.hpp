@@ -16,10 +16,14 @@ namespace Eugenix
     {
     public:
         void Reset(const SceneCameraSpawn& spawn);
-        [[nodiscard]] SceneCamera Update(const SceneFrameInput& input,
-                                         CharacterMovement* player = nullptr,
-                                         std::span<const AxisAlignedBox> obstacles = {});
-        [[nodiscard]] const std::optional<std::array<float, 3>>& GetFreePosition() const noexcept
+        void Tick(const SceneCameraInput& controls,
+                  float deltaSeconds,
+                  CharacterMovement* player = nullptr,
+                  std::span<const AxisAlignedBox> obstacles = {});
+        [[nodiscard]] SceneCamera GetCamera(RHI::Extent2D extent) const;
+        [[nodiscard]] std::array<float, 3> GetFreeForward() const;
+
+        [[nodiscard]] const std::array<float, 3>& GetFreePosition() const noexcept
         {
             return freePosition_;
         }
@@ -31,6 +35,7 @@ namespace Eugenix
         float orbitPitch_ = 0.0f;
         float freeYaw_ = 0.0f;
         float freePitch_ = 0.0f;
-        std::optional<std::array<float, 3>> freePosition_;
+        std::array<float, 3> freePosition_{};
+        CameraMode mode_ = CameraMode::Free;
     };
 } // namespace Eugenix

@@ -106,7 +106,7 @@ namespace Eugenix
         auto mode = camera_.mode;
         if (frame_.WasPressed(InputAction::ToggleCamera))
             mode = mode == CameraMode::Free ? CameraMode::Orbit : CameraMode::Free;
-        const bool usePending = camera_.usePressed;
+        const auto pending = camera_;
         camera_ = {.mode = mode};
 
         const bool capture = focused && mode == CameraMode::Free && !escapeHeld &&
@@ -121,7 +121,7 @@ namespace Eugenix
         {
             camera_.moveForward = frame_.Axis(InputAction::MoveForward, InputAction::MoveBackward);
             camera_.moveRight = frame_.Axis(InputAction::MoveRight, InputAction::MoveLeft);
-            camera_.usePressed = usePending || frame_.WasPressed(InputAction::Use);
+            camera_.usePressed = pending.usePressed || frame_.WasPressed(InputAction::Use);
             if (capture && SDL_GetWindowRelativeMouseMode(window))
             {
                 float x = 0.0f;
@@ -130,8 +130,8 @@ namespace Eugenix
                 // При захвате отбрасываем накопившееся движение указателя.
                 if (wasCaptured && !resetCapture)
                 {
-                    camera_.mouseX = x;
-                    camera_.mouseY = y;
+                    camera_.mouseX = pending.mouseX + x;
+                    camera_.mouseY = pending.mouseY + y;
                 }
             }
         }
@@ -150,6 +150,8 @@ namespace Eugenix
     SceneCameraInput SDLInputSystem::TakeCameraInput() noexcept
     {
         const auto input = camera_;
+        camera_.mouseX = 0.0f;
+        camera_.mouseY = 0.0f;
         camera_.usePressed = false;
         return input;
     }

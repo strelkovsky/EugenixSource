@@ -102,7 +102,7 @@ namespace Eugenix
         const auto from = previousTriggerPosition_.value_or(initialPosition);
         for (const auto& trigger : level_.triggers)
         {
-            // Проверяем весь отрезок движения, чтобы не пропустить узкую область между кадрами.
+            // Проверяем весь отрезок движения, чтобы не пропустить узкую область между тиками.
             if (previousTriggerPosition_ && Contains(trigger.bounds, from))
                 continue;
             if (const auto entry = SegmentEntry(trigger.bounds, from, position))
@@ -111,14 +111,16 @@ namespace Eugenix
         previousTriggerPosition_ = position;
     }
 
-    void LevelScene::UseButton(const SceneCamera& camera, const std::array<float, 3>& eye)
+    void LevelScene::UseButton()
     {
         if (level_.buttons.empty())
             return;
         constexpr float reach = 2.0f;
+        const auto& eye = camera_.GetFreePosition();
+        const auto forward = camera_.GetFreeForward();
         auto end = eye;
         for (std::size_t axis = 0; axis < end.size(); ++axis)
-            end[axis] -= reach * camera.view[4 * axis + 2];
+            end[axis] += reach * forward[axis];
 
         // Ближайший твёрдый объём ограничивает луч. Кнопка может касаться его поверхности.
         double limit = 1.0;
@@ -137,7 +139,7 @@ namespace Eugenix
                 limit = *hit;
             }
         }
-        // Луч строится по положению камеры в конце кадра.
+        // Луч строится по положению камеры в конце тика.
         if (closest)
             RequestDoorOpen(closest->targetDoor, 1.0f);
     }
@@ -160,7 +162,7 @@ namespace Eugenix
             if (!state.openRequested || state.progress >= 1.0f)
                 continue;
             const auto& door = level_.doors[i];
-            // В кадре активации учитываем только время после получения команды.
+            // В тике активации учитываем только время после получения команды.
             const float openingTime = elapsed * (1.0f - state.activationFraction);
             const float progress = std::min(1.0f, state.progress + openingTime / door.openSeconds);
             state.activationFraction = 0.0f;
@@ -201,24 +203,27 @@ namespace Eugenix
         }
     }
 
-    SceneFrame LevelScene::Update(const SceneFrameInput& input)
+    void LevelScene::Tick(const SceneTickInput& input)
     {
-        const auto initialFeet = player_ ? player_->GetFeetPosition() : std::array<float, 3>{};
-        const auto view = camera_.Update(input, player_ ? &*player_ : nullptr, colliders_);
+        const auto initialPosition =
+            player_ ? player_->GetFeetPosition() : camera_.GetFreePosition();
+        camera_.Tick(input.camera, input.deltaSeconds, player_ ? &*player_ : nullptr, colliders_);
         // Для ходьбы проверяем ноги, для летающей камеры её координаты.
         if (input.camera.mode == CameraMode::Free)
         {
-            if (player_)
-                CheckTriggers(player_->GetFeetPosition(), initialFeet);
-            else if (const auto& position = camera_.GetFreePosition())
-                CheckTriggers(*position, level_.camera.position.value_or(*position));
+            CheckTriggers(player_ ? player_->GetFeetPosition() : camera_.GetFreePosition(),
+                          initialPosition);
             if (input.camera.usePressed)
-            {
-                if (const auto& eye = camera_.GetFreePosition())
-                    UseButton(view, *eye);
-            }
+                UseButton();
         }
         UpdateDoors(input.deltaSeconds);
-        return {level_.instances, view, level_.directionalLight, level_.pointLight};
+    }
+
+    SceneFrame LevelScene::GetFrame(RHI::Extent2D extent) const
+    {
+        return {level_.instances,
+                camera_.GetCamera(extent),
+                level_.directionalLight,
+                level_.pointLight};
     }
 } // namespace Eugenix

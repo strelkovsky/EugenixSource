@@ -58,7 +58,7 @@ namespace Eugenix
     public:
         virtual void Update() = 0;
         [[nodiscard]] virtual const InputFrame& GetFrame() const noexcept = 0;
-        // Однократное действие Use ждёт ближайшего обновления сцены.
+        // Действие Use и накопленные смещения мыши передаются ближайшему тику один раз.
         [[nodiscard]] virtual SceneCameraInput TakeCameraInput() noexcept = 0;
     };
 } // namespace Eugenix

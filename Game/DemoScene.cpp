@@ -234,7 +234,7 @@ namespace Eugenix
              .uvScale = defaultFloor ? 1.65f : 3.0f},
             {.transform = {{0.0f, -0.98f, 0.0f}, {1.30f, 0.30f, 1.15f}},
              .tint = {0.63f, 0.72f, 0.82f}},
-            {.transform = {DemoCubePosition, {0.84f, 0.84f, 0.84f}}},
+            {.transform = {DemoCubePosition, {0.84f, 0.84f, 0.84f}, 0.5f, 0.4f}},
             {.transform = {{-2.48f, -0.57f, -0.40f}, {0.63f, 0.71f, 0.63f}, 0.22f},
              .tint = {0.70f, 0.88f, 1.0f}},
             {.transform = {{2.42f, -0.87f, 0.42f}, {0.75f, 0.41f, 0.75f}, -0.16f},
@@ -273,6 +273,7 @@ namespace Eugenix
             instances_.push_back(std::move(instance));
         }
         camera_.Reset({.yaw = 0.16f, .pitch = 0.38f});
+        animationSeconds_ = 0.0;
         return true;
     }
 
@@ -287,15 +288,24 @@ namespace Eugenix
         return assets_;
     }
 
-    SceneFrame DemoScene::Update(const SceneFrameInput& input)
+    void DemoScene::Tick(const SceneTickInput& input)
     {
-        // Центральный куб вращается. Свет и камера обновляются тем же кадром сцены.
+        camera_.Tick(input.camera, input.deltaSeconds);
+        if (input.pauseAnimation)
+            return;
+
+        animationSeconds_ += input.deltaSeconds;
+        const auto animationSeconds = static_cast<float>(animationSeconds_);
         auto& cube = instances_[DemoCubeIndex].transform;
-        cube.yaw = 0.5f + input.animationSeconds * 1.1f;
-        cube.pitch = 0.4f + input.animationSeconds * 0.7f;
+        cube.yaw = 0.5f + animationSeconds * 1.1f;
+        cube.pitch = 0.4f + animationSeconds * 0.7f;
+    }
+
+    SceneFrame DemoScene::GetFrame(RHI::Extent2D extent) const
+    {
         return {instances_,
-                camera_.Update(input),
+                camera_.GetCamera(extent),
                 DemoDirectionalLight,
-                MakeDemoPointLight(input.animationSeconds)};
+                MakeDemoPointLight(static_cast<float>(animationSeconds_))};
     }
 } // namespace Eugenix

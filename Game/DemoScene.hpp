@@ -24,7 +24,8 @@ namespace Eugenix
         bool Initialize(SystemRegistry&) override;
         void Shutdown() noexcept override;
         [[nodiscard]] const SceneAssets& GetAssets() const noexcept override;
-        [[nodiscard]] SceneFrame Update(const SceneFrameInput& input) override;
+        void Tick(const SceneTickInput& input) override;
+        [[nodiscard]] SceneFrame GetFrame(RHI::Extent2D extent) const override;
 
     private:
         DemoMaterialPaths paths_;
@@ -33,5 +34,6 @@ namespace Eugenix
         SceneAssets assets_;
         std::vector<RenderInstance> instances_;
         SceneCameraController camera_;
+        double animationSeconds_ = 0.0;
     };
 } // namespace Eugenix

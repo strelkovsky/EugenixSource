@@ -8,7 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(EUGENIX_BUILD_APP "Build the SDL application" ON)
 include(CTest)
 
-add_library(EugenixCore STATIC Engine/Core/Application.cpp)
+add_library(EugenixCore STATIC Engine/Core/Application.cpp Engine/Core/SceneSimulation.cpp)
 target_include_directories(EugenixCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Engine)
 target_compile_features(EugenixCore PUBLIC cxx_std_23)
 add_library(EugenixRHI INTERFACE)
@@ -24,22 +24,8 @@ target_compile_definitions(EugenixFileSystem PRIVATE EUGENIX_FILESYSTEM_BUILD)
 target_link_libraries(EugenixFileSystem PRIVATE EugenixFileIO)
 set_target_properties(EugenixFileSystem PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
-if(EUGENIX_BUILD_APP)
+if(EUGENIX_BUILD_APP OR BUILD_TESTING)
     include(FetchContent)
-    find_package(SDL3 3.2 CONFIG QUIET)
-    if(NOT SDL3_FOUND)
-        set(SDL_SHARED OFF CACHE BOOL "Build SDL shared library" FORCE)
-        set(SDL_STATIC ON CACHE BOOL "Build SDL static library" FORCE)
-        set(SDL_TEST_LIBRARY OFF CACHE BOOL "Build SDL test library" FORCE)
-        FetchContent_Declare(SDL3
-            URL https://github.com/libsdl-org/SDL/releases/download/release-3.2.10/SDL3-3.2.10.tar.gz
-            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-        FetchContent_MakeAvailable(SDL3)
-    endif()
-    add_library(EugenixPlatform STATIC Engine/Platform/SDLPlatform.cpp)
-    target_link_libraries(EugenixPlatform PUBLIC EugenixCore SDL3::SDL3)
-    add_library(EugenixInput STATIC Engine/Input/SDLInputSystem.cpp)
-    target_link_libraries(EugenixInput PUBLIC EugenixPlatform)
     FetchContent_Declare(stb
         URL https://codeload.github.com/nothings/stb/tar.gz/6b5799bae8a1fe3792691ef4b72ae26434c3e799
         URL_HASH SHA256=87e9ecd2d2e0cb8fa35bf5a93ea6ca3999595ea4f0a4738ed1aac0a34cbd4da9
@@ -70,7 +56,23 @@ if(EUGENIX_BUILD_APP)
         Engine/Scene/SceneCameraController.cpp
         Engine/Scene/SceneLighting.cpp)
     target_link_libraries(EugenixScene PUBLIC EugenixRHI EugenixPhysics PRIVATE EugenixGltf EugenixFileIO nlohmann_json::nlohmann_json)
+endif()
 
+if(EUGENIX_BUILD_APP)
+    find_package(SDL3 3.2 CONFIG QUIET)
+    if(NOT SDL3_FOUND)
+        set(SDL_SHARED OFF CACHE BOOL "Build SDL shared library" FORCE)
+        set(SDL_STATIC ON CACHE BOOL "Build SDL static library" FORCE)
+        set(SDL_TEST_LIBRARY OFF CACHE BOOL "Build SDL test library" FORCE)
+        FetchContent_Declare(SDL3
+            URL https://github.com/libsdl-org/SDL/releases/download/release-3.2.10/SDL3-3.2.10.tar.gz
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+        FetchContent_MakeAvailable(SDL3)
+    endif()
+    add_library(EugenixPlatform STATIC Engine/Platform/SDLPlatform.cpp)
+    target_link_libraries(EugenixPlatform PUBLIC EugenixCore SDL3::SDL3)
+    add_library(EugenixInput STATIC Engine/Input/SDLInputSystem.cpp)
+    target_link_libraries(EugenixInput PUBLIC EugenixPlatform)
     find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
     foreach(SHADER IN ITEMS triangle.vert triangle.frag mesh.vert mesh.frag shadow.vert
                             point_shadow.vert light_marker.vert light_marker.frag fullscreen.vert
@@ -149,16 +151,14 @@ if(BUILD_TESTING)
     target_link_libraries(EugenixFileSystemTests PRIVATE EugenixFileSystem EugenixFileIO)
     add_test(NAME EugenixFileSystemTests COMMAND EugenixFileSystemTests
         "${CMAKE_CURRENT_BINARY_DIR}/Testing/filesystem")
-    if(EUGENIX_BUILD_APP)
-        add_executable(EugenixGltfTests Tests/GltfTests.cpp)
-        target_link_libraries(EugenixGltfTests PRIVATE EugenixGltf)
-        add_test(NAME EugenixGltfTests COMMAND EugenixGltfTests "${CMAKE_CURRENT_SOURCE_DIR}/Assets/demo_beacon.glb")
-        add_executable(EugenixLevelEntityTests Tests/LevelEntityTests.cpp)
-        target_link_libraries(EugenixLevelEntityTests PRIVATE EugenixScene)
-        add_test(NAME EugenixLevelEntityTests COMMAND EugenixLevelEntityTests
-            "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_demo.json"
-            "${CMAKE_CURRENT_BINARY_DIR}/Testing/entities")
-    endif()
+    add_executable(EugenixGltfTests Tests/GltfTests.cpp)
+    target_link_libraries(EugenixGltfTests PRIVATE EugenixGltf)
+    add_test(NAME EugenixGltfTests COMMAND EugenixGltfTests "${CMAKE_CURRENT_SOURCE_DIR}/Assets/demo_beacon.glb")
+    add_executable(EugenixLevelEntityTests Tests/LevelEntityTests.cpp)
+    target_link_libraries(EugenixLevelEntityTests PRIVATE EugenixScene EugenixCore)
+    add_test(NAME EugenixLevelEntityTests COMMAND EugenixLevelEntityTests
+        "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_demo.json"
+        "${CMAKE_CURRENT_BINARY_DIR}/Testing/entities")
 endif()
 
 option(EUGENIX_VULKAN_SMOKE_TEST "Enable Vulkan integration test (requires a display and Vulkan 1.3 GPU)" OFF)

@@ -357,7 +357,6 @@ namespace Eugenix
         }
 
         previousFrameTime_ = std::chrono::steady_clock::now();
-        animationSeconds_ = 0.0f;
         exposureEv_ = 0.0f;
         targetExposureEv_ = 0.0f;
         exposureDirection_ = 0;
@@ -793,9 +792,6 @@ namespace Eugenix
 
         if (input_)
             UpdateExposureControls(input_->GetFrame(), delta);
-        if (!input_ || !input_->GetFrame().IsHeld(InputAction::PauseAnimation))
-            animationSeconds_ += delta;
-
         auto* frame = context_.device->BeginFrame(*context_.swapchain);
         if (!frame)
             return;
@@ -815,8 +811,7 @@ namespace Eugenix
             compositeFormat_ = format;
         }
         const auto extent = target.GetDesc().extent;
-        const auto cameraInput = input_ ? input_->TakeCameraInput() : SceneCameraInput{};
-        const auto scene = scene_->Update({extent, animationSeconds_, delta, cameraInput});
+        const auto scene = scene_->GetFrame(extent);
         for (const auto& instance : scene.instances)
         {
             if (instance.mesh >= meshes_.size() || instance.material >= materials_.size())

@@ -80,12 +80,11 @@ namespace Eugenix
         float intensity;
     };
 
-    struct SceneFrameInput
+    struct SceneTickInput
     {
-        RHI::Extent2D extent;
-        float animationSeconds;
-        float deltaSeconds;
-        SceneCameraInput camera;
+        float deltaSeconds = 0.0f;
+        SceneCameraInput camera{};
+        bool pauseAnimation = false;
     };
 
     struct SceneFrame
@@ -102,6 +101,7 @@ namespace Eugenix
     public:
         // Рендерер загружает ресурсы при инициализации. Индексы ресурсов стабильны до остановки.
         [[nodiscard]] virtual const SceneAssets& GetAssets() const noexcept = 0;
-        [[nodiscard]] virtual SceneFrame Update(const SceneFrameInput&) = 0;
+        virtual void Tick(const SceneTickInput& input) = 0;
+        [[nodiscard]] virtual SceneFrame GetFrame(RHI::Extent2D extent) const = 0;
     };
 } // namespace Eugenix

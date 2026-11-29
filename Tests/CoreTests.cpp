@@ -1,5 +1,8 @@
+#include "Core/SceneSimulation.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "Graphics/RHI/RHI.hpp"
+#include "Graphics/Scene.hpp"
+#include "Input/IInputSystem.hpp"
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -91,6 +94,106 @@ void test(int mode)
     check(sealed);
 }
 
+namespace
+{
+    class TickRecorder final : public IScene
+    {
+    public:
+        bool Initialize(SystemRegistry&) override
+        {
+            return true;
+        }
+
+        void Shutdown() noexcept override
+        {
+        }
+
+        const SceneAssets& GetAssets() const noexcept override
+        {
+            return assets_;
+        }
+
+        void Tick(const SceneTickInput& input) override
+        {
+            ticks.push_back(input);
+        }
+
+        SceneFrame GetFrame(RHI::Extent2D) const override
+        {
+            throw std::logic_error("Simulation requested a render frame");
+        }
+
+        std::vector<SceneTickInput> ticks;
+
+    private:
+        SceneAssets assets_;
+    };
+
+    class ScriptedInput final : public IInputSystem
+    {
+    public:
+        bool Initialize(SystemRegistry&) override
+        {
+            return true;
+        }
+
+        void Shutdown() noexcept override
+        {
+        }
+
+        void Update() override
+        {
+        }
+
+        const InputFrame& GetFrame() const noexcept override
+        {
+            return frame;
+        }
+
+        SceneCameraInput TakeCameraInput() noexcept override
+        {
+            const auto result = camera;
+            camera.mouseX = 0.0f;
+            camera.mouseY = 0.0f;
+            camera.usePressed = false;
+            return result;
+        }
+
+        InputFrame frame;
+        SceneCameraInput camera;
+    };
+
+    void TestFixedSimulation()
+    {
+        constexpr double tick = SceneSimulation::TickSeconds;
+        TickRecorder scene;
+        ScriptedInput input;
+        SceneSimulation simulation(scene, &input);
+        input.camera = {.mouseX = 9.0f, .mouseY = -4.0f, .moveForward = 1, .usePressed = true};
+        input.frame.actions[static_cast<std::size_t>(InputAction::PauseAnimation)].held = true;
+
+        simulation.Advance(tick * 0.5);
+        check(scene.ticks.empty() && input.camera.usePressed);
+        simulation.Advance(tick * 3.5);
+        check(scene.ticks.size() == 4);
+        for (std::size_t i = 0; i < scene.ticks.size(); ++i)
+        {
+            const auto& step = scene.ticks[i];
+            check(step.deltaSeconds == static_cast<float>(tick) && step.pauseAnimation &&
+                  step.camera.moveForward == 1);
+            check(step.camera.usePressed == (i == 0));
+            check(step.camera.mouseX == (i == 0 ? 9.0f : 0.0f));
+            check(step.camera.mouseY == (i == 0 ? -4.0f : 0.0f));
+        }
+
+        input.frame = {};
+        simulation.Advance(10.0);
+        check(scene.ticks.size() == 10 && !scene.ticks.back().pauseAnimation);
+        simulation.Advance(0.0);
+        check(scene.ticks.size() == 10);
+    }
+} // namespace
+
 int main()
 {
     try
@@ -98,6 +201,7 @@ int main()
         test(0);
         test(1);
         test(2);
+        TestFixedSimulation();
     }
     catch (const std::exception& e)
     {
