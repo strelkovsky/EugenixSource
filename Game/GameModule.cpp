@@ -11,7 +11,7 @@ namespace Eugenix
 {
     namespace
     {
-        class GameModule final : public IGameModule, public ILevelEntityDuplication
+        class GameModule final : public IGameModule, public ILevelEditHistory
         {
         public:
             void Configure(const GameLaunchOptions& options) override
@@ -186,10 +186,40 @@ namespace Eugenix
                 throw std::runtime_error("Entity editing requires a level file");
             }
 
-        private:
-            [[nodiscard]] ILevelEntityDuplication* Editor() const noexcept
+            bool CanUndo() const noexcept override
             {
-                return dynamic_cast<ILevelEntityDuplication*>(scene_.get());
+                const auto* level = Editor();
+                return level && level->CanUndo();
+            }
+
+            bool CanRedo() const noexcept override
+            {
+                const auto* level = Editor();
+                return level && level->CanRedo();
+            }
+
+            void Undo() override
+            {
+                if (auto* level = Editor())
+                    level->Undo();
+            }
+
+            void Redo() override
+            {
+                if (auto* level = Editor())
+                    level->Redo();
+            }
+
+            void SetEditGestureActive(bool active) noexcept override
+            {
+                if (auto* level = Editor())
+                    level->SetEditGestureActive(active);
+            }
+
+        private:
+            [[nodiscard]] ILevelEditHistory* Editor() const noexcept
+            {
+                return dynamic_cast<ILevelEditHistory*>(scene_.get());
             }
 
             GameLaunchOptions options_;
@@ -215,8 +245,9 @@ namespace Eugenix
         const bool entityRenaming = name && std::strcmp(name, LevelEntityRenamingVersion) == 0;
         const bool entityDuplication =
             name && std::strcmp(name, LevelEntityDuplicationVersion) == 0;
+        const bool editHistory = name && std::strcmp(name, LevelEditHistoryVersion) == 0;
         const bool supported = game || inspection || editing || ioEditing || ioStructureEditing ||
-                               entityEditing || entityRenaming || entityDuplication;
+                               entityEditing || entityRenaming || entityDuplication || editHistory;
         if (returnCode)
             *returnCode =
                 static_cast<int>(supported ? InterfaceResult::Ok : InterfaceResult::Unsupported);
@@ -237,6 +268,8 @@ namespace Eugenix
             return static_cast<ILevelEntityEditing*>(&module);
         if (entityRenaming)
             return static_cast<ILevelEntityRenaming*>(&module);
-        return static_cast<ILevelEntityDuplication*>(&module);
+        if (entityDuplication)
+            return static_cast<ILevelEntityDuplication*>(&module);
+        return static_cast<ILevelEditHistory*>(&module);
     }
 } // namespace Eugenix

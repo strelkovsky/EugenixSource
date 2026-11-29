@@ -18,6 +18,7 @@ namespace Eugenix
     class ILevelEntityEditing;
     class ILevelEntityRenaming;
     class ILevelEntityDuplication;
+    class ILevelEditHistory;
     class SDLPlatform;
     struct InspectionEntity;
     struct LevelInspection;
@@ -30,7 +31,8 @@ namespace Eugenix
                             ILevelIoStructureEditing* ioEditor = nullptr,
                             ILevelEntityEditing* entityEditor = nullptr,
                             ILevelEntityRenaming* entityRenamer = nullptr,
-                            ILevelEntityDuplication* entityDuplicator = nullptr) noexcept;
+                            ILevelEntityDuplication* entityDuplicator = nullptr,
+                            ILevelEditHistory* history = nullptr) noexcept;
         bool Initialize(SystemRegistry& systems) override;
         void Shutdown() noexcept override;
 
@@ -58,6 +60,8 @@ namespace Eugenix
                             std::size_t source,
                             std::optional<std::size_t> index);
         void DrawSaveLevel();
+        void DrawHistoryControls();
+        void TrackEditGesture() noexcept;
         void DrawConsole();
 
         const ILevelInspection* level_;
@@ -66,12 +70,14 @@ namespace Eugenix
         ILevelEntityEditing* entityEditor_;
         ILevelEntityRenaming* entityRenamer_;
         ILevelEntityDuplication* entityDuplicator_;
+        ILevelEditHistory* history_;
         SDLPlatform* platform_ = nullptr;
         DebugConsole* console_ = nullptr;
         ImGuiContext* context_ = nullptr;
         bool inspectorOpen_ = false;
         bool focusConsole_ = false;
         bool consumeNextInput_ = false;
+        bool editGestureSeen_ = false;
         std::string selected_;
         std::string editorStatus_;
         LinkDraft newLink_;

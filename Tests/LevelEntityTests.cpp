@@ -1119,6 +1119,123 @@ namespace
         Check(lift() > door.closedPosition[1], "The copied relay failed to open the door");
     }
 
+    void TestEditHistory(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        const auto path = CopyDoorDemo(demo, dir);
+        const auto readDocument = [&]
+        {
+            std::ifstream file(path);
+            return nlohmann::json::parse(file);
+        };
+        const auto authored = readDocument();
+        const auto door = LoadLevel(path).doors.front();
+        SystemRegistry systems;
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(path));
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize() && !scene.CanUndo() && !scene.CanRedo(),
+              "A newly opened level must have empty edit history");
+
+        const auto originalPosition = scene.GetEditableTransform("floor_plate")->position;
+        auto plate = scene.GetEditableTransform("floor_plate").value();
+        scene.SetEditGestureActive(true);
+        plate.position[0] += 0.01f;
+        scene.SetEntityTransform("floor_plate", plate);
+        plate.position[0] += 0.02f;
+        scene.SetEntityTransform("floor_plate", plate);
+        scene.SetEditGestureActive(false);
+        scene.Undo();
+        Check(!scene.CanUndo() && scene.CanRedo() && !scene.HasUnsavedChanges() &&
+                  scene.GetEditableTransform("floor_plate")->position == originalPosition,
+              "One undo must restore the position before the whole drag");
+        scene.Redo();
+        Check(scene.GetEditableTransform("floor_plate")->position == plate.position,
+              "Redo must restore the final position of the drag");
+        scene.Undo();
+
+        const auto copyName = scene.DuplicateEntity("gate_relay");
+        Check(!scene.CanRedo(), "A different edit must discard the abandoned redo branch");
+        const auto buttonOutput = [](const LevelInspection& level)
+        {
+            const auto found =
+                std::ranges::find_if(level.connections,
+                                     [&](const auto& link)
+                                     { return level.entities[link.source].name == "wall_button"; });
+            Check(found != level.connections.end(), "Expected the wall button output");
+            return static_cast<std::size_t>(found - level.connections.begin());
+        };
+        const auto checkLinks = [&](bool hasCopy, std::string_view target)
+        {
+            const auto level = scene.InspectLevel();
+            const auto copy = std::ranges::find(level.entities, copyName, &InspectionEntity::name);
+            const auto& output = level.connections[buttonOutput(level)];
+            Check((copy != level.entities.end()) == hasCopy &&
+                      level.entities[output.target].name == target && output.input == "trigger",
+                  "The undo or redo step did not restore the expected entities and I/O");
+            if (hasCopy)
+            {
+                const auto index = static_cast<std::size_t>(copy - level.entities.begin());
+                Check(std::ranges::any_of(level.connections,
+                                          [&](const auto& link)
+                                          {
+                                              return link.source == index &&
+                                                     level.entities[link.target].name ==
+                                                         "lift_gate" &&
+                                                     link.input == "toggle" &&
+                                                     link.delaySeconds == 0.5f;
+                                          }),
+                      "The restored relay copy must keep its output");
+            }
+        };
+        scene.SetConnection(buttonOutput(scene.InspectLevel()), copyName, "trigger", 0.0f);
+        checkLinks(true, copyName);
+        scene.Undo();
+        checkLinks(true, "gate_relay");
+        scene.Undo();
+        checkLinks(false, "gate_relay");
+        Check(!scene.CanUndo() && scene.CanRedo() && !scene.HasUnsavedChanges() &&
+                  !scene.NeedsEntityReload() && readDocument() == authored,
+              "Undoing both steps must leave the level and disk unchanged");
+        scene.Redo();
+        checkLinks(true, "gate_relay");
+        scene.Redo();
+        checkLinks(true, copyName);
+        Check(scene.CanUndo() && !scene.CanRedo() && scene.HasUnsavedChanges(),
+              "Redoing both steps must restore unsaved changes");
+
+        scene.SaveLevel();
+        auto expected = authored;
+        expected["entities"][2]["onUse"]["target"] = copyName;
+        expected["entities"][2]["onUse"]["delaySeconds"] = 0.0;
+        auto relay = expected["entities"][3];
+        relay["name"] = copyName;
+        expected["entities"].push_back(relay);
+        Check(readDocument() == expected && !scene.HasUnsavedChanges(),
+              "Save must write the reapplied copy and button link");
+        scene.Undo();
+        checkLinks(true, "gate_relay");
+        Check(scene.HasUnsavedChanges() && readDocument() == expected,
+              "Undo after save must change the draft and keep the written level");
+        scene.Redo();
+        checkLinks(true, copyName);
+        Check(!scene.HasUnsavedChanges(), "Redo to the saved state must clear the dirty flag");
+        Check(scene.Reload(systems, renderer) && !scene.CanUndo() && !scene.CanRedo(),
+              "Reload must open a fresh history");
+        checkLinks(true, copyName);
+
+        // Проверяем, что сохранённая кнопка передаёт команду восстановленной копии реле.
+        scene.Tick({.deltaSeconds = 0.4f, .camera = {.moveRight = 1}});
+        scene.Tick({.deltaSeconds = 0.9f, .camera = {.moveForward = 1}});
+        scene.Tick({.camera = {.usePressed = true}});
+        const auto ray = scene.GetDebugUseRay();
+        Check(ray && ray->result == DebugRayResult::Button, "Could not press the demo button");
+        const auto lift = [&]
+        { return scene.GetFrame({640, 480}).instances[door.firstInstance].transform.position[1]; };
+        scene.Tick({.deltaSeconds = 0.49f});
+        Check(lift() == door.closedPosition[1], "The restored relay opened the door too early");
+        scene.Tick({.deltaSeconds = 0.02f});
+        Check(lift() > door.closedPosition[1], "The restored relay failed to open the door");
+    }
+
     void TestTransformEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
     {
         const auto path = CopyDoorDemo(demo, dir);
@@ -1235,6 +1352,7 @@ int main(int argc, char** argv)
         TestEntityEditing(argv[1], directory / "entity-edit");
         TestEntityRenaming(argv[1], directory / "entity-rename");
         TestEntityDuplication(argv[1], directory / "entity-duplicate");
+        TestEditHistory(argv[1], directory / "edit-history");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",

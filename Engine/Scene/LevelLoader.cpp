@@ -713,18 +713,6 @@ namespace Eugenix
         }
     }
 
-    void SaveLevelEdits(const std::filesystem::path& path,
-                        const IFileSystem* files,
-                        LoadedLevel& level,
-                        std::span<const std::size_t> editedTransforms,
-                        std::span<const std::size_t> editedIoSources)
-    {
-        const auto document =
-            ApplyLevelEdits(ReadWholeFile(path, files), level, editedTransforms, editedIoSources);
-        WriteWholeFileAtomic(path, SerializeLevel(document), files);
-        AcceptLevelIoEdits(level, editedIoSources);
-    }
-
     namespace
     {
         void RequireAvailableEntityName(const OrderedJson& entities, std::string_view name)

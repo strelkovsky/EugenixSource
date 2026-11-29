@@ -12,6 +12,7 @@ namespace Eugenix
     inline constexpr char LevelEntityEditingVersion[] = "EugenixLevelEditing004";
     inline constexpr char LevelEntityRenamingVersion[] = "EugenixLevelEditing005";
     inline constexpr char LevelEntityDuplicationVersion[] = "EugenixLevelEditing006";
+    inline constexpr char LevelEditHistoryVersion[] = "EugenixLevelEditing007";
 
     enum class InspectionEntityKind
     {
@@ -152,5 +153,16 @@ namespace Eugenix
     public:
         // Возвращает уникальное имя созданной копии.
         [[nodiscard]] virtual std::string DuplicateEntity(std::string_view name) = 0;
+    };
+
+    class ILevelEditHistory : public ILevelEntityDuplication
+    {
+    public:
+        [[nodiscard]] virtual bool CanUndo() const noexcept = 0;
+        [[nodiscard]] virtual bool CanRedo() const noexcept = 0;
+        virtual void Undo() = 0;
+        virtual void Redo() = 0;
+        // Непрерывное перетаскивание поля записывается одним действием.
+        virtual void SetEditGestureActive(bool active) noexcept = 0;
     };
 } // namespace Eugenix

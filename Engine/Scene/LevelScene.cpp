@@ -14,6 +14,14 @@ namespace Eugenix
 {
     namespace
     {
+        constexpr std::size_t MaxEditHistory = 64;
+
+        bool SameTransform(const Transform& lhs, const Transform& rhs)
+        {
+            return lhs.position == rhs.position && lhs.scale == rhs.scale && lhs.yaw == rhs.yaw &&
+                   lhs.pitch == rhs.pitch;
+        }
+
         float DoorFraction(double progress)
         {
             return static_cast<float>(progress * progress * (3.0 - 2.0 * progress));
@@ -69,7 +77,11 @@ namespace Eugenix
     bool LevelScene::Initialize(SystemRegistry& systems)
     {
         files_ = systems.TryGet<IFileSystem>();
-        InitializeLevel(LoadLevel(path_, environmentOverride_, files_));
+        savedDocument_ =
+            std::make_shared<const std::vector<std::uint8_t>>(ReadWholeFile(path_, files_));
+        InitializeLevel(LoadLevelDocument(*savedDocument_, path_, environmentOverride_, files_));
+        undo_.reserve(MaxEditHistory);
+        redo_.reserve(MaxEditHistory);
         if (log_)
         {
             const auto label = path_.generic_u8string();
@@ -117,6 +129,10 @@ namespace Eugenix
         editedEntities_.clear();
         editedIoSources_.clear();
         entityDraft_.reset();
+        savedDocument_.reset();
+        undo_.clear();
+        redo_.clear();
+        SetEditGestureActive(false);
         files_ = nullptr;
         simulationSeconds_ = 0.0;
         level_ = {};
@@ -198,18 +214,24 @@ namespace Eugenix
 
     void LevelScene::SetEntityTransform(std::string_view name, Transform transform)
     {
-        if (entityDraft_)
-            return entityDraft_->scene->SetEntityTransform(name, transform);
-        const auto& entities = level_.entities;
+        auto& editor = EditingScene();
+        const auto& entities = editor.level_.entities;
         const auto entity = std::ranges::find(entities, name, &InspectionEntity::name);
         if (entity == entities.end() || !entity->transform)
             throw std::runtime_error("Entity has no editable transform");
-        const auto& previous = *entity->transform;
-        if (transform.position == previous.position && transform.scale == previous.scale &&
-            transform.yaw == previous.yaw && transform.pitch == previous.pitch)
+        if (SameTransform(transform, *entity->transform))
             return;
         const auto index = static_cast<std::size_t>(entity - entities.begin());
-        const auto* door = entity->kind == InspectionEntityKind::Door
+        auto before = PrepareEdit(true);
+        editor.ApplyEditorTransform(index, transform);
+        if (std::ranges::find(editor.editedEntities_, index) == editor.editedEntities_.end())
+            editor.editedEntities_.push_back(index);
+        CommitEdit(std::move(before));
+    }
+
+    void LevelScene::ApplyEditorTransform(std::size_t index, Transform transform)
+    {
+        const auto* door = level_.entities[index].kind == InspectionEntityKind::Door
                                ? &doors_[level_.placements[index].objectIndex]
                                : nullptr;
         const auto occupied = player_ ? std::optional{player_->GetBounds()} : std::nullopt;
@@ -220,8 +242,6 @@ namespace Eugenix
                                                        occupied ? &*occupied : nullptr);
         if (door && door->colliderIndex)
             colliders_[*door->colliderIndex] = *movingBounds;
-        if (std::ranges::find(editedEntities_, index) == editedEntities_.end())
-            editedEntities_.push_back(index);
     }
 
     std::pair<std::size_t, std::size_t> LevelScene::LocateConnection(std::size_t index) const
@@ -265,19 +285,20 @@ namespace Eugenix
                                    std::string_view input,
                                    float delaySeconds)
     {
-        if (entityDraft_)
-            return entityDraft_->scene->SetConnection(index, target, input, delaySeconds);
-        auto replacement = MakeOutput(target, input, delaySeconds);
-        const auto [source, slot] = LocateConnection(index);
-        auto& output = EntityOutputs(level_, source)[slot];
+        auto& editor = EditingScene();
+        auto replacement = editor.MakeOutput(target, input, delaySeconds);
+        const auto [source, slot] = editor.LocateConnection(index);
+        auto& output = EntityOutputs(editor.level_, source)[slot];
         if (output.target.entityIndex == replacement.target.entityIndex &&
             output.input == replacement.input && output.delaySeconds == replacement.delaySeconds)
             return;
 
+        auto before = PrepareEdit(true);
         // Поставленные в очередь команды уже содержат прежние цель и время.
         replacement.savedIndex = output.savedIndex;
         output = replacement;
-        MarkIoEdited(source);
+        editor.MarkIoEdited(source);
+        CommitEdit(std::move(before));
     }
 
     void LevelScene::AddConnection(std::size_t source,
@@ -285,22 +306,25 @@ namespace Eugenix
                                    std::string_view input,
                                    float delaySeconds)
     {
-        if (entityDraft_)
-            return entityDraft_->scene->AddConnection(source, target, input, delaySeconds);
-        if (!LevelOutputEvent(level_.entities.at(source).kind))
+        auto& editor = EditingScene();
+        if (!LevelOutputEvent(editor.level_.entities.at(source).kind))
             throw std::runtime_error("Entity has no I/O output event");
-        EntityOutputs(level_, source).push_back(MakeOutput(target, input, delaySeconds));
-        MarkIoEdited(source);
+        const auto output = editor.MakeOutput(target, input, delaySeconds);
+        auto before = PrepareEdit();
+        EntityOutputs(editor.level_, source).push_back(output);
+        editor.MarkIoEdited(source);
+        CommitEdit(std::move(before));
     }
 
     void LevelScene::RemoveConnection(std::size_t index)
     {
-        if (entityDraft_)
-            return entityDraft_->scene->RemoveConnection(index);
-        const auto [source, slot] = LocateConnection(index);
-        auto& outputs = EntityOutputs(level_, source);
+        auto& editor = EditingScene();
+        const auto [source, slot] = editor.LocateConnection(index);
+        auto before = PrepareEdit();
+        auto& outputs = EntityOutputs(editor.level_, source);
         outputs.erase(outputs.begin() + static_cast<std::ptrdiff_t>(slot));
-        MarkIoEdited(source);
+        editor.MarkIoEdited(source);
+        CommitEdit(std::move(before));
     }
 
     bool LevelScene::CanEditEntities() const noexcept
@@ -323,29 +347,178 @@ namespace Eugenix
         return *found;
     }
 
+    LevelScene& LevelScene::EditingScene() noexcept
+    {
+        return entityDraft_ ? *entityDraft_->scene : *this;
+    }
+
+    std::unique_ptr<LevelScene> LevelScene::LoadEditorScene(const Document& document) const
+    {
+        auto scene = std::make_unique<LevelScene>(path_, environmentOverride_);
+        scene->InitializeLevel(LoadLevelDocument(*document, path_, environmentOverride_, files_));
+        return scene;
+    }
+
+    LevelScene::EditState LevelScene::CaptureEditState()
+    {
+        auto& editor = EditingScene();
+        EditState state;
+        state.savedDocument = savedDocument_;
+        auto base = savedDocument_;
+        if (entityDraft_)
+        {
+            base = entityDraft_->document;
+            state.draftDocument = base;
+            state.draftDiskDocument = entityDraft_->diskDocument;
+            state.draftUnsaved = entityDraft_->unsaved;
+        }
+        state.editedEntities = editor.editedEntities_;
+        state.editedIoSources = editor.editedIoSources_;
+        const auto document =
+            ApplyLevelEdits(*base, editor.level_, state.editedEntities, state.editedIoSources);
+        state.authoredDocument =
+            std::make_shared<const std::vector<std::uint8_t>>(SerializeLevel(document));
+        state.transforms.reserve(editor.level_.entities.size());
+        state.outputs.resize(editor.level_.entities.size());
+        for (std::size_t i = 0; i < editor.level_.entities.size(); ++i)
+        {
+            const auto& entity = editor.level_.entities[i];
+            state.transforms.push_back(entity.transform);
+            if (LevelOutputEvent(entity.kind))
+                state.outputs[i] = EntityOutputs(editor.level_, i);
+        }
+        return state;
+    }
+
+    std::optional<LevelScene::EditState> LevelScene::PrepareEdit(bool groupable)
+    {
+        if (!groupable)
+            SetEditGestureActive(false);
+        if (editGestureRecorded_)
+            return std::nullopt;
+        return CaptureEditState();
+    }
+
+    void LevelScene::CommitEdit(std::optional<EditState> before)
+    {
+        redo_.clear();
+        if (!before)
+            return;
+        if (undo_.size() == MaxEditHistory)
+            undo_.erase(undo_.begin());
+        undo_.push_back(std::move(*before));
+        editGestureRecorded_ = editGestureActive_;
+    }
+
+    void LevelScene::SetEditGestureActive(bool active) noexcept
+    {
+        editGestureActive_ = active;
+        if (!active)
+            editGestureRecorded_ = false;
+    }
+
+    bool LevelScene::CanUndo() const noexcept
+    {
+        return !undo_.empty();
+    }
+
+    bool LevelScene::CanRedo() const noexcept
+    {
+        return !redo_.empty();
+    }
+
+    void LevelScene::Undo()
+    {
+        if (!CanUndo())
+            return;
+        SetEditGestureActive(false);
+        auto current = CaptureEditState();
+        RestoreEditState(undo_.back());
+        redo_.push_back(std::move(current));
+        undo_.pop_back();
+    }
+
+    void LevelScene::Redo()
+    {
+        if (!CanRedo())
+            return;
+        SetEditGestureActive(false);
+        auto current = CaptureEditState();
+        RestoreEditState(redo_.back());
+        undo_.push_back(std::move(current));
+        redo_.pop_back();
+    }
+
+    void LevelScene::ApplyEditTransforms(std::span<const std::optional<Transform>> transforms)
+    {
+        for (std::size_t i = 0; i < transforms.size(); ++i)
+        {
+            if (transforms[i] && !SameTransform(*transforms[i], *level_.entities[i].transform))
+                ApplyEditorTransform(i, *transforms[i]);
+        }
+    }
+
+    void LevelScene::RestoreEditState(EditState state)
+    {
+        if (state.savedDocument != savedDocument_)
+        {
+            // После сохранения прежние позиции строк I/O устаревают. Восстанавливаем JSON целиком.
+            auto replacement = LoadEditorScene(state.authoredDocument);
+            const bool unsaved = *state.authoredDocument != *savedDocument_;
+            entityDraft_.emplace(EntityDraft{std::move(replacement),
+                                             std::move(state.authoredDocument),
+                                             savedDocument_,
+                                             unsaved});
+            return;
+        }
+
+        std::unique_ptr<LevelScene> replacement;
+        auto* editor = this;
+        if (state.draftDocument)
+        {
+            if (!entityDraft_ || state.draftDocument != entityDraft_->document)
+                replacement = LoadEditorScene(state.draftDocument);
+            editor = replacement ? replacement.get() : entityDraft_->scene.get();
+        }
+        state.editedEntities.reserve(editor->level_.entities.size());
+        state.editedIoSources.reserve(editor->level_.entities.size());
+        editor->ApplyEditTransforms(state.transforms);
+        for (std::size_t i = 0; i < state.outputs.size(); ++i)
+            if (LevelOutputEvent(editor->level_.entities[i].kind))
+                EntityOutputs(editor->level_, i) = std::move(state.outputs[i]);
+        editor->editedEntities_ = std::move(state.editedEntities);
+        editor->editedIoSources_ = std::move(state.editedIoSources);
+
+        if (replacement)
+            entityDraft_.emplace(EntityDraft{std::move(replacement),
+                                             std::move(state.draftDocument),
+                                             std::move(state.draftDiskDocument),
+                                             state.draftUnsaved});
+        else if (state.draftDocument)
+            entityDraft_->unsaved = state.draftUnsaved;
+        else
+            entityDraft_.reset();
+    }
+
     template <typename Edit> void LevelScene::StageEntityChange(Edit edit)
     {
         auto diskDocument =
-            entityDraft_ ? std::vector<std::uint8_t>{} : ReadWholeFile(path_, files_);
-        auto& editor = entityDraft_ ? *entityDraft_->scene : *this;
+            entityDraft_
+                ? entityDraft_->diskDocument
+                : std::make_shared<const std::vector<std::uint8_t>>(ReadWholeFile(path_, files_));
+        auto& editor = EditingScene();
         const auto& base = entityDraft_ ? entityDraft_->document : diskDocument;
         auto document =
-            ApplyLevelEdits(base, editor.level_, editor.editedEntities_, editor.editedIoSources_);
+            ApplyLevelEdits(*base, editor.level_, editor.editedEntities_, editor.editedIoSources_);
         edit(document);
 
         // Проверяем весь черновик загрузчиком. Игровая сцена переключится при reload.
-        auto data = SerializeLevel(document);
-        auto replacement = std::make_unique<LevelScene>(path_, environmentOverride_);
-        replacement->InitializeLevel(LoadLevelDocument(data, path_, environmentOverride_, files_));
-        if (entityDraft_)
-        {
-            entityDraft_->scene = std::move(replacement);
-            entityDraft_->document = std::move(data);
-            entityDraft_->unsaved = true;
-        }
-        else
-            entityDraft_.emplace(
-                EntityDraft{std::move(replacement), std::move(data), std::move(diskDocument)});
+        auto data = std::make_shared<const std::vector<std::uint8_t>>(SerializeLevel(document));
+        auto replacement = LoadEditorScene(data);
+        auto before = PrepareEdit();
+        entityDraft_.emplace(
+            EntityDraft{std::move(replacement), std::move(data), std::move(diskDocument)});
+        CommitEdit(std::move(before));
     }
 
     void LevelScene::AddEntity(const LevelEntityCreation& creation)
@@ -387,28 +560,32 @@ namespace Eugenix
     {
         if (!HasUnsavedChanges())
             return;
+        const auto diskDocument = ReadWholeFile(path_, files_);
+        if (entityDraft_ && diskDocument != *entityDraft_->diskDocument)
+            throw std::runtime_error("Level changed on disk. Reload before editing entities");
+        auto& editor = EditingScene();
+        const auto& base = entityDraft_ ? *entityDraft_->document : diskDocument;
+        const auto document =
+            ApplyLevelEdits(base, editor.level_, editor.editedEntities_, editor.editedIoSources_);
+        auto data = std::make_shared<const std::vector<std::uint8_t>>(SerializeLevel(document));
+        WriteWholeFileAtomic(path_, *data, files_);
+        // Старые снимки не содержат внешних правок, объединённых при сохранении.
+        if (diskDocument != *savedDocument_)
+        {
+            undo_.clear();
+            redo_.clear();
+        }
+        savedDocument_ = data;
         if (entityDraft_)
         {
-            auto& draft = *entityDraft_;
-            auto& editor = *draft.scene;
-            const auto document = ApplyLevelEdits(
-                draft.document, editor.level_, editor.editedEntities_, editor.editedIoSources_);
-            auto data = SerializeLevel(document);
-            auto diskDocument = data;
-            if (ReadWholeFile(path_, files_) != draft.diskDocument)
-                throw std::runtime_error("Level changed on disk. Reload before editing entities");
-            WriteWholeFileAtomic(path_, data, files_);
-            draft.document = std::move(data);
-            draft.diskDocument = std::move(diskDocument);
-            draft.unsaved = false;
-            AcceptLevelIoEdits(editor.level_, editor.editedIoSources_);
-            editor.editedEntities_.clear();
-            editor.editedIoSources_.clear();
-            return;
+            entityDraft_->document = data;
+            entityDraft_->diskDocument = std::move(data);
+            entityDraft_->unsaved = false;
         }
-        SaveLevelEdits(path_, files_, level_, editedEntities_, editedIoSources_);
-        editedEntities_.clear();
-        editedIoSources_.clear();
+        AcceptLevelIoEdits(editor.level_, editor.editedIoSources_);
+        editor.editedEntities_.clear();
+        editor.editedIoSources_.clear();
+        SetEditGestureActive(false);
     }
 
     void LevelScene::CheckTriggers(const std::array<float, 3>& position,

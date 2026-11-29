@@ -60,14 +60,21 @@ namespace
         auto* entityEditor = game.GetLevelEntityEditing();
         auto* entityRenamer = game.GetLevelEntityRenaming();
         auto* entityDuplicator = game.GetLevelEntityDuplication();
+        auto* history = game.GetLevelEditHistory();
         if (!inspection || !editor || !ioEditor || !ioStructure || !entityEditor ||
-            !entityRenamer || !entityDuplicator || editor != ioEditor || ioEditor != ioStructure ||
-            ioStructure != entityEditor || entityEditor != entityRenamer ||
-            entityRenamer != entityDuplicator)
+            !entityRenamer || !entityDuplicator || !history || editor != ioEditor ||
+            ioEditor != ioStructure || ioStructure != entityEditor ||
+            entityEditor != entityRenamer || entityRenamer != entityDuplicator ||
+            entityDuplicator != history)
             throw std::runtime_error(
                 "Game module did not expose compatible level editing interfaces");
-        auto& tools = systems.Register<Eugenix::ImGuiTools, Eugenix::ImGuiTools>(
-            inspection, editor, ioStructure, entityEditor, entityRenamer, entityDuplicator);
+        auto& tools = systems.Register<Eugenix::ImGuiTools, Eugenix::ImGuiTools>(inspection,
+                                                                                 editor,
+                                                                                 ioStructure,
+                                                                                 entityEditor,
+                                                                                 entityRenamer,
+                                                                                 entityDuplicator,
+                                                                                 history);
         systems.DependsOn<Eugenix::ImGuiTools, Eugenix::IPlatform, Eugenix::IScene>();
         systems.UsesIfPresent<Eugenix::ImGuiTools, Eugenix::DebugConsole>();
         systems.DependsOn<Eugenix::IInputSystem, Eugenix::IPlatform>();

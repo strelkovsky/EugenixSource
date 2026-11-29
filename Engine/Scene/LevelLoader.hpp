@@ -113,9 +113,4 @@ namespace Eugenix
                          Transform transform,
                          float doorFraction = 0.0f,
                          const AxisAlignedBox* playerBounds = nullptr);
-    void SaveLevelEdits(const std::filesystem::path& path,
-                        const IFileSystem* files,
-                        LoadedLevel& level,
-                        std::span<const std::size_t> editedTransforms,
-                        std::span<const std::size_t> editedIoSources);
 } // namespace Eugenix

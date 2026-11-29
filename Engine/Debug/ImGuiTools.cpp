@@ -47,10 +47,11 @@ namespace Eugenix
                            ILevelIoStructureEditing* ioEditor,
                            ILevelEntityEditing* entityEditor,
                            ILevelEntityRenaming* entityRenamer,
-                           ILevelEntityDuplication* entityDuplicator) noexcept
+                           ILevelEntityDuplication* entityDuplicator,
+                           ILevelEditHistory* history) noexcept
         : level_(level ? level : entityEditor), editor_(editor ? editor : entityEditor),
           ioEditor_(ioEditor ? ioEditor : entityEditor), entityEditor_(entityEditor),
-          entityRenamer_(entityRenamer), entityDuplicator_(entityDuplicator)
+          entityRenamer_(entityRenamer), entityDuplicator_(entityDuplicator), history_(history)
     {
     }
 
@@ -163,8 +164,11 @@ namespace Eugenix
         ImGui::SetCurrentContext(context_);
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
+        editGestureSeen_ = false;
         if (inspectorOpen_)
             DrawInspector();
+        if (history_ && !editGestureSeen_)
+            history_->SetEditGestureActive(false);
         if (console_ && console_->IsOpen())
             DrawConsole();
         ImGui::Render();
@@ -559,6 +563,8 @@ namespace Eugenix
                              "%.3f",
                              ImGuiSliderFlags_AlwaysClamp))
             changed = true;
+        if (index)
+            TrackEditGesture();
         bool add = false;
         bool remove = false;
         if (index)
@@ -617,6 +623,8 @@ namespace Eugenix
                 Log(LogLevel::Error, "Editor", editorStatus_);
             }
         }
+        if (history_)
+            DrawHistoryControls();
         if (editor_->HasUnsavedChanges())
         {
             ImGui::SameLine();
@@ -624,6 +632,58 @@ namespace Eugenix
         }
         if (!editorStatus_.empty())
             ImGui::TextWrapped("%s", editorStatus_.c_str());
+    }
+
+    void ImGuiTools::DrawHistoryControls()
+    {
+        const bool canUndo = history_->CanUndo();
+        const bool canRedo = history_->CanRedo();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!canUndo);
+        const bool undo = ImGui::Button("Undo");
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!canRedo);
+        const bool redo = ImGui::Button("Redo");
+        ImGui::EndDisabled();
+
+        // Поля ввода сохраняют собственную историю текста и сочетания клавиш.
+        const bool shortcuts =
+            !ImGui::IsAnyItemActive() &&
+            !ImGui::IsPopupOpen(nullptr,
+                                ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+        const bool undoKey = shortcuts && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z);
+        const bool redoKey =
+            shortcuts && (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y) ||
+                          ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z));
+        const bool undoRequested = canUndo && (undo || undoKey);
+        const bool redoRequested = canRedo && (redo || redoKey);
+        if (!undoRequested && !redoRequested)
+            return;
+        try
+        {
+            if (undoRequested)
+                history_->Undo();
+            else
+                history_->Redo();
+            editorStatus_.clear();
+        }
+        catch (const std::exception& error)
+        {
+            editorStatus_ = error.what();
+            Log(LogLevel::Error, "Editor", editorStatus_);
+        }
+    }
+
+    void ImGuiTools::TrackEditGesture() noexcept
+    {
+        if (history_ && ImGui::IsItemActive())
+        {
+            if (ImGui::IsItemActivated())
+                history_->SetEditGestureActive(false);
+            editGestureSeen_ = true;
+            history_->SetEditGestureActive(true);
+        }
     }
 
     void ImGuiTools::DrawTransform(const InspectionEntity& entity)
@@ -643,14 +703,19 @@ namespace Eugenix
             std::array<float, 2> rotation{transform.yaw * degrees, transform.pitch * degrees};
             ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.60f);
             bool changed = ImGui::DragFloat3("Position", transform.position.data(), 0.01f);
+            TrackEditGesture();
             if (ImGui::DragFloat2("Yaw / pitch (deg)", rotation.data(), 0.5f))
             {
                 transform.yaw = rotation[0] / degrees;
                 transform.pitch = rotation[1] / degrees;
                 changed = true;
             }
+            TrackEditGesture();
             if (entity.kind != InspectionEntityKind::Spawn)
+            {
                 changed |= ImGui::DragFloat3("Scale", transform.scale.data(), 0.01f);
+                TrackEditGesture();
+            }
             ImGui::PopItemWidth();
             if (changed)
             {

@@ -6,7 +6,7 @@
 
 namespace Eugenix
 {
-    class LevelScene final : public IScene, public ILevelEntityDuplication
+    class LevelScene final : public IScene, public ILevelEditHistory
     {
     public:
         explicit LevelScene(std::filesystem::path path,
@@ -40,6 +40,11 @@ namespace Eugenix
         void RemoveEntity(std::string_view name) override;
         void RenameEntity(std::string_view name, std::string_view newName) override;
         [[nodiscard]] std::string DuplicateEntity(std::string_view name) override;
+        [[nodiscard]] bool CanUndo() const noexcept override;
+        [[nodiscard]] bool CanRedo() const noexcept override;
+        void Undo() override;
+        void Redo() override;
+        void SetEditGestureActive(bool active) noexcept override;
         [[nodiscard]] bool HasUnsavedChanges() const noexcept override;
         void SaveLevel() override;
         // Команда по имени поступает в очередь ближайшего тика.
@@ -60,15 +65,38 @@ namespace Eugenix
             LevelInput input;
         };
 
+        using Document = std::shared_ptr<const std::vector<std::uint8_t>>;
+
         struct EntityDraft
         {
             std::unique_ptr<LevelScene> scene;
-            std::vector<std::uint8_t> document;
-            std::vector<std::uint8_t> diskDocument;
+            Document document;
+            Document diskDocument;
             bool unsaved = true;
         };
 
+        struct EditState
+        {
+            Document savedDocument;
+            Document authoredDocument;
+            Document draftDocument;
+            Document draftDiskDocument;
+            bool draftUnsaved = false;
+            std::vector<std::optional<Transform>> transforms;
+            std::vector<std::vector<LevelOutput>> outputs;
+            std::vector<std::size_t> editedEntities;
+            std::vector<std::size_t> editedIoSources;
+        };
+
         void InitializeLevel(LoadedLevel level);
+        [[nodiscard]] LevelScene& EditingScene() noexcept;
+        [[nodiscard]] std::unique_ptr<LevelScene> LoadEditorScene(const Document& document) const;
+        [[nodiscard]] EditState CaptureEditState();
+        [[nodiscard]] std::optional<EditState> PrepareEdit(bool groupable = false);
+        void CommitEdit(std::optional<EditState> before);
+        void RestoreEditState(EditState state);
+        void ApplyEditTransforms(std::span<const std::optional<Transform>> transforms);
+        void ApplyEditorTransform(std::size_t index, Transform transform);
         [[nodiscard]] const InspectionEntity& EditableEntity(std::string_view name) const;
         template <typename Edit> void StageEntityChange(Edit edit);
         void CheckTriggers(const std::array<float, 3>& position,
@@ -88,9 +116,14 @@ namespace Eugenix
         LogFunction log_;
         const IFileSystem* files_ = nullptr;
         LoadedLevel level_;
+        Document savedDocument_;
         std::optional<EntityDraft> entityDraft_;
         std::vector<std::size_t> editedEntities_;
         std::vector<std::size_t> editedIoSources_;
+        std::vector<EditState> undo_;
+        std::vector<EditState> redo_;
+        bool editGestureActive_ = false;
+        bool editGestureRecorded_ = false;
         SceneCameraController camera_;
         std::vector<DoorState> doors_;
         std::vector<AxisAlignedBox> colliders_;
