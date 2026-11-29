@@ -13,6 +13,7 @@ namespace Eugenix
                              public ILevelViewport,
                              public ILevelEntityClasses,
                              public ILevelOutputEditing,
+                             public ILevelParameterizedIo,
                              public ILevelSession,
                              public ILevelTransition
     {
@@ -77,7 +78,22 @@ namespace Eugenix
         void SetEntityProperties(std::string_view name,
                                  std::span<const std::string> properties) override;
         // Команда по имени поступает в очередь ближайшего тика.
-        bool SendInput(std::string_view target, std::string_view input);
+        bool
+        SendInput(std::string_view target, std::string_view input, std::string_view parameter = {});
+        [[nodiscard]] std::vector<std::string> GetConnectionParameters() const override;
+        [[nodiscard]] std::vector<std::string>
+        GetAnimationClips(std::string_view target) const override;
+        void SetParameterizedConnection(std::size_t index,
+                                        std::string_view target,
+                                        std::string_view input,
+                                        float delaySeconds,
+                                        std::string_view parameter) override;
+        void AddParameterizedConnection(std::size_t source,
+                                        std::string_view event,
+                                        std::string_view target,
+                                        std::string_view input,
+                                        float delaySeconds,
+                                        std::string_view parameter) override;
         void AddOutputConnection(std::size_t source,
                                  std::string_view event,
                                  std::string_view target,
@@ -99,12 +115,24 @@ namespace Eugenix
         {
             LevelTarget target;
             std::string_view input;
+            std::string parameter;
         };
 
         struct DoorPose
         {
             std::array<float, 3> position;
             std::optional<AxisAlignedBox> bounds;
+        };
+
+        struct AnimationPlayback
+        {
+            bool playing = false;
+            std::optional<std::size_t> clip;
+            double startedAt = 0;
+            double stoppedAt = 0;
+            std::optional<double> nextEvent;
+            std::optional<float> sampledAt;
+            std::vector<std::vector<MeshVertex>> vertices;
         };
 
         using Document = std::shared_ptr<const std::vector<std::uint8_t>>;
@@ -140,6 +168,7 @@ namespace Eugenix
                           IRenderer& renderer);
         void InstallLevel(LevelScene&& replacement, IRenderer& renderer);
         void BuildMeshBounds();
+        [[nodiscard]] AxisAlignedBox GetInstanceBounds(const RenderInstance& instance) const;
         [[nodiscard]] const AxisAlignedBox* InteractionBounds(std::size_t entity) const;
         [[nodiscard]] bool IsInInspector(const InspectionEntity& entity) const;
         [[nodiscard]] LevelScene& EditingScene() noexcept;
@@ -158,14 +187,25 @@ namespace Eugenix
         void UseButton(double at);
         void EmitOutputs(std::span<const LevelOutput> outputs, double at);
         void DispatchInputs(double until);
+        void ControlAnimation(std::size_t index,
+                              AnimationCommand command,
+                              std::string_view parameter,
+                              double at);
+        [[nodiscard]] std::optional<std::size_t> CurrentClip(std::size_t index) const;
+        [[nodiscard]] double AnimationTime(std::size_t index, double now) const;
+        [[nodiscard]] std::optional<std::size_t> NextAnimationEvent(double until) const;
+        void EmitAnimationEvent(std::size_t index);
+        void UpdateAnimationPoses(double now);
         void UpdateDoor(std::size_t index, double until);
         [[nodiscard]] DoorPose GetDoorPose(std::size_t index, double progress) const;
         void ApplyDoorPose(std::size_t index, const DoorPose& pose);
         void SetDoorMotor(std::size_t index, bool playing);
         [[nodiscard]] std::pair<LevelEventAddress, std::size_t>
         LocateConnection(std::size_t index) const;
-        [[nodiscard]] LevelOutput
-        MakeOutput(std::string_view target, std::string_view input, float delaySeconds) const;
+        [[nodiscard]] LevelOutput MakeOutput(std::string_view target,
+                                             std::string_view input,
+                                             float delaySeconds,
+                                             std::string_view parameter = {}) const;
         void MarkIoEdited(LevelEventAddress source);
 
         std::filesystem::path path_;
@@ -186,6 +226,7 @@ namespace Eugenix
         bool editGestureRecorded_ = false;
         SceneCameraController camera_;
         std::vector<DoorState> doors_;
+        std::vector<AnimationPlayback> animations_;
         CollisionWorld collision_;
         std::optional<CharacterMovement> player_;
         std::optional<ColliderId> playerCollider_;

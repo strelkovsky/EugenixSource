@@ -1665,7 +1665,8 @@ namespace
         }
         std::shared_ptr<const AudioClip> LoadClip(const std::filesystem::path& path) const override
         {
-            Check(path.filename() == "test.wav" || path.filename() == "door_motor.wav",
+            Check(path.filename() == "test.wav" || path.filename() == "door_motor.wav" ||
+                      path.filename() == "button_click.wav",
                   "Expected the registered WAV path");
             return std::make_shared<const AudioClip>(AudioClip{{0.5f}});
         }
@@ -1697,6 +1698,96 @@ namespace
         SpatialMixer mixer;
         std::array<std::size_t, 2> commandCounts{};
     };
+
+    void TestAnimationDemo(const std::filesystem::path& path, const std::filesystem::path& save)
+    {
+        EntityClassRegistry classes;
+        RegisterGameEntityClasses(classes);
+        SystemRegistry systems;
+        auto& audio = static_cast<TestAudio&>(systems.Register<IAudioSystem, TestAudio>());
+        auto& scene = static_cast<LevelScene&>(
+            systems.Register<IScene, LevelScene>(path, std::filesystem::path{}, nullptr, &classes));
+        systems.DependsOn<IScene, IAudioSystem>();
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize(), "Could not initialize the animation demo");
+        const auto arm = [&]
+        {
+            const auto frame = scene.GetFrame({640, 480});
+            const auto instance = std::ranges::find_if(
+                frame.instances, [](const auto& item) { return !item.deformedVertices.empty(); });
+            Check(instance != frame.instances.end(), "Demo does not contain a skinned mesh");
+            return instance->deformedVertices[instance->deformedVertices.size() / 2];
+        };
+        const auto initial = arm();
+        const auto press = [&] { scene.Tick({.camera = {.usePressed = true}}); };
+        const auto advance = [&](float seconds) { scene.Tick({.deltaSeconds = seconds}); };
+        press();
+        Check(scene.GetDebugUseRay() && scene.GetDebugUseRay()->result == DebugRayResult::Button,
+              "The animation demo button is outside the use ray");
+        advance(0.3f);
+        const auto opening = arm();
+        Check(opening.position != initial.position && opening.normal != initial.normal &&
+                  !audio.IsPlaying(0) && audio.commandCounts[0] == 0,
+              "Skin did not deform before the event or the click was premature");
+        press();
+        advance(0.11f);
+        Check(audio.commandCounts[0] == 0, "Opening sounded before 0.42 seconds");
+        advance(0.02f);
+        Check(audio.IsPlaying(0) && audio.commandCounts[0] == 1,
+              "Opening did not play the click at its marker");
+        advance(1.0f);
+        const auto opened = arm();
+        Check(opened.position != initial.position && audio.commandCounts[0] == 1,
+              "Opening did not reach its end pose or replayed the marker");
+
+        press();
+        advance(0.3f);
+        const auto closing = arm();
+        Check(closing.position != opened.position && closing.position != initial.position &&
+                  scene.SaveSession(save),
+              "Second press did not start the closing animation");
+        advance(0.29f);
+        Check(audio.commandCounts[0] == 1, "Closing sounded before 0.60 seconds");
+        advance(0.02f);
+        Check(audio.commandCounts[0] == 2, "Closing did not play the click at its marker");
+        advance(1.0f);
+        Check(arm().position == initial.position && audio.commandCounts[0] == 2,
+              "Closing did not return to its rest pose or replayed the marker");
+
+        scene.LoadSession(save, systems, renderer);
+        Check(arm().position == closing.position && audio.commandCounts[0] == 0,
+              "The clip pose or marker was not restored from the save");
+        advance(0.31f);
+        Check(audio.commandCounts[0] == 1, "The restored marker did not fire exactly once");
+
+        Check(!scene.SendInput("mechanism", "SetAnimation", "Unknown") &&
+                  !scene.SendInput("mechanism", "SetAnimation") &&
+                  scene.SendInput("mechanism", "SetAnimation", "Unlatch"),
+              "SetAnimation did not validate and accept a clip name");
+        advance(0.2f);
+        const auto stopped = arm();
+        Check(scene.SendInput("mechanism", "StopAnimation"), "Cannot stop the clip through I/O");
+        advance(1.5f);
+        Check(arm().position == stopped.position && audio.commandCounts[0] == 1,
+              "StopAnimation did not freeze the pose and cancel its pending marker");
+
+        const auto inspection = scene.InspectLevel();
+        const auto edge = std::ranges::find(
+            inspection.connections, "ToggleAnimation", &InspectionConnection::input);
+        Check(edge != inspection.connections.end(), "Cannot find the toggle connection");
+        const auto index = static_cast<std::size_t>(edge - inspection.connections.begin());
+        scene.SetParameterizedConnection(index, "mechanism", "SetAnimation", 0.2f, "Unlatch");
+        press();
+        scene.SetParameterizedConnection(index, "mechanism", "SetAnimation", 0.2f, "Latch");
+        Check(scene.GetConnectionParameters().at(index) == "Latch" && scene.SaveSession(save),
+              "Could not save the delayed parameterized input");
+        scene.LoadSession(save, systems, renderer);
+        advance(0.19f);
+        Check(arm().position == stopped.position, "The restored parameterized input ran too early");
+        advance(0.9f);
+        Check(arm().position == opened.position && audio.commandCounts[0] == 1,
+              "The saved command did not retain its original clip name");
+    }
 
     void TestDoorEvents(const std::filesystem::path& demo, const std::filesystem::path& dir)
     {
@@ -1928,6 +2019,11 @@ int main(int argc, char** argv)
 {
     try
     {
+        if (argc == 4 && std::string_view(argv[1]) == "--animation")
+        {
+            TestAnimationDemo(argv[2], argv[3]);
+            return 0;
+        }
         Check(argc == 3, "Expected a demo level and a fixture directory");
         if (std::string_view(argv[1]) == "--movement")
         {

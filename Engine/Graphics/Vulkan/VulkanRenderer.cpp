@@ -925,8 +925,27 @@ namespace Eugenix
         WriteUniform(*resources.exposureUniform, exposure);
 
         for (std::size_t i = 0; i < scene.instances.size(); ++i)
-            WriteUniform(*resources.objects[i].uniforms,
-                         MakeSceneUniforms(scene.instances[i], scene));
+        {
+            const auto& instance = scene.instances[i];
+            auto& object = resources.objects[i];
+            WriteUniform(*object.uniforms, MakeSceneUniforms(instance, scene));
+            if (instance.deformedVertices.empty())
+                continue;
+            const auto bytes = std::as_bytes(instance.deformedVertices);
+            if (bytes.size() !=
+                sceneResources_.meshes[instance.mesh].vertices.buffer->GetDesc().size)
+                throw std::invalid_argument("Deformed vertex count does not match its mesh");
+            auto& buffer = object.deformedVertices;
+            // Буфер принадлежит завершённому слоту кадра. Все проходы читают одну и ту же позу.
+            if (!buffer || buffer->GetDesc().size < bytes.size())
+                buffer = context_.device->CreateBuffer({bytes.size(),
+                                                        RHI::BufferUsage::Vertex,
+                                                        RHI::MemoryUsage::CPUToGPU,
+                                                        "Skinned vertices"});
+            std::memcpy(buffer->Map(), bytes.data(), bytes.size());
+            buffer->Flush(0, bytes.size());
+            buffer->Unmap();
+        }
 
         const bool showLightMarker = scene.pointLight.intensity > 0.0f;
         if (showLightMarker)
@@ -992,7 +1011,10 @@ namespace Eugenix
             {
                 const auto& instance = scene.instances[i];
                 const auto& mesh = sceneResources_.meshes[instance.mesh];
-                commands.BindVertexBuffer(0, *mesh.vertices.buffer);
+                const auto& vertices = instance.deformedVertices.empty()
+                                           ? mesh.vertices.buffer
+                                           : resources.objects[i].deformedVertices;
+                commands.BindVertexBuffer(0, *vertices);
                 commands.BindIndexBuffer(*mesh.indices.buffer, RHI::IndexType::UInt32);
                 if (shaded)
                     commands.BindResourceSet(

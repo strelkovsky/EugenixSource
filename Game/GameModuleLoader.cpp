@@ -116,6 +116,14 @@ namespace Eugenix
         return status == static_cast<int>(InterfaceResult::Ok) ? editor : nullptr;
     }
 
+    ILevelParameterizedIo* GameModuleLoader::GetParameterizedIo() const noexcept
+    {
+        int status = static_cast<int>(InterfaceResult::Unsupported);
+        auto* editor =
+            static_cast<ILevelParameterizedIo*>(factory_(ParameterizedIoVersion, &status));
+        return status == static_cast<int>(InterfaceResult::Ok) ? editor : nullptr;
+    }
+
     ILevelTransition* GameModuleLoader::GetLevelTransition() const noexcept
     {
         int status = static_cast<int>(InterfaceResult::Unsupported);

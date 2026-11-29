@@ -17,6 +17,7 @@ namespace Eugenix
                                  public ILevelViewport,
                                  public ILevelEntityClasses,
                                  public ILevelOutputEditing,
+                                 public ILevelParameterizedIo,
                                  public ILevelSession,
                                  public ILevelTransition
         {
@@ -200,6 +201,45 @@ namespace Eugenix
                     throw std::runtime_error("I/O editing requires a level file");
             }
 
+            std::vector<std::string> GetConnectionParameters() const override
+            {
+                const auto* level = Editor();
+                return level ? level->GetConnectionParameters() : std::vector<std::string>{};
+            }
+
+            std::vector<std::string> GetAnimationClips(std::string_view target) const override
+            {
+                const auto* level = Editor();
+                return level ? level->GetAnimationClips(target) : std::vector<std::string>{};
+            }
+
+            void SetParameterizedConnection(std::size_t index,
+                                            std::string_view target,
+                                            std::string_view input,
+                                            float delaySeconds,
+                                            std::string_view parameter) override
+            {
+                if (auto* level = Editor())
+                    level->SetParameterizedConnection(
+                        index, target, input, delaySeconds, parameter);
+                else
+                    throw std::runtime_error("I/O editing requires a level file");
+            }
+
+            void AddParameterizedConnection(std::size_t source,
+                                            std::string_view event,
+                                            std::string_view target,
+                                            std::string_view input,
+                                            float delaySeconds,
+                                            std::string_view parameter) override
+            {
+                if (auto* level = Editor())
+                    level->AddParameterizedConnection(
+                        source, event, target, input, delaySeconds, parameter);
+                else
+                    throw std::runtime_error("I/O editing requires a level file");
+            }
+
             void RemoveConnection(std::size_t index) override
             {
                 if (auto* level = Editor())
@@ -353,12 +393,13 @@ namespace Eugenix
         const bool viewport = name && std::strcmp(name, LevelViewportVersion) == 0;
         const bool entityClasses = name && std::strcmp(name, LevelEntityClassesVersion) == 0;
         const bool outputEditing = name && std::strcmp(name, LevelOutputEditingVersion) == 0;
+        const bool parameterizedIo = name && std::strcmp(name, ParameterizedIoVersion) == 0;
         const bool transition = name && std::strcmp(name, LevelTransitionVersion) == 0;
         const bool session = name && std::strcmp(name, LevelSessionVersion) == 0;
         const bool supported = game || inspection || editing || ioEditing || ioStructureEditing ||
                                entityEditing || entityRenaming || entityDuplication ||
                                editHistory || viewport || entityClasses || outputEditing ||
-                               transition || session;
+                               parameterizedIo || transition || session;
         if (returnCode)
             *returnCode =
                 static_cast<int>(supported ? InterfaceResult::Ok : InterfaceResult::Unsupported);
@@ -375,6 +416,8 @@ namespace Eugenix
             return static_cast<ILevelEntityClasses*>(&module);
         if (outputEditing)
             return static_cast<ILevelOutputEditing*>(&module);
+        if (parameterizedIo)
+            return static_cast<ILevelParameterizedIo*>(&module);
         if (transition)
             return static_cast<ILevelTransition*>(&module);
         if (session)

@@ -163,6 +163,11 @@ namespace Eugenix
         outputEditor_ = editor;
     }
 
+    void ImGuiTools::SetParameterizedIo(ILevelParameterizedIo* editor) noexcept
+    {
+        parameterizedIo_ = editor;
+    }
+
     std::optional<DebugBox> ImGuiTools::GetSelectionBounds() const
     {
         return inspectorOpen_ && viewport_ && !selected_.empty()
@@ -621,6 +626,8 @@ namespace Eugenix
         if (editable)
             ImGui::TableSetupColumn("##edit", ImGuiTableColumnFlags_WidthFixed, 42.0f);
         ImGui::TableHeadersRow();
+        const auto parameters = parameterizedIo_ ? parameterizedIo_->GetConnectionParameters()
+                                                 : std::vector<std::string>{};
         bool any = false;
         for (std::size_t i = 0; i < level.connections.size(); ++i)
         {
@@ -637,7 +644,12 @@ namespace Eugenix
             if (ImGui::SmallButton(name.c_str()))
                 selected_ = name;
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(edge.input.c_str());
+            const auto parameter =
+                i < parameters.size() ? std::string_view{parameters[i]} : std::string_view{};
+            if (parameter.empty())
+                ImGui::TextUnformatted(edge.input.c_str());
+            else
+                ImGui::Text("%s (%s)", edge.input.c_str(), parameters[i].c_str());
             ImGui::TableNextColumn();
             ImGui::Text("%.3g s", edge.delaySeconds);
             if (editable)
@@ -645,7 +657,7 @@ namespace Eugenix
                 ImGui::TableNextColumn();
                 if (ImGui::SmallButton("Edit"))
                     ImGui::OpenPopup("io-link");
-                DrawLinkEditor(level, entity, i);
+                DrawLinkEditor(level, entity, i, {}, parameter);
             }
             ImGui::PopID();
         }
@@ -679,7 +691,8 @@ namespace Eugenix
     void ImGuiTools::DrawLinkEditor(const LevelInspection& level,
                                     std::size_t source,
                                     std::optional<std::size_t> index,
-                                    std::span<const std::string_view> events)
+                                    std::span<const std::string_view> events,
+                                    std::string_view parameter)
     {
         if (!ImGui::BeginPopup(index ? "io-link" : "add-io-link"))
             return;
@@ -688,9 +701,10 @@ namespace Eugenix
         if (index)
         {
             const auto& edge = level.connections[*index];
-            draft = {edge.target, edge.input, edge.delaySeconds, edge.output};
+            draft = {
+                edge.target, edge.input, edge.delaySeconds, edge.output, std::string(parameter)};
         }
-        auto& [target, input, delay, event] = draft;
+        auto& [target, input, delay, event, argument] = draft;
         if (target >= level.entities.size() || InputNames(level.entities[target]).empty())
         {
             ImGui::CloseCurrentPopup();
@@ -749,6 +763,29 @@ namespace Eugenix
             ImGui::EndCombo();
         }
 
+        if (parameterizedIo_ && input == "SetAnimation")
+        {
+            const auto clips = parameterizedIo_->GetAnimationClips(level.entities[target].name);
+            if (!clips.empty() && std::ranges::find(clips, argument) == clips.end())
+            {
+                argument = clips.front();
+                changed = true;
+            }
+            ImGui::SetNextItemWidth(200.0f);
+            if (ImGui::BeginCombo("Clip", argument.c_str()))
+            {
+                for (const auto& name : clips)
+                    if (ImGui::Selectable(name.c_str(), argument == name))
+                    {
+                        argument = name;
+                        changed = true;
+                    }
+                ImGui::EndCombo();
+            }
+        }
+        else if (changed)
+            argument.clear();
+
         ImGui::SetNextItemWidth(200.0f);
         if (ImGui::DragFloat("Delay (s)",
                              &delay,
@@ -779,13 +816,19 @@ namespace Eugenix
         }
         try
         {
-            if (add && outputEditor_)
+            if (add && parameterizedIo_)
+                parameterizedIo_->AddParameterizedConnection(
+                    source, event, level.entities[target].name, input, delay, argument);
+            else if (add && outputEditor_)
                 outputEditor_->AddOutputConnection(
                     source, event, level.entities[target].name, input, delay);
             else if (add)
                 ioEditor_->AddConnection(source, level.entities[target].name, input, delay);
             else if (remove)
                 ioEditor_->RemoveConnection(*index);
+            else if (index && changed && parameterizedIo_)
+                parameterizedIo_->SetParameterizedConnection(
+                    *index, level.entities[target].name, input, delay, argument);
             else if (index && changed)
                 ioEditor_->SetConnection(*index, level.entities[target].name, input, delay);
             if (add || remove || (index && changed))

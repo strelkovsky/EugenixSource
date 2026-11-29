@@ -1,0 +1,45 @@
+{
+    "version": 1,
+    "environment": "../studio.hdr",
+    "camera": {"position": [0, 1.58, 2.55], "pitchDegrees": 3, "orbitDistance": 3.4},
+    "player": {},
+    "directionalLight": {"direction": [-0.52, 1, 0.62], "intensity": 2.4,
+                         "shadowCenter": [0, 1, -0.7], "shadowHalfExtent": [4, 4, 5]},
+    "pointLight": {"position": [1.25, 2.25, 0.48], "range": 4, "intensity": 4,
+                   "color": [0.55, 0.8, 1]},
+    "models": [{"path": "showcase_floor.gltf"}],
+    "colliders": [
+        {"position": [0, -0.2, 0], "halfExtent": [4, 0.2, 3]},
+        {"position": [0, 1.42, -0.89], "halfExtent": [1.04, 0.83, 0.14]}
+    ],
+    "entities": [
+        {
+            "name": "run_latch",
+            "type": "button",
+            "position": [0, 1.36, 0.86],
+            "halfExtent": [0.19, 0.22, 0.10],
+            "model": {"path": "door_button.gltf", "scale": [0.72, 0.72, 0.72]},
+            "onUse": {"target": "mechanism", "input": "ToggleAnimation"}
+        },
+        {
+            "name": "mechanism",
+            "type": "prop_dynamic",
+            "position": [0, 1.37, -0.65],
+            "model": {"path": "latch_mechanism.gltf"},
+            "clip": "Unlatch",
+            "eventTime": 0.42,
+            "alternateClip": "Latch",
+            "alternateEventTime": 0.60,
+            "OnAnimationEvent": {"target": "latch_click", "input": "PlaySound"}
+        },
+        {
+            "name": "latch_click",
+            "type": "ambient_generic",
+            "position": [0.79, 1.43, -0.51],
+            "message": "../Sounds/button_click.wav",
+            "radius": 9,
+            "loop": false,
+            "startSilent": true
+        }
+    ]
+}

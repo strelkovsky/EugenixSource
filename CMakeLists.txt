@@ -45,7 +45,8 @@ if(EUGENIX_BUILD_APP OR BUILD_TESTING)
     add_library(EugenixResources STATIC
         Engine/Resources/GltfLoader.cpp
         Engine/Resources/ImageLoader.cpp
-        Engine/Resources/ResourceCache.cpp)
+        Engine/Resources/ResourceCache.cpp
+        Engine/Resources/SkeletalAnimation.cpp)
     target_include_directories(EugenixResources SYSTEM PRIVATE "${stb_SOURCE_DIR}" "${cgltf_SOURCE_DIR}")
     target_link_libraries(EugenixResources PUBLIC EugenixRHI PRIVATE EugenixFileIO)
 
@@ -63,6 +64,7 @@ if(EUGENIX_BUILD_APP OR BUILD_TESTING)
         Engine/Scene/LevelTransform.cpp
         Engine/Scene/LevelScene.cpp
         Engine/Scene/LevelAudio.cpp
+        Engine/Scene/LevelAnimation.cpp
         Engine/Scene/LevelSession.cpp
         Engine/Scene/LevelViewport.cpp
         Engine/Scene/SceneCameraController.cpp
@@ -178,6 +180,9 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_BINARY_DIR}/Testing/entities")
     add_test(NAME EugenixMovementDemoTests COMMAND EugenixLevelEntityTests --movement
         "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/movement_demo.json")
+    add_test(NAME EugenixAnimationDemoTests COMMAND EugenixLevelEntityTests --animation
+        "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/animation_demo.json"
+        "${CMAKE_CURRENT_BINARY_DIR}/Testing/animation-session.json")
 endif()
 
 option(EUGENIX_VULKAN_SMOKE_TEST "Enable Vulkan integration test (requires a display and Vulkan 1.3 GPU)" OFF)
@@ -192,11 +197,12 @@ if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     add_test(NAME EugenixVulkanLevelSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/showcase.json)
     add_test(NAME EugenixVulkanDoorDemoSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/door_demo.json)
     add_test(NAME EugenixVulkanMovementDemoSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/movement_demo.json)
+    add_test(NAME EugenixVulkanAnimationDemoSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/animation_demo.json)
     add_test(NAME EugenixVulkanLevelTransitionSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/transition_start.json)
-    set_tests_properties(EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke EugenixVulkanMovementDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
+    set_tests_properties(EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke EugenixVulkanMovementDemoSmoke EugenixVulkanAnimationDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles")
-    set_tests_properties(EugenixVulkanDoorDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
+    set_tests_properties(EugenixVulkanDoorDemoSmoke EugenixVulkanAnimationDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
         ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
-    set_tests_properties(EugenixVulkanSmoke EugenixVulkanCubeSmoke EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke EugenixVulkanMovementDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
+    set_tests_properties(EugenixVulkanSmoke EugenixVulkanCubeSmoke EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke EugenixVulkanMovementDemoSmoke EugenixVulkanAnimationDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
         FAIL_REGULAR_EXPRESSION "Validation Error|SYNC-HAZARD")
 endif()

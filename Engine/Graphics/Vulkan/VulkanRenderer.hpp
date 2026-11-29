@@ -28,6 +28,7 @@ namespace Eugenix
         {
             std::unique_ptr<RHI::Buffer> uniforms;
             std::unique_ptr<RHI::BindingSet> bindings;
+            std::unique_ptr<RHI::Buffer> deformedVertices;
         };
 
         struct RenderTargets

@@ -46,6 +46,7 @@ namespace Eugenix
                      {"camera", {{"position", position}, {"yaw", yaw}, {"pitch", pitch}}},
                      {"player", nullptr},
                      {"doors", Json::array()},
+                     {"animations", Json::array()},
                      {"touchingTriggers", Json::array()},
                      {"pendingInputs", Json::array()}};
         if (player_)
@@ -70,13 +71,33 @@ namespace Eugenix
                 session["touchingTriggers"].push_back(
                     level_.entities[level_.triggers[i].entityIndex].name);
 
+        for (std::size_t i = 0; i < animations_.size(); ++i)
+        {
+            const auto& model = level_.animatedModels[i];
+            if (!model.entity)
+                continue;
+            const auto& state = animations_[i];
+            Json animation{{"entity", level_.entities[*model.entity].name},
+                           {"clip", model.asset->clips[*CurrentClip(i)].name},
+                           {"selected", state.clip.has_value()},
+                           {"seconds", AnimationTime(i, simulationSeconds_)},
+                           {"playing", state.playing}};
+            if (state.nextEvent)
+                animation["eventRemaining"] = std::max(0.0, *state.nextEvent - simulationSeconds_);
+            session["animations"].push_back(std::move(animation));
+        }
+
         // Очередь сохраняется в порядке исполнения. Время отсчитывается от снимка, как при
         // восстановлении FIELD_TIME в Source.
         for (const auto& [at, command] : pendingInputs_)
-            session["pendingInputs"].push_back(
-                {{"target", level_.entities[command.target.entityIndex].name},
-                 {"input", command.input},
-                 {"remainingSeconds", std::max(0.0, at - simulationSeconds_)}});
+        {
+            Json input{{"target", level_.entities[command.target.entityIndex].name},
+                       {"input", command.input},
+                       {"remainingSeconds", std::max(0.0, at - simulationSeconds_)}};
+            if (!command.parameter.empty())
+                input["parameter"] = command.parameter;
+            session["pendingInputs"].push_back(std::move(input));
+        }
         if (pendingLevel_)
             session["pendingLevel"] = *pendingLevel_;
 
@@ -172,15 +193,62 @@ namespace Eugenix
         if (!contacts.empty())
             throw std::runtime_error("Saved trigger contacts do not match the map");
 
+        // Старые снимки загружаются с исходной позой. У новых восстанавливаем и уже пройденные
+        // маркеры.
+        if (session.contains("animations"))
+        {
+            std::unordered_set<std::size_t> restored;
+            for (const auto& entry : ReadArray(session, "animations"))
+            {
+                const auto name = entry.at("entity").get<std::string>();
+                const auto target = replacement.level_.targets.find(name);
+                if (target == replacement.level_.targets.end())
+                    throw std::runtime_error("Saved animation target is missing: " + name);
+                const auto modelIndex =
+                    replacement.level_.placements[target->second.entityIndex].animatedModel;
+                if (!modelIndex || !restored.insert(*modelIndex).second)
+                    throw std::runtime_error("Invalid saved animation target: " + name);
+                const auto& model = replacement.level_.animatedModels[*modelIndex];
+                const auto clip = model.FindClip(entry.at("clip").get_ref<const std::string&>());
+                const bool selected = entry.value("selected", true);
+                if (!model.clip || !clip || (!selected && model.clip != clip))
+                    throw std::runtime_error("Saved animation clip does not match the map: " +
+                                             name);
+                const double duration = model.asset->clips[*clip].duration;
+                const double time = entry.at("seconds").get<double>();
+                const bool playing = entry.at("playing").get<bool>();
+                if (!std::isfinite(time) || time < 0 || time > duration ||
+                    (!selected && (playing || time != 0)))
+                    throw std::runtime_error("Invalid saved animation time: " + name);
+                auto& state = replacement.animations_[*modelIndex];
+                state.clip = selected ? clip : std::nullopt;
+                state.sampledAt.reset();
+                state.playing = playing;
+                state.startedAt = -time;
+                state.stoppedAt = time;
+                if (const auto event = entry.find("eventRemaining"); event != entry.end())
+                {
+                    const double remaining = event->get<double>();
+                    if (!playing || !model.MarkerFor(*clip) || !std::isfinite(remaining) ||
+                        remaining < 0 || remaining > duration)
+                        throw std::runtime_error("Invalid saved animation event: " + name);
+                    state.nextEvent = remaining;
+                }
+            }
+            replacement.UpdateAnimationPoses(0);
+        }
+
         for (const auto& event : ReadArray(session, "pendingInputs"))
         {
             const double remaining = event.at("remainingSeconds").get<double>();
             if (!std::isfinite(remaining) || remaining < 0.0)
                 throw std::runtime_error("Invalid input delay in session save");
-            const auto output = replacement.MakeOutput(
-                event.at("target").get<std::string>(), event.at("input").get<std::string>(), 0.0f);
-            replacement.pendingInputs_.emplace(remaining,
-                                               PendingInput{output.target, output.input});
+            auto output = replacement.MakeOutput(event.at("target").get<std::string>(),
+                                                 event.at("input").get<std::string>(),
+                                                 0.0f,
+                                                 event.value("parameter", std::string{}));
+            replacement.pendingInputs_.emplace(
+                remaining, PendingInput{output.target, output.input, std::move(output.parameter)});
         }
         if (const auto pending = session.find("pendingLevel"); pending != session.end())
             replacement.pendingLevel_ = pending->get<std::string>();

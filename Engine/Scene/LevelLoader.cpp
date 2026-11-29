@@ -179,22 +179,33 @@ namespace Eugenix
             const std::filesystem::path& levelPath;
             ResourceCache& resources;
 
-            Transform Place(const Json& object, const Transform* parent = nullptr)
+            Transform Place(const Json& object,
+                            const Transform* parent = nullptr,
+                            std::optional<std::size_t>* animatedModel = nullptr)
             {
                 ExpectObject(object, "model");
                 const auto path = AssetPath(object.at("path"), levelPath);
                 const auto transform = ReadTransform(object);
+                std::shared_ptr<const SkeletalAnimation> rig;
+                const auto instances = resources.LoadModel(path, &rig);
+                const auto local =
+                    parent ? std::optional{MakeTransformMatrix(transform)} : std::nullopt;
+                if (rig)
+                {
+                    if (animatedModel)
+                        *animatedModel = level.animatedModels.size();
+                    level.animatedModels.push_back({std::move(rig), level.instances.size(), local});
+                }
                 // Повторные экземпляры делят ресурсы и сохраняют локальные матрицы узлов.
-                for (auto instance : resources.LoadModel(path))
+                for (auto instance : instances)
                 {
                     instance.transform = transform;
                     if (parent)
                     {
                         // Матрица модели остаётся локальной относительно сущности.
-                        const auto local = MakeTransformMatrix(transform);
                         instance.nodeMatrix =
                             instance.nodeMatrix
-                                ? MultiplyTransformMatrices(local, *instance.nodeMatrix)
+                                ? MultiplyTransformMatrices(*local, *instance.nodeMatrix)
                                 : local;
                         instance.transform = *parent;
                     }
@@ -277,7 +288,11 @@ namespace Eugenix
                     if (delay < 0.0f)
                         throw std::runtime_error(field + ".delaySeconds must be nonnegative");
                 }
-                return LevelOutput{target->second, *input, delay, index};
+                std::string parameter;
+                if (const auto setting = object.find("parameter"); setting != object.end())
+                    parameter = ReadString(*setting, field + ".parameter");
+                ValidateInputParameter(level, target->second, *input, parameter);
+                return LevelOutput{target->second, *input, delay, index, std::move(parameter)};
             };
 
             if (!value.is_array())
@@ -430,7 +445,45 @@ namespace Eugenix
                                                                   entityIndex});
                         }
                         if (const auto model = object.find("model"); model != object.end())
-                            models.Place(*model, &*level.entities.back().transform);
+                            models.Place(*model,
+                                         &*level.entities.back().transform,
+                                         &placement.animatedModel);
+                        if (definition && definition->animation)
+                        {
+                            if (!placement.animatedModel)
+                                throw std::runtime_error(
+                                    "Animated prop requires a glTF model with a clip");
+                            const auto animation = definition->animation(placement.properties);
+                            auto& model = level.animatedModels[*placement.animatedModel];
+                            const auto clip = model.FindClip(animation.clip);
+                            if (!clip)
+                                throw std::runtime_error(
+                                    "Missing, ambiguous or empty animation clip: " +
+                                    std::string(animation.clip));
+                            if (animation.markerSeconds &&
+                                (!definition->output ||
+                                 *animation.markerSeconds > model.asset->clips[*clip].duration))
+                                throw std::runtime_error("Animation event requires an output and a "
+                                                         "time within the clip");
+                            model.entity = entityIndex;
+                            model.clip = clip;
+                            model.loop = animation.loop;
+                            model.markerSeconds = animation.markerSeconds;
+                            if (!animation.alternateClip.empty())
+                            {
+                                model.alternateClip = model.FindClip(animation.alternateClip);
+                                if (!model.alternateClip || model.alternateClip == clip)
+                                    throw std::runtime_error("Invalid alternate animation clip: " +
+                                                             std::string(animation.alternateClip));
+                            }
+                            if (animation.alternateMarkerSeconds &&
+                                (!definition->output || !model.alternateClip ||
+                                 *animation.alternateMarkerSeconds >
+                                     model.asset->clips[*model.alternateClip].duration))
+                                throw std::runtime_error(
+                                    "alternateEventTime must be within the alternate clip");
+                            model.alternateMarkerSeconds = animation.alternateMarkerSeconds;
+                        }
                     }
                     else if (type == "relay")
                     {
@@ -516,6 +569,52 @@ namespace Eugenix
         const auto& events = level.placements.at(entityIndex).events;
         const auto event = std::ranges::find(events, name, &LevelOutputEventData::name);
         return event == events.end() ? std::span<const LevelOutput>{} : event->outputs;
+    }
+
+    std::optional<std::size_t> LevelAnimatedModel::FindClip(std::string_view name) const
+    {
+        const auto& clips = asset->clips;
+        const auto clip = std::ranges::find(clips, name, &AnimationClip::name);
+        if (clip == clips.end() || clip->duration <= 0 ||
+            std::ranges::find(std::next(clip), clips.end(), name, &AnimationClip::name) !=
+                clips.end())
+            return std::nullopt;
+        return static_cast<std::size_t>(clip - clips.begin());
+    }
+
+    std::optional<float> LevelAnimatedModel::MarkerFor(std::size_t clipIndex) const
+    {
+        if (clip == clipIndex)
+            return markerSeconds;
+        return alternateClip == clipIndex ? alternateMarkerSeconds : std::nullopt;
+    }
+
+    void ValidateInputParameter(const LoadedLevel& level,
+                                LevelTarget target,
+                                std::string_view input,
+                                std::string_view parameter)
+    {
+        const auto& placement = level.placements[target.entityIndex];
+        bool requiresParameter = false;
+        if (target.kind == LevelTargetKind::Registered)
+        {
+            const auto inputs = placement.entityClass->inputs;
+            const auto command = std::ranges::find(inputs, input, &EntityInputDefinition::name);
+            requiresParameter = command != inputs.end() && command->requiresParameter;
+        }
+        if (requiresParameter && (parameter.empty() || parameter.find('\0') != parameter.npos))
+            throw std::runtime_error(std::string(input) + " requires a nonempty parameter");
+        if (!requiresParameter && !parameter.empty())
+            throw std::runtime_error(std::string(input) + " does not accept a parameter");
+        if (placement.animatedModel && placement.entityClass && placement.entityClass->animation)
+        {
+            const auto& model = level.animatedModels[*placement.animatedModel];
+            if (input == "SetAnimation" && !model.FindClip(parameter))
+                throw std::runtime_error("Missing, ambiguous or empty animation clip: " +
+                                         std::string(parameter));
+            if (input == "ToggleAnimation" && !model.alternateClip)
+                throw std::runtime_error("ToggleAnimation requires alternateClip");
+        }
     }
 
     LoadedLevel LoadLevel(const std::filesystem::path& path,
@@ -674,7 +773,8 @@ namespace Eugenix
                        object.value("target", std::string{}) ==
                            level.entities[expected.target.entityIndex].name &&
                        object.value("input", std::string{}) == expected.input &&
-                       object.value("delaySeconds", 0.0f) == expected.delaySeconds;
+                       object.value("delaySeconds", 0.0f) == expected.delaySeconds &&
+                       object.value("parameter", std::string{}) == expected.parameter;
             };
             const auto slot = [&](std::size_t position) -> OrderedJson&
             {
@@ -689,6 +789,10 @@ namespace Eugenix
                 object["target"] = level.entities[output.target.entityIndex].name;
                 object["input"] = output.input;
                 object["delaySeconds"] = output.delaySeconds;
+                if (!output.parameter.empty())
+                    object["parameter"] = output.parameter;
+                else
+                    object.erase("parameter");
             };
             const auto hasChanges = [&](const LevelOutput& output)
             {
@@ -697,7 +801,8 @@ namespace Eugenix
                 const auto& original = history.saved[*output.savedIndex];
                 return original.target.entityIndex != output.target.entityIndex ||
                        original.input != output.input ||
-                       original.delaySeconds != output.delaySeconds;
+                       original.delaySeconds != output.delaySeconds ||
+                       original.parameter != output.parameter;
             };
 
             if (!structural && std::ranges::none_of(outputs, hasChanges))

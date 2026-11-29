@@ -14,8 +14,9 @@ namespace Eugenix
     inline constexpr char LevelEntityDuplicationVersion[] = "EugenixLevelEditing006";
     inline constexpr char LevelEditHistoryVersion[] = "EugenixLevelEditing007";
     inline constexpr char LevelViewportVersion[] = "EugenixLevelViewport001";
-    inline constexpr char LevelEntityClassesVersion[] = "EugenixLevelEntityClasses001";
+    inline constexpr char LevelEntityClassesVersion[] = "EugenixLevelEntityClasses002";
     inline constexpr char LevelOutputEditingVersion[] = "EugenixLevelOutputEditing001";
+    inline constexpr char ParameterizedIoVersion[] = "EugenixLevelParameterizedIo001";
     struct EntityClass;
 
     enum class InspectionEntityKind
@@ -167,6 +168,26 @@ namespace Eugenix
                                          std::string_view target,
                                          std::string_view input,
                                          float delaySeconds) = 0;
+    };
+
+    class ILevelParameterizedIo
+    {
+    public:
+        virtual ~ILevelParameterizedIo() = default;
+        [[nodiscard]] virtual std::vector<std::string> GetConnectionParameters() const = 0;
+        [[nodiscard]] virtual std::vector<std::string>
+        GetAnimationClips(std::string_view target) const = 0;
+        virtual void SetParameterizedConnection(std::size_t index,
+                                                std::string_view target,
+                                                std::string_view input,
+                                                float delaySeconds,
+                                                std::string_view parameter) = 0;
+        virtual void AddParameterizedConnection(std::size_t source,
+                                                std::string_view event,
+                                                std::string_view target,
+                                                std::string_view input,
+                                                float delaySeconds,
+                                                std::string_view parameter) = 0;
     };
 
     class ILevelEntityRenaming : public ILevelEntityEditing

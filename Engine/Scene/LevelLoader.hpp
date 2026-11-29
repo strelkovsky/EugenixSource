@@ -1,6 +1,7 @@
 #pragma once
 #include "Debug/LevelInspection.hpp"
 #include "EntityClassRegistry.hpp"
+#include "Resources/SkeletalAnimation.hpp"
 #include "SceneCameraController.hpp"
 #include <filesystem>
 #include <string_view>
@@ -31,6 +32,7 @@ namespace Eugenix
         float delaySeconds = 0.0f;
         // Позиция в сохранённом событии. У новой связи позиции ещё нет.
         std::optional<std::size_t> savedIndex;
+        std::string parameter;
     };
 
     struct LevelOutputHistory
@@ -90,12 +92,30 @@ namespace Eugenix
         std::vector<std::string> properties;
         std::optional<EntitySound> sound;
         std::optional<std::size_t> audioEmitter;
+        std::optional<std::size_t> animatedModel;
+    };
+
+    struct LevelAnimatedModel
+    {
+        std::shared_ptr<const SkeletalAnimation> asset;
+        std::size_t firstInstance;
+        std::optional<AnimationMatrix> modelLocal;
+        std::optional<std::size_t> entity;
+        std::optional<std::size_t> clip;
+        bool loop = false;
+        std::optional<float> markerSeconds;
+        std::optional<std::size_t> alternateClip;
+        std::optional<float> alternateMarkerSeconds;
+
+        [[nodiscard]] std::optional<std::size_t> FindClip(std::string_view name) const;
+        [[nodiscard]] std::optional<float> MarkerFor(std::size_t clipIndex) const;
     };
 
     struct LoadedLevel
     {
         SceneAssets assets;
         std::vector<RenderInstance> instances;
+        std::vector<LevelAnimatedModel> animatedModels;
         SceneCameraSpawn camera;
         std::optional<std::size_t> cameraSpawnEntity;
         DirectionalLight directionalLight;
@@ -112,6 +132,10 @@ namespace Eugenix
 
     [[nodiscard]] std::optional<std::string_view>
     FindLevelInput(const LoadedLevel& level, LevelTarget target, std::string_view input);
+    void ValidateInputParameter(const LoadedLevel& level,
+                                LevelTarget target,
+                                std::string_view input,
+                                std::string_view parameter);
     [[nodiscard]] std::span<const LevelOutput>
     EntityOutputs(const LoadedLevel& level, std::size_t entityIndex, std::string_view event);
 

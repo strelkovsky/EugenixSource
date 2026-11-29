@@ -12,11 +12,17 @@ namespace Eugenix
     {
     }
 
-    std::span<const RenderInstance> ResourceCache::LoadModel(const std::filesystem::path& path)
+    std::span<const RenderInstance>
+    ResourceCache::LoadModel(const std::filesystem::path& path,
+                             std::shared_ptr<const SkeletalAnimation>* animation)
     {
         auto key = NormalizeFilePath(path);
         if (const auto model = models_.find(key); model != models_.end())
-            return model->second;
+        {
+            if (animation)
+                *animation = model->second.animation;
+            return model->second.instances;
+        }
 
         auto model = LoadGltf(key, files_, *this);
         const auto meshBase = assets_.meshes.size();
@@ -33,12 +39,18 @@ namespace Eugenix
         // исключений.
         static_assert(std::is_nothrow_move_constructible_v<Mesh> &&
                       std::is_nothrow_move_constructible_v<Material>);
-        const auto entry = models_.emplace(std::move(key), std::move(model.instances)).first;
+        const auto entry =
+            models_
+                .emplace(std::move(key),
+                         CachedModel{std::move(model.instances), std::move(model.animation)})
+                .first;
         for (auto& mesh : model.meshes)
             assets_.meshes.push_back(std::move(mesh));
         for (auto& material : model.materials)
             assets_.materials.push_back(std::move(material));
-        return entry->second;
+        if (animation)
+            *animation = entry->second.animation;
+        return entry->second.instances;
     }
 
     const ImageData& ResourceCache::LoadTexture(const std::filesystem::path& path)

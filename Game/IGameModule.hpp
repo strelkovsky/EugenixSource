@@ -6,7 +6,7 @@
 
 namespace Eugenix
 {
-    inline constexpr char GameModuleVersion[] = "EugenixGame002";
+    inline constexpr char GameModuleVersion[] = "EugenixGame004";
 
     struct GameLaunchOptions
     {

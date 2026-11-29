@@ -59,6 +59,8 @@ namespace Eugenix
         float uvScale = 1.0f;
         // Матрица узла в порядке столбцов применяется перед размещением экземпляра.
         std::optional<std::array<float, 16>> nodeMatrix;
+        // Вершины текущей скелетной позы действительны до следующего обновления сцены.
+        std::span<const MeshVertex> deformedVertices;
     };
 
     struct SceneCamera

@@ -26,6 +26,23 @@ namespace Eugenix
         Boolean
     };
 
+    enum class AnimationCommand
+    {
+        Play,
+        Stop,
+        Select,
+        Toggle
+    };
+
+    struct EntityAnimation
+    {
+        std::string_view clip;
+        bool loop;
+        std::optional<float> markerSeconds;
+        std::string_view alternateClip;
+        std::optional<float> alternateMarkerSeconds;
+    };
+
     struct EntityKey
     {
         std::string_view name;
@@ -40,12 +57,14 @@ namespace Eugenix
         // Строка должна ссылаться на свойство сущности или статические данные.
         std::string_view nextLevel;
         std::optional<AudioCommand> audioCommand;
+        std::optional<AnimationCommand> animationCommand;
     };
 
     struct EntityInputDefinition
     {
         std::string_view name;
         EntityInputResult (*invoke)(std::span<const std::string> values);
+        bool requiresParameter = false;
     };
 
     struct EntitySound
@@ -67,6 +86,7 @@ namespace Eugenix
         const char* output;
         EntityHost host = EntityHost::Trigger;
         EntitySound (*sound)(std::span<const std::string> values) = nullptr;
+        EntityAnimation (*animation)(std::span<const std::string> values) = nullptr;
     };
 
     class EntityClassRegistry final

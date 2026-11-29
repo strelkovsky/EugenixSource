@@ -2,6 +2,7 @@
 #include "FileSystem/FileIO.hpp"
 #include "ImageLoader.hpp"
 #include "ResourceCache.hpp"
+#include "SkeletalAnimation.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -305,7 +306,60 @@ namespace Eugenix
                     Dot(Cross(normal, tangent), v) < 0.0f ? -1.0f : 1.0f};
         }
 
-        Mesh AddMissingBasis(Mesh mesh, bool hasNormals, bool hasTangents, bool normalMapped)
+        std::vector<float> ReadFloatData(const cgltf_accessor& accessor, cgltf_type type)
+        {
+            if (accessor.type != type || !accessor.count ||
+                accessor.count >
+                    std::numeric_limits<std::size_t>::max() / cgltf_num_components(type))
+                throw std::runtime_error("Invalid animation or skin accessor dimensions");
+            std::vector<float> values(accessor.count * cgltf_num_components(type));
+            if (cgltf_accessor_unpack_floats(&accessor, values.data(), values.size()) !=
+                    values.size() ||
+                !std::ranges::all_of(values, [](float value) { return std::isfinite(value); }))
+                throw std::runtime_error("Cannot read animation or skin accessor");
+            return values;
+        }
+
+        std::vector<SkinInfluence> ReadInfluences(const cgltf_primitive& primitive,
+                                                  std::size_t count)
+        {
+            const auto* joints = cgltf_find_accessor(&primitive, cgltf_attribute_type_joints, 0);
+            const auto* weights = cgltf_find_accessor(&primitive, cgltf_attribute_type_weights, 0);
+            if (!joints && !weights)
+                return {};
+            if (!joints || !weights || joints->count != count || weights->count != count ||
+                (joints->component_type != cgltf_component_type_r_8u &&
+                 joints->component_type != cgltf_component_type_r_16u) ||
+                joints->normalized ||
+                cgltf_find_accessor(&primitive, cgltf_attribute_type_joints, 1) ||
+                cgltf_find_accessor(&primitive, cgltf_attribute_type_weights, 1))
+                throw std::runtime_error(
+                    "Skin requires JOINTS_0 and WEIGHTS_0 with up to four influences");
+            const auto ids = ReadFloatData(*joints, cgltf_type_vec4);
+            const auto values = ReadFloatData(*weights, cgltf_type_vec4);
+            std::vector<SkinInfluence> influences(count);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                auto& influence = influences[i];
+                std::copy_n(values.begin() + i * 4, 4, influence.weights.begin());
+                const float sum =
+                    std::accumulate(influence.weights.begin(), influence.weights.end(), 0.0f);
+                if (!(sum > 0) || !std::isfinite(sum) || std::ranges::min(influence.weights) < 0)
+                    throw std::runtime_error("Invalid skin weights");
+                for (std::size_t j = 0; j < 4; ++j)
+                {
+                    influence.joints[j] = static_cast<std::uint16_t>(ids[i * 4 + j]);
+                    influence.weights[j] /= sum;
+                }
+            }
+            return influences;
+        }
+
+        Mesh AddMissingBasis(Mesh mesh,
+                             std::vector<SkinInfluence>& skin,
+                             bool hasNormals,
+                             bool hasTangents,
+                             bool normalMapped)
         {
             if (hasNormals && hasTangents)
                 return mesh;
@@ -351,14 +405,24 @@ namespace Eugenix
             }
             expanded.indices.resize(expanded.vertices.size());
             std::iota(expanded.indices.begin(), expanded.indices.end(), 0u);
+            if (!skin.empty())
+            {
+                // Дублированная вершина сохраняет веса исходной вершины треугольника.
+                std::vector<SkinInfluence> expandedSkin;
+                expandedSkin.reserve(mesh.indices.size());
+                for (const auto index : mesh.indices)
+                    expandedSkin.push_back(skin[index]);
+                skin = std::move(expandedSkin);
+            }
             return expanded;
         }
 
-        Mesh ReadMesh(const cgltf_primitive& primitive)
+        Mesh ReadMesh(const cgltf_primitive& primitive, std::vector<SkinInfluence>& influences)
         {
             if (primitive.type != cgltf_primitive_type_triangles || primitive.targets_count ||
                 primitive.has_draco_mesh_compression)
-                throw std::runtime_error("Only static triangle-list glTF primitives are supported");
+                throw std::runtime_error(
+                    "Only triangle-list glTF primitives without morph targets are supported");
             const auto* positions =
                 cgltf_find_accessor(&primitive, cgltf_attribute_type_position, 0);
             const auto* normals = cgltf_find_accessor(&primitive, cgltf_attribute_type_normal, 0);
@@ -367,6 +431,7 @@ namespace Eugenix
             constexpr auto limit = std::numeric_limits<std::uint32_t>::max();
             if (!positions || !positions->count || positions->count > limit)
                 throw std::runtime_error("Missing or invalid POSITION accessor");
+            influences = ReadInfluences(primitive, positions->count);
             Mesh mesh;
             mesh.vertices.resize(positions->count);
             ReadAttribute<3>(*positions, mesh.vertices, &MeshVertex::position);
@@ -406,7 +471,124 @@ namespace Eugenix
                    material->pbr_metallic_roughness.metallic_roughness_texture.texture))))
                 throw std::runtime_error("Textured primitive requires TEXCOORD_0");
             return AddMissingBasis(
-                std::move(mesh), normals != nullptr, tangents != nullptr, normalMapped);
+                std::move(mesh), influences, normals != nullptr, tangents != nullptr, normalMapped);
+        }
+
+        SkeletalAnimation ReadRig(const cgltf_data& data)
+        {
+            SkeletalAnimation rig;
+            rig.nodes.resize(data.nodes_count);
+            for (std::size_t i = 0; i < data.nodes_count; ++i)
+            {
+                const auto& node = data.nodes[i];
+                auto& dst = rig.nodes[i];
+                if (node.parent)
+                    dst.parent = node.parent - data.nodes;
+                else
+                    rig.nodeOrder.push_back(i);
+                std::ranges::copy(node.translation, dst.translation.begin());
+                std::ranges::copy(node.rotation, dst.rotation.begin());
+                std::ranges::copy(node.scale, dst.scale.begin());
+                if (node.has_matrix)
+                    std::ranges::copy(node.matrix, dst.matrix.emplace().begin());
+            }
+            // Сначала перечисляем родителей, затем дочерние узлы, включая кости без меша.
+            for (std::size_t i = 0; i < rig.nodeOrder.size(); ++i)
+            {
+                const auto& node = data.nodes[rig.nodeOrder[i]];
+                for (std::size_t j = 0; j < node.children_count; ++j)
+                    rig.nodeOrder.push_back(node.children[j] - data.nodes);
+            }
+            if (rig.nodeOrder.size() != data.nodes_count)
+                throw std::runtime_error("Invalid glTF node hierarchy");
+
+            constexpr AnimationMatrix identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            for (std::size_t i = 0; i < data.skins_count; ++i)
+            {
+                const auto& skin = data.skins[i];
+                auto& joints = rig.skins.emplace_back();
+                std::vector<float> inverseBind;
+                if (const auto* accessor = skin.inverse_bind_matrices)
+                {
+                    if (accessor->count < skin.joints_count ||
+                        accessor->component_type != cgltf_component_type_r_32f)
+                        throw std::runtime_error("Invalid inverse bind matrices");
+                    inverseBind = ReadFloatData(*accessor, cgltf_type_mat4);
+                }
+                for (std::size_t j = 0; j < skin.joints_count; ++j)
+                {
+                    auto& joint = joints.emplace_back(
+                        SkinJoint{static_cast<std::size_t>(skin.joints[j] - data.nodes), identity});
+                    if (!inverseBind.empty())
+                        std::copy_n(inverseBind.begin() + j * 16, 16, joint.inverseBind.begin());
+                }
+            }
+            for (std::size_t i = 0; i < data.animations_count; ++i)
+            {
+                const auto& animation = data.animations[i];
+                auto& clip = rig.clips.emplace_back(AnimationClip{
+                    animation.name ? animation.name : "animation_" + std::to_string(i)});
+                for (std::size_t j = 0; j < animation.channels_count; ++j)
+                {
+                    const auto& source = animation.channels[j];
+                    if (!source.target_node)
+                        continue;
+                    if (source.target_node->has_matrix)
+                        throw std::runtime_error("Animated node must use TRS");
+                    const auto& sampler = *source.sampler;
+                    auto& channel = clip.channels.emplace_back();
+                    channel.node = source.target_node - data.nodes;
+                    switch (source.target_path)
+                    {
+                    case cgltf_animation_path_type_translation:
+                        channel.path = AnimationPath::Translation;
+                        break;
+                    case cgltf_animation_path_type_rotation:
+                        channel.path = AnimationPath::Rotation;
+                        break;
+                    case cgltf_animation_path_type_scale:
+                        channel.path = AnimationPath::Scale;
+                        break;
+                    default:
+                        throw std::runtime_error("Only TRS animation channels are supported");
+                    }
+                    switch (sampler.interpolation)
+                    {
+                    case cgltf_interpolation_type_step:
+                        channel.interpolation = AnimationInterpolation::Step;
+                        break;
+                    case cgltf_interpolation_type_linear:
+                        channel.interpolation = AnimationInterpolation::Linear;
+                        break;
+                    case cgltf_interpolation_type_cubic_spline:
+                        channel.interpolation = AnimationInterpolation::CubicSpline;
+                        break;
+                    default:
+                        throw std::runtime_error("Unknown animation interpolation");
+                    }
+                    channel.times = ReadFloatData(*sampler.input, cgltf_type_scalar);
+                    if (channel.times.front() < 0 ||
+                        std::ranges::adjacent_find(channel.times, std::greater_equal{}) !=
+                            channel.times.end())
+                        throw std::runtime_error("Animation key times must be strictly increasing");
+                    const bool rotation = channel.path == AnimationPath::Rotation;
+                    const auto values = ReadFloatData(*sampler.output,
+                                                      rotation ? cgltf_type_vec4 : cgltf_type_vec3);
+                    const std::size_t components = rotation ? 4 : 3;
+                    const auto count = values.size() / components;
+                    const auto factor =
+                        channel.interpolation == AnimationInterpolation::CubicSpline ? 3u : 1u;
+                    if (count % factor != 0 || count / factor != channel.times.size())
+                        throw std::runtime_error(
+                            "Animation sampler has the wrong number of values");
+                    channel.values.resize(count);
+                    for (std::size_t k = 0; k < count; ++k)
+                        std::copy_n(
+                            values.begin() + k * components, components, channel.values[k].begin());
+                    clip.duration = std::max(clip.duration, channel.times.back());
+                }
+            }
+            return rig;
         }
     } // namespace
 
@@ -455,8 +637,12 @@ namespace Eugenix
             }
 
             GltfModel result;
+            std::shared_ptr<SkeletalAnimation> rig;
+            if (data->skins_count || data->animations_count)
+                rig = std::make_shared<SkeletalAnimation>(ReadRig(*data));
             GltfTextures textures{path, resources, {}};
             std::unordered_map<const cgltf_primitive*, std::size_t> meshes;
+            std::vector<std::shared_ptr<const std::vector<SkinInfluence>>> meshInfluences;
             std::unordered_map<const cgltf_material*, std::size_t> materials;
             while (!pending.empty())
             {
@@ -466,9 +652,8 @@ namespace Eugenix
                     pending.push_back(node->children[i - 1]);
                 if (!node->mesh)
                     continue;
-                if (node->skin || node->has_mesh_gpu_instancing)
-                    throw std::runtime_error(
-                        "Skins and glTF instancing extensions are unsupported");
+                if (node->has_mesh_gpu_instancing)
+                    throw std::runtime_error("glTF instancing extension is unsupported");
 
                 // Меш загружается один раз, каждый узел сохраняет свою накопленную матрицу.
                 std::array<float, 16> matrix{};
@@ -479,7 +664,7 @@ namespace Eugenix
                 const Vec3 x{matrix[0], matrix[1], matrix[2]};
                 const Vec3 y{matrix[4], matrix[5], matrix[6]};
                 const Vec3 z{matrix[8], matrix[9], matrix[10]};
-                if (Dot(Cross(x, y), z) == 0.0f)
+                if (!rig && Dot(Cross(x, y), z) == 0.0f)
                     continue;
                 for (std::size_t i = 0; i < node->mesh->primitives_count; ++i)
                 {
@@ -487,17 +672,44 @@ namespace Eugenix
                     const auto [mesh, newMesh] =
                         meshes.try_emplace(&primitive, result.meshes.size());
                     if (newMesh)
-                        result.meshes.push_back(ReadMesh(primitive));
+                    {
+                        std::vector<SkinInfluence> influences;
+                        result.meshes.push_back(ReadMesh(primitive, influences));
+                        meshInfluences.push_back(
+                            influences.empty() ? nullptr
+                                               : std::make_shared<const std::vector<SkinInfluence>>(
+                                                     std::move(influences)));
+                    }
+                    if (rig)
+                    {
+                        auto& part = rig->primitives.emplace_back(
+                            AnimatedPrimitive{static_cast<std::size_t>(node - data->nodes)});
+                        if (node->skin)
+                        {
+                            part.skin = node->skin - data->skins;
+                            part.influences = meshInfluences[mesh->second];
+                            const auto joints = node->skin->joints_count;
+                            if (!part.influences ||
+                                std::ranges::any_of(
+                                    *part.influences,
+                                    [joints](const auto& influence)
+                                    { return std::ranges::max(influence.joints) >= joints; }))
+                                throw std::runtime_error("Skin joint index is out of range");
+                        }
+                    }
                     const auto [material, newMaterial] =
                         materials.try_emplace(primitive.material, result.materials.size());
                     if (newMaterial)
                         result.materials.push_back(ReadMaterial(primitive.material, textures));
                     result.instances.push_back(
-                        {.mesh = mesh->second, .material = material->second, .nodeMatrix = matrix});
+                        {.mesh = mesh->second,
+                         .material = material->second,
+                         .nodeMatrix = node->skin ? std::nullopt : std::optional{matrix}});
                 }
             }
             if (result.instances.empty())
                 throw std::runtime_error("Scene has no renderable meshes");
+            result.animation = std::move(rig);
             return result;
         }
         catch (const std::runtime_error& error)

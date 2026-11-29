@@ -81,6 +81,8 @@ namespace Eugenix
     void LevelScene::InitializeLevel(LoadedLevel level)
     {
         level_ = std::move(level);
+        animations_.resize(level_.animatedModels.size());
+        UpdateAnimationPoses(0);
         BuildMeshBounds();
         editedEntities_.reserve(level_.entities.size());
         editedIoSources_.reserve(level_.entities.size());
@@ -114,6 +116,7 @@ namespace Eugenix
             audio_->ReplaceEmitters({}, {});
         audio_ = nullptr;
         doors_.clear();
+        animations_.clear();
         collision_ = {};
         player_.reset();
         playerCollider_.reset();
@@ -296,7 +299,8 @@ namespace Eugenix
 
     LevelOutput LevelScene::MakeOutput(std::string_view target,
                                        std::string_view input,
-                                       float delaySeconds) const
+                                       float delaySeconds,
+                                       std::string_view parameter) const
     {
         if (!std::isfinite(delaySeconds) || delaySeconds < 0.0f)
             throw std::runtime_error("Delay must be finite and nonnegative");
@@ -307,7 +311,36 @@ namespace Eugenix
         if (!command)
             throw std::runtime_error("Unsupported input for " + std::string(target) + ": " +
                                      std::string(input));
-        return {entity->second, *command, delaySeconds, std::nullopt};
+        ValidateInputParameter(level_, entity->second, *command, parameter);
+        return {entity->second, *command, delaySeconds, std::nullopt, std::string(parameter)};
+    }
+
+    std::vector<std::string> LevelScene::GetConnectionParameters() const
+    {
+        const auto& editor = entityDraft_ ? *entityDraft_->scene : *this;
+        std::vector<std::string> parameters;
+        for (const auto& placement : editor.level_.placements)
+            for (const auto& event : placement.events)
+                for (const auto& output : event.outputs)
+                    parameters.push_back(output.parameter);
+        return parameters;
+    }
+
+    std::vector<std::string> LevelScene::GetAnimationClips(std::string_view name) const
+    {
+        const auto& level = entityDraft_ ? entityDraft_->scene->level_ : level_;
+        const auto target = level.targets.find(std::string(name));
+        if (target == level.targets.end())
+            return {};
+        const auto index = level.placements[target->second.entityIndex].animatedModel;
+        if (!index)
+            return {};
+        const auto& model = level.animatedModels[*index];
+        std::vector<std::string> names;
+        for (const auto& clip : model.asset->clips)
+            if (model.FindClip(clip.name))
+                names.push_back(clip.name);
+        return names;
     }
 
     void LevelScene::MarkIoEdited(LevelEventAddress source)
@@ -322,17 +355,32 @@ namespace Eugenix
                                    float delaySeconds)
     {
         auto& editor = EditingScene();
-        auto replacement = editor.MakeOutput(target, input, delaySeconds);
+        const auto [source, slot] = editor.LocateConnection(index);
+        const auto& output =
+            editor.level_.placements[source.entity].events[source.event].outputs[slot];
+        const std::string parameter = output.input == input ? output.parameter : std::string{};
+        SetParameterizedConnection(index, target, input, delaySeconds, parameter);
+    }
+
+    void LevelScene::SetParameterizedConnection(std::size_t index,
+                                                std::string_view target,
+                                                std::string_view input,
+                                                float delaySeconds,
+                                                std::string_view parameter)
+    {
+        auto& editor = EditingScene();
+        auto replacement = editor.MakeOutput(target, input, delaySeconds, parameter);
         const auto [source, slot] = editor.LocateConnection(index);
         auto& output = editor.level_.placements[source.entity].events[source.event].outputs[slot];
         if (output.target.entityIndex == replacement.target.entityIndex &&
-            output.input == replacement.input && output.delaySeconds == replacement.delaySeconds)
+            output.input == replacement.input && output.delaySeconds == replacement.delaySeconds &&
+            output.parameter == replacement.parameter)
             return;
 
         auto before = PrepareEdit(true);
-        // Поставленные в очередь команды уже содержат прежние цель и время.
+        // Очередь хранит собственную копию параметра и сохраняет первоначальное время команды.
         replacement.savedIndex = output.savedIndex;
-        output = replacement;
+        output = std::move(replacement);
         editor.MarkIoEdited(source);
         CommitEdit(std::move(before));
     }
@@ -354,14 +402,24 @@ namespace Eugenix
                                          std::string_view input,
                                          float delaySeconds)
     {
+        AddParameterizedConnection(source, name, target, input, delaySeconds, {});
+    }
+
+    void LevelScene::AddParameterizedConnection(std::size_t source,
+                                                std::string_view name,
+                                                std::string_view target,
+                                                std::string_view input,
+                                                float delaySeconds,
+                                                std::string_view parameter)
+    {
         auto& editor = EditingScene();
         auto& events = editor.level_.placements.at(source).events;
         const auto event = std::ranges::find(events, name, &LevelOutputEventData::name);
         if (event == events.end())
             throw std::runtime_error("Unsupported I/O event: " + std::string(name));
-        const auto output = editor.MakeOutput(target, input, delaySeconds);
+        auto output = editor.MakeOutput(target, input, delaySeconds, parameter);
         auto before = PrepareEdit();
-        event->outputs.push_back(output);
+        event->outputs.push_back(std::move(output));
         editor.MarkIoEdited({source, static_cast<std::size_t>(event - events.begin())});
         CommitEdit(std::move(before));
     }
@@ -768,7 +826,9 @@ namespace Eugenix
         lastUseRay_ = DebugUseRay{eye, end, result};
     }
 
-    bool LevelScene::SendInput(std::string_view target, std::string_view input)
+    bool LevelScene::SendInput(std::string_view target,
+                               std::string_view input,
+                               std::string_view parameter)
     {
         const auto entity = level_.targets.find(std::string(target));
         if (entity == level_.targets.end())
@@ -776,7 +836,16 @@ namespace Eugenix
         const auto command = FindLevelInput(level_, entity->second, input);
         if (!command)
             return false;
-        pendingInputs_.emplace(simulationSeconds_, PendingInput{entity->second, *command});
+        try
+        {
+            ValidateInputParameter(level_, entity->second, *command, parameter);
+        }
+        catch (const std::runtime_error&)
+        {
+            return false;
+        }
+        pendingInputs_.emplace(simulationSeconds_,
+                               PendingInput{entity->second, *command, std::string(parameter)});
         return true;
     }
 
@@ -785,21 +854,29 @@ namespace Eugenix
         // События с одинаковым временем выполняются в порядке постановки в очередь.
         for (const auto& output : outputs)
             pendingInputs_.emplace(at + output.delaySeconds,
-                                   PendingInput{output.target, output.input});
+                                   PendingInput{output.target, output.input, output.parameter});
     }
 
     void LevelScene::DispatchInputs(double until)
     {
         // Ограничиваем каскад, чтобы зацикленные реле не остановили симуляцию.
         constexpr std::size_t maxInputsPerTick = 4096;
-        for (std::size_t count = 0;
-             !pendingInputs_.empty() && pendingInputs_.begin()->first <= until;
-             ++count)
+        for (std::size_t count = 0;; ++count)
         {
+            const auto event = pendingInputs_.begin();
+            const bool hasInput = event != pendingInputs_.end() && event->first <= until;
+            const auto animation = NextAnimationEvent(hasInput ? event->first : until);
+            if (!hasInput && !animation)
+                return;
             if (count == maxInputsPerTick)
                 throw std::runtime_error(
                     "Entity I/O exceeded 4096 inputs in a tick. Check relay loops");
-            const auto event = pendingInputs_.begin();
+            // Команды с тем же временем могут остановить клип до отправки события.
+            if (animation && (!hasInput || *animations_[*animation].nextEvent < event->first))
+            {
+                EmitAnimationEvent(*animation);
+                continue;
+            }
             const auto [at, command] = *event;
             pendingInputs_.erase(event);
             const auto index = command.target.index;
@@ -828,6 +905,9 @@ namespace Eugenix
                                 at);
                 if (action.audioCommand && audio_ && placement.audioEmitter)
                     audio_->Command(*placement.audioEmitter, *action.audioCommand);
+                if (action.animationCommand && placement.animatedModel)
+                    ControlAnimation(
+                        *placement.animatedModel, *action.animationCommand, command.parameter, at);
                 continue;
             }
 
@@ -961,6 +1041,7 @@ namespace Eugenix
             UpdateDoor(index, until);
         // Нулевые задержки выходов движения исполняются в текущем тике.
         DispatchInputs(until);
+        UpdateAnimationPoses(until);
         simulationSeconds_ = until;
     }
 

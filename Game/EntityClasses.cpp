@@ -22,20 +22,20 @@ namespace Eugenix
                                           "ChangeLevel",
                                           "OnChangeLevel"};
 
-        float SoundNumber(std::string_view value, std::string_view name)
+        float PropertyNumber(std::string_view value, std::string_view name)
         {
             float number = 0.0f;
             const auto* end = value.data() + value.size();
             const auto result = std::from_chars(value.data(), end, number);
             if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(number))
-                throw std::runtime_error("Invalid sound property: " + std::string(name));
+                throw std::runtime_error("Invalid numeric property: " + std::string(name));
             return number;
         }
 
         EntitySound ReadAmbientSound(std::span<const std::string> values)
         {
-            const float radius = SoundNumber(values[1], "radius");
-            const float volume = SoundNumber(values[2], "volume");
+            const float radius = PropertyNumber(values[1], "radius");
+            const float volume = PropertyNumber(values[2], "volume");
             if (radius <= 0.0f || volume < 0.0f || volume > 1.0f)
                 throw std::runtime_error(
                     "Sound radius must be positive and volume between 0 and 1");
@@ -65,11 +65,56 @@ namespace Eugenix
                                       nullptr,
                                       EntityHost::Point,
                                       ReadAmbientSound};
+
+        EntityAnimation ReadPropAnimation(std::span<const std::string> values)
+        {
+            const auto marker = [](std::string_view value,
+                                   std::string_view field) -> std::optional<float>
+            {
+                const float at = PropertyNumber(value, field);
+                if (at < 0 && at != -1)
+                    throw std::runtime_error(std::string(field) + " must be nonnegative or -1");
+                return at < 0 ? std::nullopt : std::optional{at};
+            };
+            return {values[0],
+                    values[1] == "true",
+                    marker(values[2], "eventTime"),
+                    values[3],
+                    marker(values[4], "alternateEventTime")};
+        }
+
+        template <AnimationCommand command>
+        EntityInputResult ControlAnimation(std::span<const std::string>)
+        {
+            return {.animationCommand = command};
+        }
+
+        constexpr std::array propKeys{
+            EntityKey{"clip", true},
+            EntityKey{"loop", false, EntityKeyType::Boolean, "false"},
+            EntityKey{"eventTime", false, EntityKeyType::Number, "-1"},
+            EntityKey{"alternateClip"},
+            EntityKey{"alternateEventTime", false, EntityKeyType::Number, "-1"}};
+        constexpr std::array propInputs{
+            EntityInputDefinition{"PlayAnimation", ControlAnimation<AnimationCommand::Play>},
+            EntityInputDefinition{"StopAnimation", ControlAnimation<AnimationCommand::Stop>},
+            EntityInputDefinition{"SetAnimation", ControlAnimation<AnimationCommand::Select>, true},
+            EntityInputDefinition{"ToggleAnimation", ControlAnimation<AnimationCommand::Toggle>}};
+        constexpr EntityClass animatedProp{"prop_dynamic",
+                                           "Animated prop",
+                                           propKeys,
+                                           propInputs,
+                                           {},
+                                           "OnAnimationEvent",
+                                           EntityHost::Point,
+                                           nullptr,
+                                           ReadPropAnimation};
     } // namespace
 
     void RegisterGameEntityClasses(EntityClassRegistry& registry)
     {
         registry.Register(changeLevel);
         registry.Register(ambient);
+        registry.Register(animatedProp);
     }
 } // namespace Eugenix

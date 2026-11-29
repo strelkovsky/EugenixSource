@@ -17,6 +17,7 @@ namespace Eugenix
     class ILevelViewport;
     class ILevelEntityClasses;
     class ILevelOutputEditing;
+    class ILevelParameterizedIo;
     class ILevelTransition;
     class ILevelSession;
     class SystemRegistry;
@@ -39,6 +40,7 @@ namespace Eugenix
         [[nodiscard]] const ILevelViewport* GetLevelViewport() const noexcept;
         [[nodiscard]] ILevelEntityClasses* GetLevelEntityClasses() const noexcept;
         [[nodiscard]] ILevelOutputEditing* GetLevelOutputEditing() const noexcept;
+        [[nodiscard]] ILevelParameterizedIo* GetParameterizedIo() const noexcept;
         [[nodiscard]] ILevelTransition* GetLevelTransition() const noexcept;
         [[nodiscard]] ILevelSession* GetLevelSession() const noexcept;
         IScene& RegisterScene(SystemRegistry& systems, const GameLaunchOptions& options) const;

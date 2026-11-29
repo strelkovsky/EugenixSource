@@ -137,6 +137,16 @@ namespace Eugenix
         }
     }
 
+    AxisAlignedBox LevelScene::GetInstanceBounds(const RenderInstance& instance) const
+    {
+        if (instance.deformedVertices.empty())
+            return meshBounds_[instance.mesh];
+        auto bounds = EmptyBounds();
+        for (const auto& vertex : instance.deformedVertices)
+            ExpandBounds(bounds, vertex.position);
+        return bounds;
+    }
+
     const AxisAlignedBox* LevelScene::InteractionBounds(std::size_t entity) const
     {
         const auto index = level_.placements[entity].objectIndex;
@@ -176,16 +186,19 @@ namespace Eugenix
         {
             const auto& instance = level_.instances[i];
             const auto model = MakeModelMatrix(instance);
-            const auto bounds = WorldBounds(meshBounds_[instance.mesh], model);
+            const auto bounds = WorldBounds(GetInstanceBounds(instance), model);
             const auto broadHit = SegmentEntry(bounds, segment->start, segment->end);
             if (!broadHit || *broadHit > closest)
                 continue;
             const auto& mesh = level_.assets.meshes[instance.mesh];
+            const std::span<const MeshVertex> vertices =
+                instance.deformedVertices.empty() ? std::span<const MeshVertex>{mesh.vertices}
+                                                  : instance.deformedVertices;
             for (std::size_t j = 0; j < mesh.indices.size(); j += 3)
             {
-                const auto a = TransformPoint(model, mesh.vertices[mesh.indices[j]].position);
-                const auto b = TransformPoint(model, mesh.vertices[mesh.indices[j + 1]].position);
-                const auto c = TransformPoint(model, mesh.vertices[mesh.indices[j + 2]].position);
+                const auto a = TransformPoint(model, vertices[mesh.indices[j]].position);
+                const auto b = TransformPoint(model, vertices[mesh.indices[j + 1]].position);
+                const auto c = TransformPoint(model, vertices[mesh.indices[j + 2]].position);
                 const auto hit = TriangleEntry(segment->start, direction, a, b, c);
                 if (hit && *hit < closest)
                 {
@@ -238,7 +251,7 @@ namespace Eugenix
              ++i)
         {
             const auto& instance = level_.instances[i];
-            const auto part = WorldBounds(meshBounds_[instance.mesh], MakeModelMatrix(instance));
+            const auto part = WorldBounds(GetInstanceBounds(instance), MakeModelMatrix(instance));
             ExpandBounds(bounds, part.minimum);
             ExpandBounds(bounds, part.maximum);
         }

@@ -58,7 +58,8 @@ namespace
         auto& input = systems.Register<Eugenix::IInputSystem, Eugenix::SDLInputSystem>();
         Eugenix::SDLAudioSystem* audio = nullptr;
         if (levelPath.filename() == "transition_start.json" ||
-            levelPath.filename() == "door_demo.json")
+            levelPath.filename() == "door_demo.json" ||
+            levelPath.filename() == "animation_demo.json")
         {
             audio = &static_cast<Eugenix::SDLAudioSystem&>(
                 systems.Register<Eugenix::IAudioSystem, Eugenix::SDLAudioSystem>());
@@ -76,11 +77,12 @@ namespace
         const auto* viewport = game.GetLevelViewport();
         auto* entityClasses = game.GetLevelEntityClasses();
         auto* outputEditor = game.GetLevelOutputEditing();
+        auto* parameterizedIo = game.GetParameterizedIo();
         auto* transition = game.GetLevelTransition();
         auto* session = game.GetLevelSession();
         if (!inspection || !editor || !ioEditor || !ioStructure || !entityEditor ||
             !entityRenamer || !entityDuplicator || !history || !viewport || !entityClasses ||
-            !outputEditor || !transition || !session || editor != ioEditor ||
+            !outputEditor || !parameterizedIo || !transition || !session || editor != ioEditor ||
             ioEditor != ioStructure || ioStructure != entityEditor ||
             entityEditor != entityRenamer || entityRenamer != entityDuplicator ||
             entityDuplicator != history)
@@ -96,6 +98,7 @@ namespace
         tools.SetLevelViewport(viewport);
         tools.SetEntityClasses(entityClasses);
         tools.SetOutputEditor(outputEditor);
+        tools.SetParameterizedIo(parameterizedIo);
         systems.DependsOn<Eugenix::ImGuiTools, Eugenix::IPlatform, Eugenix::IScene>();
         systems.UsesIfPresent<Eugenix::ImGuiTools, Eugenix::DebugConsole>();
         systems.DependsOn<Eugenix::IInputSystem, Eugenix::IPlatform>();
@@ -122,6 +125,48 @@ namespace
             }
         };
         render();
+        if (levelPath.filename() == "animation_demo.json")
+        {
+            const auto arm = [&]
+            {
+                const auto frame = scene.GetFrame({320, 240});
+                const auto part = std::ranges::find_if(
+                    frame.instances,
+                    [](const auto& instance) { return !instance.deformedVertices.empty(); });
+                if (part == frame.instances.end())
+                    throw std::runtime_error("Animation demo has no deformed vertices");
+                return part->deformedVertices.back().position;
+            };
+            const auto initial = arm();
+            if (!audio || !audio->HasOutput() || audio->IsPlaying(0))
+                throw std::runtime_error("Animation demo click must be silent at spawn");
+            scene.Tick({.deltaSeconds = 0.25f, .camera = {.usePressed = true}});
+            scene.Tick({.deltaSeconds = 0.25f});
+            render();
+            if (arm() == initial || audio->IsPlaying(0))
+                throw std::runtime_error("Latch must deform before playing its click");
+            scene.Tick({.deltaSeconds = 0.06f});
+            if (!audio->IsPlaying(0))
+                throw std::runtime_error("Opening marker did not play the SDL click");
+            scene.Tick({.deltaSeconds = 0.6f});
+            const auto open = arm();
+            SDL_Delay(160);
+            if (open == initial || audio->IsPlaying(0))
+                throw std::runtime_error(
+                    "The latch did not open or the first click did not finish");
+            scene.Tick({.camera = {.usePressed = true}});
+            scene.Tick({.deltaSeconds = 0.59f});
+            if (arm() == open || audio->IsPlaying(0))
+                throw std::runtime_error(
+                    "The latch did not start closing, or clicked before 0.60 seconds");
+            scene.Tick({.deltaSeconds = 0.02f});
+            if (!audio->IsPlaying(0))
+                throw std::runtime_error("Closing marker did not play the SDL click");
+            scene.Tick({.deltaSeconds = 0.7f});
+            if (arm() != initial)
+                throw std::runtime_error("The latch did not return to the closed pose");
+            render();
+        }
         if (levelPath.filename() == "movement_demo.json")
         {
             const auto walk = [&](int count, bool crouch)
