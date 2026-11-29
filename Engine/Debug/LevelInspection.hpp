@@ -23,7 +23,8 @@ namespace Eugenix
         Trigger,
         Button,
         Relay,
-        Door
+        Door,
+        Point
     };
 
     enum class LevelInput : std::uint8_t

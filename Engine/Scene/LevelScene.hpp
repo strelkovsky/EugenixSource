@@ -111,6 +111,10 @@ namespace Eugenix
         };
 
         void InitializeLevel(LoadedLevel level);
+        void PrepareLevel(SystemRegistry& systems);
+        void LogLoaded() const;
+        [[nodiscard]] std::vector<AudioEmitter> PrepareAudio();
+        [[nodiscard]] AudioListener GetAudioListener() const;
         void ReplaceLevel(const std::filesystem::path& path,
                           SystemRegistry& systems,
                           IRenderer& renderer);
@@ -146,6 +150,7 @@ namespace Eugenix
         std::filesystem::path environmentOverride_;
         LogFunction log_;
         const IFileSystem* files_ = nullptr;
+        IAudioSystem* audio_ = nullptr;
         const EntityClassRegistry* classes_ = nullptr;
         LoadedLevel level_;
         std::vector<AxisAlignedBox> meshBounds_;

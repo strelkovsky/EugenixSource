@@ -15,10 +15,11 @@ add_dependencies(EugenixGameLoader EugenixGame)
 
 add_executable(Eugenix main.cpp)
 set_target_properties(Eugenix PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
-target_link_libraries(Eugenix PRIVATE EugenixVulkan EugenixGameLoader EugenixFileSystem EugenixInput)
+target_link_libraries(Eugenix PRIVATE EugenixVulkan EugenixGameLoader EugenixFileSystem EugenixInput EugenixAudio)
 
 add_custom_target(EugenixAssets
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Eugenix>/Assets/Levels"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Eugenix>/Assets/Sounds"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${PROJECT_SOURCE_DIR}/Assets/checker.png"
         "${PROJECT_SOURCE_DIR}/Assets/checker_normal.png"
@@ -39,5 +40,10 @@ add_custom_target(EugenixAssets
         "${PROJECT_SOURCE_DIR}/Assets/Levels/door_panel.gltf"
         "${PROJECT_SOURCE_DIR}/Assets/Levels/pressure_plate.gltf"
         "$<TARGET_FILE_DIR:Eugenix>/Assets/Levels"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${PROJECT_SOURCE_DIR}/Assets/Sounds/button_click.wav"
+        "${PROJECT_SOURCE_DIR}/Assets/Sounds/door_motor.wav"
+        "${PROJECT_SOURCE_DIR}/Assets/Sounds/room_hum.wav"
+        "$<TARGET_FILE_DIR:Eugenix>/Assets/Sounds"
     VERBATIM)
 add_dependencies(Eugenix EugenixAssets)

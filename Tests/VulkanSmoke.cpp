@@ -1,3 +1,4 @@
+#include "Audio/SDLAudioSystem.hpp"
 #include "Graphics/Vulkan/VulkanBackend.hpp"
 #include "Graphics/Vulkan/VulkanRenderer.hpp"
 #include "Core/SceneSimulation.hpp"
@@ -54,6 +55,13 @@ namespace
                 .height = 240,
                 .flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN});
         auto& input = systems.Register<Eugenix::IInputSystem, Eugenix::SDLInputSystem>();
+        Eugenix::SDLAudioSystem* audio = nullptr;
+        if (levelPath.filename() == "transition_start.json")
+        {
+            audio = &static_cast<Eugenix::SDLAudioSystem&>(
+                systems.Register<Eugenix::IAudioSystem, Eugenix::SDLAudioSystem>());
+            systems.DependsOn<Eugenix::IAudioSystem, Eugenix::IPlatform, Eugenix::IFileSystem>();
+        }
         auto& console = systems.Register<Eugenix::DebugConsole, Eugenix::DebugConsole>();
         const auto* inspection = game.GetLevelInspection();
         auto* editor = game.GetLevelEditing();
@@ -192,11 +200,17 @@ namespace
         }
         else if (levelPath.filename() == "transition_start.json")
         {
+            constexpr std::size_t click = 0;
+            constexpr std::size_t motor = 1;
+            constexpr std::size_t hum = 2;
             const auto* definition = entityClasses->GetEntityClass("exit_portal");
             if (!definition || definition->type != "trigger_changelevel" ||
                 entityClasses->GetEntityProperties("exit_portal") !=
                     std::vector<std::string>{"transition_exit.json"})
                 throw std::runtime_error("The game module did not register the transition trigger");
+            if (!audio || !audio->HasOutput() || audio->IsPlaying(click) ||
+                audio->IsPlaying(motor) || !audio->IsPlaying(hum))
+                throw std::runtime_error("Expected only the hall ambience on the first map");
 
             scene.Tick({.deltaSeconds = 0.4f, .camera = {.moveRight = 1}});
             scene.Tick({.deltaSeconds = 0.9f, .camera = {.moveForward = 1}});
@@ -205,11 +219,21 @@ namespace
             if (!ray || ray->result != Eugenix::DebugRayResult::Button ||
                 transition->ApplyPendingLevelChange(systems, renderer))
                 throw std::runtime_error("Expected the button to open the gate before transition");
+            if (!audio->IsPlaying(click) || audio->IsPlaying(motor))
+                throw std::runtime_error("The button must click immediately and queue the motor");
+            scene.Tick({.deltaSeconds = 0.49f});
+            if (audio->IsPlaying(motor))
+                throw std::runtime_error("The motor started before the relay delay elapsed");
+            scene.Tick({.deltaSeconds = 0.02f});
+            if (!audio->IsPlaying(motor))
+                throw std::runtime_error("The relay did not start the door motor after its delay");
             scene.Tick({.deltaSeconds = 3.0f});
             scene.Tick({.deltaSeconds = 0.4f, .camera = {.moveRight = -1}});
             scene.Tick({.deltaSeconds = 1.5f, .camera = {.moveForward = 1}});
-            if (!transition->ApplyPendingLevelChange(systems, renderer))
+            if (!audio->IsPlaying(hum) || !transition->ApplyPendingLevelChange(systems, renderer))
                 throw std::runtime_error("Walking through the portal did not load the next level");
+            if (audio->IsPlaying(click) || audio->IsPlaying(motor) || audio->IsPlaying(hum))
+                throw std::runtime_error("Level transition did not clear the first map's audio");
             const auto destination = inspection->InspectLevel();
             if (destination.entities.size() != 1 || destination.entities[0].name != "arrival" ||
                 scene.GetFrame({320, 240}).camera.view == spawn ||

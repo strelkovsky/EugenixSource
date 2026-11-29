@@ -32,6 +32,8 @@ namespace Eugenix
                 return "Relay";
             case InspectionEntityKind::Door:
                 return "Door";
+            case InspectionEntityKind::Point:
+                return "Point";
             }
             return "";
         }
@@ -47,9 +49,19 @@ namespace Eugenix
         {
             for (std::size_t i = 0; i < definition.keys.size(); ++i)
             {
-                const std::string label(definition.keys[i].name);
-                ImGui::SetNextItemWidth(250.0f);
-                ImGui::InputText(label.c_str(), &values[i]);
+                const auto& key = definition.keys[i];
+                const std::string label(key.name);
+                if (key.type == EntityKeyType::Boolean)
+                {
+                    bool enabled = values[i] == "true";
+                    if (ImGui::Checkbox(label.c_str(), &enabled))
+                        values[i] = enabled ? "true" : "false";
+                }
+                else
+                {
+                    ImGui::SetNextItemWidth(250.0f);
+                    ImGui::InputText(label.c_str(), &values[i]);
+                }
             }
         }
 
@@ -374,14 +386,18 @@ namespace Eugenix
                         newEntityClass_ = definition;
                         newEntityKind_ = static_cast<std::size_t>(InspectionEntityKind::Trigger);
                         newEntityPosition_[1] = 0.0f;
-                        entityProperties_.assign(definition->keys.size(), {});
+                        entityProperties_.clear();
+                        for (const auto& key : definition->keys)
+                            entityProperties_.emplace_back(key.defaultValue);
                     }
                     if (definition == newEntityClass_)
                         ImGui::SetItemDefaultFocus();
                 }
             ImGui::EndCombo();
         }
-        const auto placementKind = kinds[newEntityKind_];
+        const auto placementKind = newEntityClass_ && newEntityClass_->host == EntityHost::Point
+                                       ? InspectionEntityKind::Point
+                                       : kinds[newEntityKind_];
         ImGui::SetNextItemWidth(250.0f);
         ImGui::InputText("Name", newEntityName_.data(), newEntityName_.size());
         if (placementKind != InspectionEntityKind::Relay)
@@ -391,7 +407,8 @@ namespace Eugenix
         }
         if (placementKind == InspectionEntityKind::Door ||
             placementKind == InspectionEntityKind::Trigger ||
-            placementKind == InspectionEntityKind::Button)
+            placementKind == InspectionEntityKind::Button ||
+            placementKind == InspectionEntityKind::Point)
         {
             ImGui::SetNextItemWidth(250.0f);
             const auto* hint =

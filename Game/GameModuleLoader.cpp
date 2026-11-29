@@ -1,4 +1,5 @@
 #include "GameModuleLoader.hpp"
+#include "Audio/IAudioSystem.hpp"
 #include "Core/LevelTransition.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "Debug/LevelInspection.hpp"
@@ -120,6 +121,7 @@ namespace Eugenix
         auto& module =
             systems.RegisterFromFactory<IScene, IGameModule>(factory_, GameModuleVersion);
         systems.DependsOn<IScene, IFileSystem>();
+        systems.UsesIfPresent<IScene, IAudioSystem>();
         module.Configure(options);
         return module;
     }

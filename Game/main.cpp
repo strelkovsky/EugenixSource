@@ -1,4 +1,5 @@
 #include "Core/Application.hpp"
+#include "Audio/SDLAudioSystem.hpp"
 #include "Core/Log.hpp"
 #include "Debug/DebugConsole.hpp"
 #include "Debug/ImGuiTools.hpp"
@@ -62,6 +63,8 @@ int main(int argc, char** argv)
                     Eugenix::SDLPlatform::GetApplicationDataDirectory() / "Assets");
         systems.Register<Eugenix::IPlatform, Eugenix::SDLPlatform>(
             Eugenix::WindowDesc{.flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN});
+        systems.Register<Eugenix::IAudioSystem, Eugenix::SDLAudioSystem>();
+        systems.DependsOn<Eugenix::IAudioSystem, Eugenix::IPlatform, Eugenix::IFileSystem>();
         systems.Register<Eugenix::DebugConsole, Eugenix::DebugConsole>();
         auto& tools = systems.Register<Eugenix::ImGuiTools, Eugenix::ImGuiTools>(
             gameModule.GetLevelInspection(),

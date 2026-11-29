@@ -163,7 +163,7 @@ namespace Eugenix
         }
         else if (entity.kind == InspectionEntityKind::Trigger)
             level.triggers[placement.objectIndex].bounds = *bounds;
-        else
+        else if (entity.kind == InspectionEntityKind::Button)
             level.buttons[placement.objectIndex].bounds = *bounds;
 
         for (std::size_t i = placement.firstInstance;

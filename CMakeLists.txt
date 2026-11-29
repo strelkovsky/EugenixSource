@@ -27,6 +27,8 @@ target_include_directories(EugenixFileSystem PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_compile_definitions(EugenixFileSystem PRIVATE EUGENIX_FILESYSTEM_BUILD)
 target_link_libraries(EugenixFileSystem PRIVATE EugenixFileIO)
 set_target_properties(EugenixFileSystem PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+add_library(EugenixAudioMixer STATIC Engine/Audio/SpatialMixer.cpp)
+target_include_directories(EugenixAudioMixer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Engine)
 
 if(EUGENIX_BUILD_APP OR BUILD_TESTING)
     include(FetchContent)
@@ -58,6 +60,7 @@ if(EUGENIX_BUILD_APP OR BUILD_TESTING)
         Engine/Scene/LevelLoader.cpp
         Engine/Scene/LevelTransform.cpp
         Engine/Scene/LevelScene.cpp
+        Engine/Scene/LevelAudio.cpp
         Engine/Scene/LevelViewport.cpp
         Engine/Scene/SceneCameraController.cpp
         Engine/Scene/SceneLighting.cpp)
@@ -77,6 +80,8 @@ if(EUGENIX_BUILD_APP)
     endif()
     add_library(EugenixPlatform STATIC Engine/Platform/SDLPlatform.cpp)
     target_link_libraries(EugenixPlatform PUBLIC EugenixCore SDL3::SDL3)
+    add_library(EugenixAudio STATIC Engine/Audio/SDLAudioSystem.cpp)
+    target_link_libraries(EugenixAudio PUBLIC EugenixAudioMixer EugenixPlatform PRIVATE EugenixFileIO)
     FetchContent_Declare(imgui
         URL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.91.9b
         URL_HASH SHA256=8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb
@@ -152,7 +157,7 @@ endif()
 
 if(BUILD_TESTING)
     add_executable(EugenixCoreTests Tests/CoreTests.cpp)
-    target_link_libraries(EugenixCoreTests PRIVATE EugenixCore EugenixRHI)
+    target_link_libraries(EugenixCoreTests PRIVATE EugenixCore EugenixRHI EugenixAudioMixer)
     add_test(NAME EugenixCoreTests COMMAND EugenixCoreTests)
     add_executable(EugenixFileSystemTests Tests/FileSystemTests.cpp)
     target_link_libraries(EugenixFileSystemTests PRIVATE EugenixFileSystem EugenixFileIO)
@@ -161,9 +166,10 @@ if(BUILD_TESTING)
     add_executable(EugenixGltfTests Tests/GltfTests.cpp)
     target_link_libraries(EugenixGltfTests PRIVATE EugenixResources)
     add_test(NAME EugenixGltfTests COMMAND EugenixGltfTests "${CMAKE_CURRENT_SOURCE_DIR}/Assets/demo_beacon.glb")
-    add_executable(EugenixLevelEntityTests Tests/LevelEntityTests.cpp)
+    add_executable(EugenixLevelEntityTests Tests/LevelEntityTests.cpp Game/EntityClasses.cpp)
+    target_include_directories(EugenixLevelEntityTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Game")
     target_link_libraries(EugenixLevelEntityTests PRIVATE
-        EugenixScene EugenixCore EugenixFileIO nlohmann_json::nlohmann_json)
+        EugenixScene EugenixCore EugenixFileIO EugenixAudioMixer nlohmann_json::nlohmann_json)
     add_test(NAME EugenixLevelEntityTests COMMAND EugenixLevelEntityTests
         "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_demo.json"
         "${CMAKE_CURRENT_BINARY_DIR}/Testing/entities")
@@ -173,7 +179,7 @@ option(EUGENIX_VULKAN_SMOKE_TEST "Enable Vulkan integration test (requires a dis
 if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     add_executable(EugenixVulkanSmoke Tests/VulkanSmoke.cpp)
     target_link_libraries(EugenixVulkanSmoke PRIVATE
-        EugenixVulkan EugenixGameLoader EugenixFileSystem EugenixInput EugenixResources)
+        EugenixVulkan EugenixGameLoader EugenixFileSystem EugenixInput EugenixResources EugenixAudio)
     add_dependencies(EugenixVulkanSmoke EugenixAssets)
     target_include_directories(EugenixVulkanSmoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_test(NAME EugenixVulkanSmoke COMMAND EugenixVulkanSmoke)
@@ -183,6 +189,7 @@ if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     add_test(NAME EugenixVulkanLevelTransitionSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/transition_start.json)
     set_tests_properties(EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles")
+    set_tests_properties(EugenixVulkanLevelTransitionSmoke PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
     set_tests_properties(EugenixVulkanSmoke EugenixVulkanCubeSmoke EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
         FAIL_REGULAR_EXPRESSION "Validation Error|SYNC-HAZARD")
 endif()

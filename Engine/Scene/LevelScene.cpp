@@ -78,19 +78,32 @@ namespace Eugenix
 
     bool LevelScene::Initialize(SystemRegistry& systems)
     {
+        PrepareLevel(systems);
+        if (audio_)
+            audio_->ReplaceEmitters(PrepareAudio(), GetAudioListener());
+        LogLoaded();
+        return true;
+    }
+
+    void LevelScene::PrepareLevel(SystemRegistry& systems)
+    {
         files_ = systems.TryGet<IFileSystem>();
+        audio_ = systems.TryGet<IAudioSystem>();
         savedDocument_ =
             std::make_shared<const std::vector<std::uint8_t>>(ReadWholeFile(path_, files_));
         InitializeLevel(
             LoadLevelDocument(*savedDocument_, path_, environmentOverride_, files_, classes_));
         undo_.reserve(MaxEditHistory);
         redo_.reserve(MaxEditHistory);
+    }
+
+    void LevelScene::LogLoaded() const
+    {
         if (log_)
         {
             const auto label = path_.generic_u8string();
             log_(LogLevel::Info, "Level", "Loaded " + std::string(label.begin(), label.end()));
         }
-        return true;
     }
 
     void LevelScene::InitializeLevel(LoadedLevel level)
@@ -124,6 +137,9 @@ namespace Eugenix
 
     void LevelScene::Shutdown() noexcept
     {
+        if (audio_)
+            audio_->ReplaceEmitters({}, {});
+        audio_ = nullptr;
         doors_.clear();
         colliders_.clear();
         player_.reset();
@@ -171,11 +187,17 @@ namespace Eugenix
                                   IRenderer& renderer)
     {
         LevelScene replacement(path, environmentOverride_, log_, classes_);
-        replacement.Initialize(systems);
+        replacement.PrepareLevel(systems);
+        auto emitters = replacement.PrepareAudio();
         // Пока CPU- и GPU-ресурсы не готовы, текущая сцена остаётся доступной.
         renderer.ReplaceSceneAssets(replacement.GetAssets());
+        // Старые звуки останавливаются только после успешной подготовки новой карты.
+        if (replacement.audio_)
+            replacement.audio_->ReplaceEmitters(std::move(emitters),
+                                                replacement.GetAudioListener());
         static_assert(std::is_nothrow_move_assignable_v<LevelScene>);
         *this = std::move(replacement);
+        LogLoaded();
     }
 
     void LevelScene::CollectDebugBoxes(std::vector<DebugBox>& boxes) const
@@ -266,6 +288,8 @@ namespace Eugenix
                                                        occupied ? &*occupied : nullptr);
         if (door && door->colliderIndex)
             colliders_[*door->colliderIndex] = *movingBounds;
+        if (const auto emitter = level_.placements[index].audioEmitter; audio_ && emitter)
+            audio_->SetEmitterPosition(*emitter, transform.position);
     }
 
     std::pair<std::size_t, std::size_t> LevelScene::LocateConnection(std::size_t index) const
@@ -607,8 +631,12 @@ namespace Eugenix
                                          std::span<const std::string> properties)
     {
         const auto* definition = classes_ ? classes_->Find(type) : nullptr;
-        if (!definition || placement.kind != InspectionEntityKind::Trigger)
-            throw std::runtime_error("Unknown registered trigger class");
+        if (!definition)
+            throw std::runtime_error("Unknown registered entity class");
+        const auto kind = definition->host == EntityHost::Point ? InspectionEntityKind::Point
+                                                                : InspectionEntityKind::Trigger;
+        if (placement.kind != kind)
+            throw std::runtime_error("Entity placement does not match its class");
         StageEntityChange([&](auto& document)
                           { InsertLevelEntity(document, placement, definition, properties); });
     }
@@ -683,7 +711,7 @@ namespace Eugenix
                     EmitOutputs(trigger.onEnter, at);
                 else if (!placement.entityClass->touchInput.empty())
                     pendingInputs_.emplace(at,
-                                           PendingInput{{LevelTargetKind::RegisteredTrigger,
+                                           PendingInput{{LevelTargetKind::Registered,
                                                          placement.objectIndex,
                                                          trigger.entityIndex},
                                                         placement.entityClass->touchInput});
@@ -772,7 +800,7 @@ namespace Eugenix
                 EmitOutputs(level_.relays[index].onTrigger, at);
                 continue;
             }
-            if (command.target.kind == LevelTargetKind::RegisteredTrigger)
+            if (command.target.kind == LevelTargetKind::Registered)
             {
                 const auto& placement = level_.placements[command.target.entityIndex];
                 const auto inputs = placement.entityClass->inputs;
@@ -785,8 +813,10 @@ namespace Eugenix
                         continue;
                     pendingLevel_.emplace(action.nextLevel);
                 }
-                if (action.fireOutput)
-                    EmitOutputs(level_.triggers[index].onEnter, at);
+                if (action.fireOutput && EntityOutputEvent(level_, command.target.entityIndex))
+                    EmitOutputs(EntityOutputs(level_, command.target.entityIndex), at);
+                if (action.audioCommand && audio_ && placement.audioEmitter)
+                    audio_->Command(*placement.audioEmitter, *action.audioCommand);
                 continue;
             }
 
@@ -855,6 +885,8 @@ namespace Eugenix
         const auto initialPosition =
             player_ ? player_->GetFeetPosition() : camera_.GetFreePosition();
         camera_.Tick(input.camera, input.deltaSeconds, player_ ? &*player_ : nullptr, colliders_);
+        if (audio_)
+            audio_->SetListener(GetAudioListener());
         // Для ходьбы проверяем ноги, для летающей камеры её координаты.
         if (input.camera.mode == CameraMode::Free)
         {

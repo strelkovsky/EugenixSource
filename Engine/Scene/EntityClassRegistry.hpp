@@ -1,6 +1,8 @@
 #pragma once
+#include "Audio/IAudioSystem.hpp"
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -11,10 +13,25 @@ namespace Eugenix
 {
     inline constexpr std::array BuiltInEntityTypes{"spawn", "trigger", "button", "relay", "door"};
 
+    enum class EntityHost
+    {
+        Trigger,
+        Point
+    };
+
+    enum class EntityKeyType
+    {
+        Text,
+        Number,
+        Boolean
+    };
+
     struct EntityKey
     {
         std::string_view name;
         bool required = false;
+        EntityKeyType type = EntityKeyType::Text;
+        std::string_view defaultValue;
     };
 
     struct EntityInputResult
@@ -22,12 +39,22 @@ namespace Eugenix
         bool fireOutput = false;
         // Строка должна ссылаться на свойство сущности или статические данные.
         std::string_view nextLevel;
+        std::optional<AudioCommand> audioCommand;
     };
 
     struct EntityInputDefinition
     {
         std::string_view name;
         EntityInputResult (*invoke)(std::span<const std::string> values);
+    };
+
+    struct EntitySound
+    {
+        std::string file;
+        float radius;
+        float volume;
+        bool loop;
+        bool startSilent;
     };
 
     struct EntityClass
@@ -38,6 +65,8 @@ namespace Eugenix
         std::span<const EntityInputDefinition> inputs;
         std::string_view touchInput;
         const char* output;
+        EntityHost host = EntityHost::Trigger;
+        EntitySound (*sound)(std::span<const std::string> values) = nullptr;
     };
 
     class EntityClassRegistry final
@@ -75,9 +104,10 @@ namespace Eugenix
                     throw std::logic_error("Invalid or duplicate entity input");
             }
             if (!definition.touchInput.empty() &&
-                !std::ranges::any_of(definition.inputs,
-                                     [&](const auto& input)
-                                     { return input.name == definition.touchInput; }))
+                (definition.host != EntityHost::Trigger ||
+                 !std::ranges::any_of(definition.inputs,
+                                      [&](const auto& input)
+                                      { return input.name == definition.touchInput; })))
                 throw std::logic_error("Unknown touch input");
             classes_.push_back(&definition);
         }

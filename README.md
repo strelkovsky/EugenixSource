@@ -66,6 +66,12 @@
 
 `trigger_changelevel` принимает относительный путь к JSON в поле `map`. Триггер срабатывает при входе в объём или получении команды `ChangeLevel`. Он посылает `OnChangeLevel` в текущем уровне. Переход выполняется между симуляцией и отрисовкой после подготовки ресурсов. При ошибке загрузки текущий уровень остаётся доступен, а причина появляется в журнале.
 
+## Пространственный звук
+
+`ambient_generic` — точечная сущность из реестра `Game`. Поле `message` задаёт путь к WAV относительно JSON уровня, `radius` — радиус слышимости в единицах сцены, а `volume` — громкость от 0 до 1. Поле `loop` включает зацикливание и по умолчанию равно `true`. Поле `startSilent` оставляет зацикленный звук выключенным при входе на карту. Звук воспроизводится из позиции сущности, а панорама и затухание вычисляются относительно камеры.
+
+Входы `PlaySound`, `StopSound` и `ToggleSound` доступны в инспекторе и работают с обычными задержками I/O. На `transition_start.json` кнопка сразу запускает щелчок, а реле запускает мотор двери через 0,5 с. В первой комнате также звучит фоновый гул. При переходе или `reload` звуковой поток очищается, и включаются источники новой сцены. Именование класса и входов основано на [реализации `CAmbientGeneric` в Source SDK](https://github.com/ValveSoftware/source-sdk-2013/blob/master/src/game/server/sound.cpp#L193).
+
 ## Отладочная консоль
 
 Нажмите клавишу **` / ~** (физическая клавиша **Ё**), чтобы открыть консоль ImGui. Нажмите **Enter**, чтобы выполнить команду, и **Esc**, чтобы закрыть окно. Общий журнал показывает категории и уровни `INFO`, `WARN`, `ERROR` в терминале и в консоли игры.
@@ -119,14 +125,15 @@
 
 | Подсистема | Обязательные зависимости | Необязательные зависимости |
 | --- | --- | --- |
-| Игровая сцена `IScene` | `IFileSystem` | |
+| Звук `IAudioSystem` | `IPlatform`, `IFileSystem` | |
+| Игровая сцена `IScene` | `IFileSystem` | `IAudioSystem` |
 | Инструменты `ImGuiTools` | `IPlatform`, `IScene` | `DebugConsole` |
 | Ввод `IInputSystem` | `IPlatform` | `ImGuiTools` |
 | Рендерер `IRenderer` | `IPlatform`, `IScene` | `IInputSystem`, `DebugConsole`, `ImGuiTools` |
 
 Данные инспектора доступны через `EugenixLevelInspection001`. Интерфейс `EugenixLevelEditing001` поддерживает редактирование трансформаций и сохранение уровня, `EugenixLevelEditing002` позволяет менять связи I/O, `EugenixLevelEditing003` добавляет создание и удаление связей, `EugenixLevelEditing004` добавляет создание и удаление сущностей, `EugenixLevelEditing005` поддерживает переименование, `EugenixLevelEditing006` — дублирование, а `EugenixLevelEditing007` добавляет историю правок.
 
-`Game/EntityClasses.cpp` регистрирует классы на базе объёмного триггера. Описание задаёт значение `type` в JSON, строковые свойства, именованные входы, выход и команду при входе в объём. Загрузчик и инспектор используют это описание через реестр, а игровой цикл применяет переход через `EugenixLevelTransition001`. Инспектор получает описания через `EugenixLevelEntityClasses001`. При регистрации и именовании перехода ориентировались на [словарь фабрик Source SDK](https://github.com/ValveSoftware/source-sdk-2013/blob/master/src/game/server/util.cpp#L63) и [CChangeLevel](https://github.com/ValveSoftware/source-sdk-2013/blob/master/src/game/server/triggers.cpp#L1282).
+`Game/EntityClasses.cpp` регистрирует классы объёмных триггеров и точечных сущностей. Описание задаёт значение `type` в JSON, свойства, именованные входы и выход. Для триггера можно задать команду при входе в объём. Загрузчик и инспектор используют это описание через реестр, а игровой цикл применяет переход через `EugenixLevelTransition001`. Инспектор получает описания через `EugenixLevelEntityClasses001`. При регистрации и именовании перехода ориентировались на [словарь фабрик Source SDK](https://github.com/ValveSoftware/source-sdk-2013/blob/master/src/game/server/util.cpp#L63) и [CChangeLevel](https://github.com/ValveSoftware/source-sdk-2013/blob/master/src/game/server/triggers.cpp#L1282).
 
 ## Загрузка ресурсов
 

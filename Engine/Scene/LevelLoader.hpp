@@ -14,7 +14,7 @@ namespace Eugenix
     {
         Door,
         Relay,
-        RegisteredTrigger
+        Registered
     };
 
     struct LevelTarget
@@ -79,6 +79,9 @@ namespace Eugenix
         LevelOutputHistory outputHistory;
         const EntityClass* entityClass = nullptr;
         std::vector<std::string> properties;
+        std::vector<LevelOutput> pointOutputs;
+        std::optional<EntitySound> sound;
+        std::optional<std::size_t> audioEmitter;
     };
 
     struct LoadedLevel

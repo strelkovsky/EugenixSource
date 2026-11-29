@@ -1,9 +1,11 @@
+#include "Audio/SpatialMixer.hpp"
 #include "Core/SceneSimulation.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "FileSystem/FileIO.hpp"
 #include "Graphics/NullRenderer.hpp"
 #include "Graphics/TransformMatrix.hpp"
 #include "Scene/LevelScene.hpp"
+#include "EntityClasses.hpp"
 #include <nlohmann/json.hpp>
 #include <cmath>
 #include <filesystem>
@@ -1372,6 +1374,97 @@ namespace
               "The queued input must load the destination at its spawn");
     }
 
+    class TestAudio final : public IAudioSystem
+    {
+    public:
+        bool Initialize(SystemRegistry&) override
+        {
+            return true;
+        }
+        void Shutdown() noexcept override
+        {
+            mixer.ReplaceEmitters({}, {});
+        }
+        std::shared_ptr<const AudioClip> LoadClip(const std::filesystem::path& path) const override
+        {
+            Check(path.filename() == "test.wav", "Expected the registered WAV path");
+            return std::make_shared<const AudioClip>(AudioClip{{0.5f}});
+        }
+        void ReplaceEmitters(std::vector<AudioEmitter> emitters,
+                             AudioListener listener) noexcept override
+        {
+            mixer.ReplaceEmitters(std::move(emitters), listener);
+        }
+        void SetListener(AudioListener listener) noexcept override
+        {
+            mixer.SetListener(listener);
+        }
+        void SetEmitterPosition(std::size_t emitter, AudioPosition position) noexcept override
+        {
+            mixer.SetEmitterPosition(emitter, position);
+        }
+        void Command(std::size_t emitter, AudioCommand command) noexcept override
+        {
+            mixer.Command(emitter, command);
+        }
+        bool IsPlaying(std::size_t emitter) const noexcept override
+        {
+            return mixer.IsPlaying(emitter);
+        }
+
+        SpatialMixer mixer;
+    };
+
+    void TestAmbientEntity(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        EntityClassRegistry registry;
+        RegisterGameEntityClasses(registry);
+        const auto path = CopyDoorDemo(demo, dir);
+        SystemRegistry systems;
+        auto& audio = systems.Register<IAudioSystem, TestAudio>();
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(
+            path, std::filesystem::path{}, nullptr, &registry));
+        systems.DependsOn<IScene, IAudioSystem>();
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize(), "Could not initialize ambient entity fixture");
+
+        scene.AddRegisteredEntity(
+            "ambient_generic",
+            {InspectionEntityKind::Point, "speaker", {1, 1, 2}},
+            std::array<std::string, 5>{"test.wav", "6", "0.7", "true", "true"});
+        auto transform = scene.GetEditableTransform("speaker").value();
+        transform.position[0] = 2;
+        scene.SetEntityTransform("speaker", transform);
+        scene.SaveLevel();
+        const auto saved = [&]
+        {
+            std::ifstream input(path);
+            return nlohmann::json::parse(input);
+        }();
+        const auto& speaker = saved["entities"].back();
+        Check(speaker["radius"].is_number() && speaker["loop"].is_boolean() &&
+                  speaker["volume"] == 0.7 && !speaker.contains("halfExtent"),
+              "Point sounds must preserve typed fields without a trigger volume");
+        Check(scene.Reload(systems, renderer) && !audio.IsPlaying(0) &&
+                  scene.GetEditableTransform("speaker")->position == transform.position,
+              "The sound must start silent at its saved position");
+
+        const auto send = [&](const char* input, bool playing)
+        {
+            Check(scene.SendInput("speaker", input),
+                  "Ambient sound did not accept its I/O command");
+            scene.Tick({});
+            Check(audio.IsPlaying(0) == playing, "Ambient sound has the wrong playback state");
+        };
+        send("PlaySound", true);
+        send("StopSound", false);
+        send("ToggleSound", true);
+        send("ToggleSound", false);
+        send("PlaySound", true);
+        Check(scene.Reload(systems, renderer) && !audio.IsPlaying(0),
+              "Reload must discard the previous sound and apply the initial state");
+    }
+
     void TestTransformEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
     {
         const auto path = CopyDoorDemo(demo, dir);
@@ -1491,6 +1584,7 @@ int main(int argc, char** argv)
         TestEditHistory(argv[1], directory / "edit-history");
         TestViewportPicking(argv[1], directory / "viewport-picking");
         TestRegisteredEntity(argv[1], directory / "registered-entity");
+        TestAmbientEntity(argv[1], directory / "ambient-entity");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",

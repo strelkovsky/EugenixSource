@@ -1,3 +1,4 @@
+#include "Audio/SpatialMixer.hpp"
 #include "Core/SceneSimulation.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "Graphics/RHI/RHI.hpp"
@@ -241,6 +242,42 @@ namespace
         simulation.Advance(0.0);
         check(scene.ticks.size() == 10);
     }
+
+    void TestSpatialMixer()
+    {
+        auto clip = std::make_shared<AudioClip>();
+        clip->samples = {0.5f, -0.5f};
+        SpatialMixer mixer;
+        std::array<float, 4> samples{};
+        mixer.ReplaceEmitters({{.clip = clip, .position = {1, 0, 0}, .radius = 4, .loop = true}},
+                              {});
+        mixer.Command(0, AudioCommand::Play);
+        mixer.Mix(samples);
+        check(samples[0] == 0 && samples[1] > 0.25f && samples[2] == 0 && samples[3] < -0.25f);
+        const float nearGain = samples[1];
+        mixer.SetListener({.position = {-1, 0, 0}, .right = {-1, 0, 0}});
+        mixer.Mix(samples);
+        check(samples[0] > 0 && samples[0] < nearGain && samples[1] == 0);
+        mixer.SetEmitterPosition(0, {10, 0, 0});
+        mixer.Mix(samples);
+        check(samples == decltype(samples){} && mixer.IsPlaying(0));
+        mixer.Command(0, AudioCommand::Toggle);
+        check(!mixer.IsPlaying(0));
+        mixer.Command(0, AudioCommand::Toggle);
+        check(mixer.IsPlaying(0));
+        mixer.ReplaceEmitters({}, {});
+        mixer.Mix(samples);
+        check(samples == decltype(samples){} && !mixer.IsPlaying(0));
+
+        mixer.ReplaceEmitters({{.clip = clip}}, {});
+        mixer.Command(0, AudioCommand::Play);
+        mixer.Mix(samples);
+        check(samples[0] > 0 && samples[1] == samples[0] && !mixer.IsPlaying(0));
+        mixer.Command(0, AudioCommand::Play);
+        mixer.Command(0, AudioCommand::Stop);
+        mixer.Mix(samples);
+        check(samples == decltype(samples){});
+    }
 } // namespace
 
 int main()
@@ -252,6 +289,7 @@ int main()
         test(2);
         TestDependencyGraph();
         TestFixedSimulation();
+        TestSpatialMixer();
     }
     catch (const std::exception& e)
     {

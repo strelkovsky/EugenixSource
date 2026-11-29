@@ -30,12 +30,18 @@
             "position": [1.22, 1.30, -0.10],
             "halfExtent": [0.18, 0.18, 0.10],
             "model": {"path": "door_button.gltf"},
-            "onUse": {"target": "gate_relay", "input": "trigger"}
+            "onUse": [
+                {"target": "button_click", "input": "PlaySound"},
+                {"target": "gate_relay", "input": "trigger"}
+            ]
         },
         {
             "type": "relay",
             "name": "gate_relay",
-            "onTrigger": {"target": "lift_gate", "input": "open", "delaySeconds": 0.5}
+            "onTrigger": [
+                {"target": "lift_gate", "input": "open", "delaySeconds": 0.5},
+                {"target": "door_motor", "input": "PlaySound", "delaySeconds": 0.5}
+            ]
         },
         {
             "type": "door",
@@ -51,6 +57,32 @@
             "position": [0, 0, -2.75],
             "halfExtent": [0.84, 1.65, 0.50],
             "map": "transition_exit.json"
+        },
+        {
+            "type": "ambient_generic",
+            "name": "button_click",
+            "position": [1.22, 1.30, -0.10],
+            "message": "../Sounds/button_click.wav",
+            "radius": 5,
+            "volume": 0.9,
+            "loop": false
+        },
+        {
+            "type": "ambient_generic",
+            "name": "door_motor",
+            "position": [0, 1.20, -0.85],
+            "message": "../Sounds/door_motor.wav",
+            "radius": 9,
+            "volume": 0.85,
+            "loop": false
+        },
+        {
+            "type": "ambient_generic",
+            "name": "room_hum",
+            "position": [0, 1.0, 0],
+            "message": "../Sounds/room_hum.wav",
+            "radius": 12,
+            "volume": 0.22
         }
     ]
 }

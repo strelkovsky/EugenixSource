@@ -291,10 +291,37 @@ namespace Eugenix
             return outputs;
         }
 
-        void ValidateEntityProperty(const EntityKey& key, std::string_view value)
+        template <typename Document>
+        Document ParseEntityProperty(const EntityKey& key, std::string_view value)
         {
             if ((key.required && value.empty()) || value.find('\0') != std::string_view::npos)
                 throw std::runtime_error("Invalid entity property: " + std::string(key.name));
+            if (key.type == EntityKeyType::Text)
+                return std::string(value);
+            auto parsed = Document::parse(value, nullptr, false);
+            if ((key.type == EntityKeyType::Boolean && !parsed.is_boolean()) ||
+                (key.type == EntityKeyType::Number && !parsed.is_number()))
+                throw std::runtime_error("Invalid entity property type: " + std::string(key.name));
+            return parsed;
+        }
+
+        void ReadEntityClass(const Json& object,
+                             const EntityClass& definition,
+                             LevelEntityPlacement& placement)
+        {
+            placement.entityClass = &definition;
+            for (const auto& key : definition.keys)
+            {
+                std::string value(key.defaultValue);
+                if (const auto field = object.find(std::string(key.name)); field != object.end())
+                    value =
+                        key.type == EntityKeyType::Text ? field->get<std::string>() : field->dump();
+                const auto parsed = ParseEntityProperty<Json>(key, value);
+                placement.properties.push_back(key.type == EntityKeyType::Text ? std::move(value)
+                                                                               : parsed.dump());
+            }
+            if (definition.sound)
+                placement.sound = definition.sound(placement.properties);
         }
 
         Spawns ReadEntities(const Json& entities,
@@ -367,35 +394,37 @@ namespace Eugenix
                     else if (type == "trigger" || type == "button" || definition)
                     {
                         const auto center = VectorValue(object.at("position"), "position");
-                        const auto bounds = ReadBox(object, center);
-                        const auto kind = type == "button" ? InspectionEntityKind::Button
-                                                           : InspectionEntityKind::Trigger;
+                        const bool point = definition && definition->host == EntityHost::Point;
+                        auto kind = InspectionEntityKind::Trigger;
+                        if (point)
+                            kind = InspectionEntityKind::Point;
+                        else if (type == "button")
+                            kind = InspectionEntityKind::Button;
                         level.entities.push_back({name, kind, Transform{.position = center}});
-                        placement.referenceBounds = bounds;
-                        if (type == "button")
+                        if (!point)
                         {
-                            placement.objectIndex = level.buttons.size();
-                            level.buttons.push_back({bounds});
+                            const auto bounds = ReadBox(object, center);
+                            placement.referenceBounds = bounds;
+                            if (kind == InspectionEntityKind::Button)
+                            {
+                                placement.objectIndex = level.buttons.size();
+                                level.buttons.push_back({bounds});
+                            }
+                            else
+                            {
+                                placement.objectIndex = level.triggers.size();
+                                level.triggers.push_back(
+                                    {.bounds = bounds, .entityIndex = entityIndex});
+                            }
                         }
-                        else
+                        if (definition)
                         {
-                            placement.objectIndex = level.triggers.size();
-                            level.triggers.push_back(
-                                {.bounds = bounds, .entityIndex = entityIndex});
-                            placement.entityClass = definition;
-                            if (definition && !definition->inputs.empty())
-                                level.targets.emplace(
-                                    name,
-                                    LevelTarget{LevelTargetKind::RegisteredTrigger,
-                                                placement.objectIndex,
-                                                entityIndex});
-                            if (definition)
-                                for (const auto& key : definition->keys)
-                                {
-                                    auto value = object.value(std::string(key.name), std::string{});
-                                    ValidateEntityProperty(key, value);
-                                    placement.properties.push_back(std::move(value));
-                                }
+                            ReadEntityClass(object, *definition, placement);
+                            if (!definition->inputs.empty())
+                                level.targets.emplace(name,
+                                                      LevelTarget{LevelTargetKind::Registered,
+                                                                  placement.objectIndex,
+                                                                  entityIndex});
                         }
                         if (const auto model = object.find("model"); model != object.end())
                             models.Place(*model, &*level.entities.back().transform);
@@ -457,7 +486,7 @@ namespace Eugenix
     std::optional<std::string_view>
     FindLevelInput(const LoadedLevel& level, LevelTarget target, std::string_view input)
     {
-        if (target.kind == LevelTargetKind::RegisteredTrigger)
+        if (target.kind == LevelTargetKind::Registered)
         {
             const auto inputs = level.placements[target.entityIndex].entityClass->inputs;
             const auto found = std::ranges::find(inputs, input, &EntityInputDefinition::name);
@@ -490,6 +519,8 @@ namespace Eugenix
                 return level.buttons.at(index).onUse;
             case InspectionEntityKind::Relay:
                 return level.relays.at(index).onTrigger;
+            case InspectionEntityKind::Point:
+                return level.placements.at(entityIndex).pointOutputs;
             default:
                 throw std::logic_error("Entity has no outputs");
             }
@@ -842,8 +873,7 @@ namespace Eugenix
             {
                 const auto& key = definition.keys[i];
                 const auto& value = properties[i];
-                ValidateEntityProperty(key, value);
-                entity[std::string(key.name)] = value;
+                entity[std::string(key.name)] = ParseEntityProperty<OrderedJson>(key, value);
             }
         }
     } // namespace
@@ -854,7 +884,7 @@ namespace Eugenix
                            std::span<const std::string> properties)
     {
         const auto kind = static_cast<std::size_t>(creation.kind);
-        if (kind >= EntityTypes.size())
+        if (!definition && kind >= EntityTypes.size())
             throw std::runtime_error("Unknown entity type");
         if (!document.contains("entities"))
             document["entities"] = OrderedJson::array();
@@ -867,6 +897,11 @@ namespace Eugenix
         {
         case InspectionEntityKind::Spawn:
             entity["position"] = creation.position;
+            break;
+        case InspectionEntityKind::Point:
+            entity["position"] = creation.position;
+            if (!creation.modelPath.empty())
+                entity["model"] = {{"path", creation.modelPath}};
             break;
         case InspectionEntityKind::Trigger:
         case InspectionEntityKind::Button:
