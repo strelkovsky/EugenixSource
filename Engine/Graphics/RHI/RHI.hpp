@@ -290,6 +290,7 @@ namespace Eugenix::RHI
         bool depthWrite = true;
         // Форматы выходов фрагментного шейдера после основного цвета.
         std::vector<Format> additionalColorFormats;
+        bool alphaBlend = false;
     };
 
     class GraphicsPipeline : public Resource
@@ -351,6 +352,7 @@ namespace Eugenix::RHI
         virtual void BeginDepthRendering(DepthAttachment depth) = 0;
         virtual void EndRendering() = 0;
         virtual void SetViewportAndScissor(Extent2D extent, Offset2D offset = {}) = 0;
+        virtual void SetScissor(Extent2D extent, Offset2D offset = {}) = 0;
         virtual void BindPipeline(GraphicsPipeline&) = 0;
         virtual void BindResourceSet(std::uint32_t setIndex, BindingSet&) = 0;
         virtual void BindVertexBuffer(std::uint32_t binding, Buffer&, std::uint64_t offset = 0) = 0;

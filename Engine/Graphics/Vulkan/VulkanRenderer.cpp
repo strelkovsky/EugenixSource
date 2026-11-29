@@ -2,6 +2,7 @@
 #include "Core/Log.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "Debug/DebugConsole.hpp"
+#include "Debug/ImGuiTools.hpp"
 #include "Graphics/DebugOverlay.hpp"
 #include "Input/IInputSystem.hpp"
 #include "Graphics/Scene.hpp"
@@ -29,6 +30,7 @@
 #include "ibl_prefilter_frag.hpp"
 #include "debug_overlay_vert.hpp"
 #include "debug_overlay_frag.hpp"
+#include <imgui.h>
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -228,6 +230,7 @@ namespace Eugenix
         platform_ = platform;
         input_ = systems.TryGet<IInputSystem>();
         console_ = systems.TryGet<DebugConsole>();
+        tools_ = systems.TryGet<ImGuiTools>();
         context_ = Vulkan::CreateContext(window);
         scene_ = &systems.Get<IScene>();
         textureLayout_ = context_.device->CreateBindingLayout({0});
@@ -775,6 +778,7 @@ namespace Eugenix
         shadowPipeline_.reset();
         pointShadowPipeline_.reset();
         debugOverlayPipeline_.reset();
+        imgui_ = {};
         frames_.clear();
         sceneResources_ = {};
         materialLayout_.reset();
@@ -791,6 +795,7 @@ namespace Eugenix
         scene_ = nullptr;
         input_ = nullptr;
         console_ = nullptr;
+        tools_ = nullptr;
         compositeFormat_ = RHI::Format::Undefined;
         if (platform_)
         {
@@ -812,8 +817,7 @@ namespace Eugenix
                                           RHI::Extent2D extent,
                                           RHI::Format format)
     {
-        if (!console_ ||
-            !(console_->IsOpen() || console_->ShowColliders() || console_->ShowUseRay()))
+        if (!console_ || !(console_->ShowColliders() || console_->ShowUseRay()))
             return;
         const auto vertices = BuildDebugOverlay(*scene_, camera, *console_, extent);
         if (vertices.empty())
@@ -859,6 +863,7 @@ namespace Eugenix
 
         if (input_)
             UpdateExposureControls(input_->GetFrame(), delta);
+        const auto* ui = tools_ ? tools_->BuildFrame() : nullptr;
         auto* frame = context_.device->BeginFrame(*context_.swapchain);
         if (!frame)
             return;
@@ -1175,6 +1180,8 @@ namespace Eugenix
 
         const bool encodeSrgb =
             format == RHI::Format::RGBA8_UNorm || format == RHI::Format::BGRA8_UNorm;
+        if (ui && ui->TotalIdxCount)
+            imgui_.Prepare(*context_.device, commands, format);
         commands.Barrier(
             RHI::TextureBarrier{&target, ResourceState::Undefined, ResourceState::RenderTarget});
         commands.BeginRendering(target, {});
@@ -1184,6 +1191,8 @@ namespace Eugenix
         commands.BindResourceSet(1, *resources.exposureBinding);
         commands.Draw(3, encodeSrgb ? 3 : 0);
         DrawDebugOverlay(commands, resources, scene.camera, extent, format);
+        if (ui)
+            imgui_.Draw(*context_.device, commands, resources.gui, *ui, extent);
         commands.EndRendering();
         commands.Barrier(
             RHI::TextureBarrier{&target, ResourceState::RenderTarget, ResourceState::Present});

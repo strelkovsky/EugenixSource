@@ -6,6 +6,7 @@
 namespace Eugenix
 {
     class IScene;
+    class ILevelInspection;
     class SystemRegistry;
     struct GameLaunchOptions;
 
@@ -15,6 +16,7 @@ namespace Eugenix
         GameModuleLoader();
 
         [[nodiscard]] CreateInterfaceFn GetFactory() const noexcept;
+        [[nodiscard]] const ILevelInspection* GetLevelInspection() const noexcept;
         IScene& RegisterScene(SystemRegistry& systems, const GameLaunchOptions& options) const;
 
     private:

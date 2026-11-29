@@ -144,6 +144,16 @@ namespace Eugenix
         return lastUseRay_;
     }
 
+    LevelInspection LevelScene::InspectLevel() const
+    {
+        auto result = level_.inspection;
+        // Дверь может сдвинуться после загрузки, поэтому читаем её текущее положение.
+        for (const auto& door : level_.doors)
+            result.entities[door.entityIndex].transform =
+                level_.instances[door.firstInstance].transform;
+        return result;
+    }
+
     void LevelScene::CheckTriggers(const std::array<float, 3>& position,
                                    const std::array<float, 3>& initialPosition,
                                    double elapsed)

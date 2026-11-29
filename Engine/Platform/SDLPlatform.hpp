@@ -15,12 +15,6 @@ namespace Eugenix
         SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
     };
 
-    struct SDLInputEvent
-    {
-        SDL_Event event;
-        std::string text;
-    };
-
     class SDLPlatform final : public IPlatform
     {
     public:
@@ -39,16 +33,20 @@ namespace Eugenix
         {
             return window_;
         }
-        [[nodiscard]] std::span<const SDLInputEvent> GetInputEvents() const noexcept
+        [[nodiscard]] std::span<const SDL_Event> GetInputEvents() const noexcept
         {
             return inputEvents_;
         }
+        using EventSink = void (*)(void*, const SDL_Event&);
+        void SetEventSink(EventSink sink, void* data = nullptr) noexcept;
 
     private:
         WindowDesc desc_;
         SDL_Window* window_ = nullptr;
         bool shouldClose_ = false;
-        std::vector<SDLInputEvent> inputEvents_;
+        std::vector<SDL_Event> inputEvents_;
+        EventSink eventSink_ = nullptr;
+        void* eventSinkData_ = nullptr;
         bool initialized_ = false;
     };
 } // namespace Eugenix

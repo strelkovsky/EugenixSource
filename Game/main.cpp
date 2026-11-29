@@ -1,6 +1,7 @@
 #include "Core/Application.hpp"
 #include "Core/Log.hpp"
 #include "Debug/DebugConsole.hpp"
+#include "Debug/ImGuiTools.hpp"
 #include "FileSystem/FileSystemModule.hpp"
 #include "Graphics/Vulkan/VulkanRenderer.hpp"
 #include "Input/SDLInputSystem.hpp"
@@ -61,13 +62,19 @@ int main(int argc, char** argv)
         systems.Register<Eugenix::IPlatform, Eugenix::SDLPlatform>(
             Eugenix::WindowDesc{.flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN});
         systems.Register<Eugenix::DebugConsole, Eugenix::DebugConsole>();
+        systems.Register<Eugenix::ImGuiTools, Eugenix::ImGuiTools>(gameModule.GetLevelInspection());
         systems.Register<Eugenix::IInputSystem, Eugenix::SDLInputSystem>();
         systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>();
         gameModule.RegisterScene(systems, options);
+        systems.DependsOn<Eugenix::ImGuiTools, Eugenix::IPlatform, Eugenix::IScene>();
+        systems.UsesIfPresent<Eugenix::ImGuiTools, Eugenix::DebugConsole>();
         systems.DependsOn<Eugenix::IInputSystem, Eugenix::IPlatform>();
-        systems.UsesIfPresent<Eugenix::IInputSystem, Eugenix::DebugConsole>();
+        systems.UsesIfPresent<Eugenix::IInputSystem, Eugenix::ImGuiTools>();
         systems.DependsOn<Eugenix::IRenderer, Eugenix::IPlatform, Eugenix::IScene>();
-        systems.UsesIfPresent<Eugenix::IRenderer, Eugenix::IInputSystem, Eugenix::DebugConsole>();
+        systems.UsesIfPresent<Eugenix::IRenderer,
+                              Eugenix::IInputSystem,
+                              Eugenix::DebugConsole,
+                              Eugenix::ImGuiTools>();
         return app.Run();
     }
     catch (const std::exception& error)

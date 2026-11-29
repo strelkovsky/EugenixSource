@@ -4,6 +4,8 @@
 #include "Core/SystemRegistry.hpp"
 #include "Core/Log.hpp"
 #include "Debug/DebugConsole.hpp"
+#include "Debug/ImGuiTools.hpp"
+#include "Debug/LevelInspection.hpp"
 #include "FileSystem/FileSystemModule.hpp"
 #include "Platform/SDLPlatform.hpp"
 #include "Graphics/TriangleGeometry.hpp"
@@ -14,6 +16,7 @@
 #include <SDL3/SDL.h>
 #include "triangle_vert.hpp"
 #include "triangle_frag.hpp"
+#include <algorithm>
 #include <iostream>
 #include <cstring>
 #include <filesystem>
@@ -50,10 +53,19 @@ namespace
                 .flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN});
         auto& input = systems.Register<Eugenix::IInputSystem, Eugenix::SDLInputSystem>();
         auto& console = systems.Register<Eugenix::DebugConsole, Eugenix::DebugConsole>();
+        const auto* inspection = game.GetLevelInspection();
+        if (!inspection)
+            throw std::runtime_error("Game module did not expose level inspection");
+        auto& tools = systems.Register<Eugenix::ImGuiTools, Eugenix::ImGuiTools>(inspection);
+        systems.DependsOn<Eugenix::ImGuiTools, Eugenix::IPlatform, Eugenix::IScene>();
+        systems.UsesIfPresent<Eugenix::ImGuiTools, Eugenix::DebugConsole>();
         systems.DependsOn<Eugenix::IInputSystem, Eugenix::IPlatform>();
-        systems.UsesIfPresent<Eugenix::IInputSystem, Eugenix::DebugConsole>();
+        systems.UsesIfPresent<Eugenix::IInputSystem, Eugenix::ImGuiTools>();
         systems.DependsOn<Eugenix::IRenderer, Eugenix::IPlatform, Eugenix::IScene>();
-        systems.UsesIfPresent<Eugenix::IRenderer, Eugenix::IInputSystem, Eugenix::DebugConsole>();
+        systems.UsesIfPresent<Eugenix::IRenderer,
+                              Eugenix::IInputSystem,
+                              Eugenix::DebugConsole,
+                              Eugenix::ImGuiTools>();
         if (!systems.Initialize())
             throw std::runtime_error("Could not initialize scene demo");
 
@@ -73,6 +85,37 @@ namespace
         render();
         if (levelPath.filename() == "door_demo.json")
         {
+            const auto snapshot = inspection->InspectLevel();
+            const auto hasLink = [&](const char* from,
+                                     const char* to,
+                                     const char* output,
+                                     const char* input,
+                                     float delay)
+            {
+                return std::ranges::any_of(
+                    snapshot.connections,
+                    [&](const auto& edge)
+                    {
+                        return snapshot.entities.at(edge.source).name == from &&
+                               snapshot.entities.at(edge.target).name == to &&
+                               edge.output == output && edge.input == input &&
+                               edge.delaySeconds == delay;
+                    });
+            };
+            if (snapshot.entities.size() != 5 ||
+                !hasLink("wall_button", "gate_relay", "onUse", "trigger", 0.0f) ||
+                !hasLink("gate_relay", "lift_gate", "onTrigger", "toggle", 0.5f))
+                throw std::runtime_error("Door demo inspection is missing entities or I/O links");
+            const auto doorPosition = [&]
+            {
+                const auto level = inspection->InspectLevel();
+                const auto door = std::ranges::find(
+                    level.entities, "lift_gate", &Eugenix::InspectionEntity::name);
+                if (door == level.entities.end() || !door->transform)
+                    throw std::runtime_error("Inspector has no door transform");
+                return door->transform->position;
+            };
+            const auto closedPosition = doorPosition();
             const auto doorBottom = [&]
             {
                 std::vector<Eugenix::DebugBox> boxes;
@@ -104,21 +147,19 @@ namespace
                 throw std::runtime_error("Door moved before the relay delay elapsed");
             for (int i = 0; i < 150; ++i)
                 scene.Tick(step);
-            if (doorBottom() - closed < 2.5f)
+            if (doorBottom() - closed < 2.5f || doorPosition()[1] - closedPosition[1] < 2.5f)
                 throw std::runtime_error("Door demo did not open through the game module");
 
             console.SetOpen(true);
-            console.AppendText("colliders on");
-            console.Submit();
-            console.AppendText("use_ray on");
-            console.Submit();
+            tools.SetInspectorOpen(true);
+            console.Execute("colliders on");
+            console.Execute("use_ray on");
             render();
-            console.AppendText("reload");
-            console.Submit();
+            console.Execute("reload");
             if (!console.TakeReloadRequest() || !scene.Reload(systems, renderer))
                 throw std::runtime_error("Door demo reload was not executed");
             if (scene.GetDebugUseRay() || doorBottom() != closed ||
-                scene.GetFrame({320, 240}).camera.view != spawn)
+                doorPosition() != closedPosition || scene.GetFrame({320, 240}).camera.view != spawn)
                 throw std::runtime_error("Door demo reload did not restore the initial state");
             render();
         }

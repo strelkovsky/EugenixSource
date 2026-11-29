@@ -13,7 +13,6 @@ namespace Eugenix
 
     void DebugConsole::Shutdown() noexcept
     {
-        line_.clear();
         open_ = colliders_ = useRay_ = reloadRequested_ = false;
     }
 
@@ -22,28 +21,9 @@ namespace Eugenix
         open_ = open;
     }
 
-    void DebugConsole::AppendText(std::string_view text)
+    void DebugConsole::Execute(std::string_view commandLine)
     {
-        constexpr std::size_t maxLineBytes = 128;
-        for (const unsigned char character : text)
-        {
-            if (line_.size() == maxLineBytes)
-                break;
-            // Команды ASCII. Символ клавиши открытия консоли не попадает в строку.
-            if (character >= ' ' && character <= '~' && character != '`' && character != '~')
-                line_.push_back(static_cast<char>(character));
-        }
-    }
-
-    void DebugConsole::Backspace() noexcept
-    {
-        if (!line_.empty())
-            line_.pop_back();
-    }
-
-    void DebugConsole::Submit()
-    {
-        const auto line = std::exchange(line_, {});
+        const std::string line(commandLine);
         std::istringstream words(line);
         std::string command, argument, trailing;
         if (!(words >> command))

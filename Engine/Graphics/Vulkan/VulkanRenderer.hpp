@@ -1,4 +1,5 @@
 #pragma once
+#include "Graphics/ImGuiRenderer.hpp"
 #include "Graphics/IRenderer.hpp"
 #include "Graphics/Scene.hpp"
 #include "VulkanBackend.hpp"
@@ -10,6 +11,7 @@ namespace Eugenix
     class SDLPlatform;
     class IInputSystem;
     class DebugConsole;
+    class ImGuiTools;
     struct InputFrame;
 
     class VulkanRenderer final : public IRenderer
@@ -64,6 +66,7 @@ namespace Eugenix
             ObjectResources lightMarker;
             ObjectResources camera;
             std::unique_ptr<RHI::Buffer> debugVertices;
+            ImGuiFrameBuffers gui;
         };
 
         struct SampledTexture
@@ -135,6 +138,7 @@ namespace Eugenix
         SDLPlatform* platform_ = nullptr;
         IInputSystem* input_ = nullptr;
         const DebugConsole* console_ = nullptr;
+        ImGuiTools* tools_ = nullptr;
         std::string windowTitle_;
         Vulkan::Context context_;
         std::unique_ptr<RHI::GraphicsPipeline> scenePipeline_;
@@ -150,6 +154,7 @@ namespace Eugenix
         std::unique_ptr<RHI::GraphicsPipeline> compositePipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> exposureMeterPipeline_;
         std::unique_ptr<RHI::GraphicsPipeline> debugOverlayPipeline_;
+        ImGuiRenderer imgui_;
         SceneResources sceneResources_;
         std::unique_ptr<RHI::Sampler> shadowSampler_;
         std::unique_ptr<RHI::Sampler> postSampler_;

@@ -75,15 +75,30 @@ if(EUGENIX_BUILD_APP)
     endif()
     add_library(EugenixPlatform STATIC Engine/Platform/SDLPlatform.cpp)
     target_link_libraries(EugenixPlatform PUBLIC EugenixCore SDL3::SDL3)
+    FetchContent_Declare(imgui
+        URL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.91.9b
+        URL_HASH SHA256=8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(imgui)
+    add_library(EugenixImGui STATIC
+        "${imgui_SOURCE_DIR}/imgui.cpp"
+        "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+        "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+        "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+        "${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp")
+    target_include_directories(EugenixImGui SYSTEM PUBLIC "${imgui_SOURCE_DIR}")
+    target_link_libraries(EugenixImGui PRIVATE SDL3::SDL3)
+    add_library(EugenixTools STATIC Engine/Debug/ImGuiTools.cpp)
+    target_link_libraries(EugenixTools PUBLIC EugenixPlatform EugenixImGui)
     add_library(EugenixInput STATIC Engine/Input/SDLInputSystem.cpp)
-    target_link_libraries(EugenixInput PUBLIC EugenixPlatform)
+    target_link_libraries(EugenixInput PUBLIC EugenixPlatform EugenixTools)
     find_package(Vulkan 1.3 REQUIRED COMPONENTS glslc)
     foreach(SHADER IN ITEMS triangle.vert triangle.frag mesh.vert mesh.frag shadow.vert
                             point_shadow.vert light_marker.vert light_marker.frag fullscreen.vert
                             bloom_extract.frag bloom_blur.frag bloom_composite.frag exposure_meter.frag
                             ibl_prefilter.frag skybox.vert skybox.frag scene_depth.vert
                             ssao.vert ssao.frag ssao_filter.frag ssr.vert ssr.frag
-                            debug_overlay.vert debug_overlay.frag)
+                            debug_overlay.vert debug_overlay.frag imgui.vert imgui.frag)
         string(REPLACE "." "_" SHADER_NAME "${SHADER}")
         set(SPIRV_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER}.spv")
         set(HEADER_FILE "${CMAKE_CURRENT_BINARY_DIR}/generated/${SHADER_NAME}.hpp")
@@ -118,11 +133,13 @@ if(EUGENIX_BUILD_APP)
     endforeach()
     add_library(EugenixVulkan STATIC
         Engine/Graphics/DebugOverlay.cpp
+        Engine/Graphics/ImGuiRenderer.cpp
         Engine/Graphics/Vulkan/VulkanBackend.cpp
         Engine/Graphics/Vulkan/VulkanRenderer.cpp
         ${EUGENIX_SHADER_HEADERS})
     target_include_directories(EugenixVulkan PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-    target_link_libraries(EugenixVulkan PUBLIC EugenixPlatform EugenixRHI Vulkan::Vulkan)
+    target_link_libraries(EugenixVulkan PUBLIC EugenixPlatform EugenixRHI Vulkan::Vulkan
+        PRIVATE EugenixTools)
     set_target_properties(EugenixResources EugenixPhysics EugenixScene PROPERTIES
         POSITION_INDEPENDENT_CODE ON
         CXX_VISIBILITY_PRESET hidden

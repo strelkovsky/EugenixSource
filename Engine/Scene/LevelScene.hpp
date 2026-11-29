@@ -5,7 +5,7 @@
 
 namespace Eugenix
 {
-    class LevelScene final : public IScene
+    class LevelScene final : public IScene, public ILevelInspection
     {
     public:
         explicit LevelScene(std::filesystem::path path,
@@ -20,6 +20,7 @@ namespace Eugenix
         bool Reload(SystemRegistry& systems, IRenderer& renderer) override;
         void CollectDebugBoxes(std::vector<DebugBox>& boxes) const override;
         [[nodiscard]] std::optional<DebugUseRay> GetDebugUseRay() const override;
+        [[nodiscard]] LevelInspection InspectLevel() const override;
         // Команда по имени поступает в очередь ближайшего тика.
         bool SendInput(std::string_view target, std::string_view input);
 

@@ -239,8 +239,10 @@ namespace Eugenix
             return player;
         }
 
-        std::vector<LevelOutput>
-        ReadOutputs(const Json& value, const std::string& label, const LoadedLevel& level)
+        std::vector<LevelOutput> ReadOutputs(const Json& value,
+                                             const std::string& label,
+                                             std::size_t source,
+                                             LoadedLevel& level)
         {
             const auto read = [&](const Json& object, const std::string& field)
             {
@@ -262,6 +264,8 @@ namespace Eugenix
                     if (delay < 0.0f)
                         throw std::runtime_error(field + ".delaySeconds must be nonnegative");
                 }
+                level.inspection.connections.push_back(
+                    {source, target->second.entityIndex, label, inputName, delay});
                 return LevelOutput{target->second, *input, delay};
             };
 
@@ -284,7 +288,7 @@ namespace Eugenix
             ReadArray(
                 entities,
                 "entities",
-                [&](const Json& object, std::size_t)
+                [&](const Json& object, std::size_t entityIndex)
                 {
                     ExpectObject(object, "entity");
                     const auto& type = ReadString(object.at("type"), "type");
@@ -294,7 +298,13 @@ namespace Eugenix
 
                     if (type == "spawn")
                     {
-                        spawns.emplace(name, ReadCameraPose(object));
+                        auto spawn = ReadCameraPose(object);
+                        level.inspection.entities.push_back({name,
+                                                             InspectionEntityKind::Spawn,
+                                                             Transform{.position = *spawn.position,
+                                                                       .yaw = spawn.yaw,
+                                                                       .pitch = spawn.pitch}});
+                        spawns.emplace(name, std::move(spawn));
                     }
                     else if (type == "door")
                     {
@@ -303,7 +313,8 @@ namespace Eugenix
                             throw std::runtime_error("openSeconds must be positive");
                         const auto offset = VectorValue(object.at("openOffset"), "openOffset");
                         const auto first = level.instances.size();
-                        const auto closed = models.Place(object.at("model")).position;
+                        const auto transform = models.Place(object.at("model"));
+                        const auto& closed = transform.position;
                         const auto opened = OffsetPosition(closed, offset);
                         if (opened == closed)
                             throw std::runtime_error("openOffset must move the door");
@@ -317,18 +328,26 @@ namespace Eugenix
                             (void)ReadBox(*shape, OffsetPosition(opened, center));
                         }
                         level.targets.emplace(
-                            name, LevelTarget{LevelTargetKind::Door, level.doors.size()});
+                            name,
+                            LevelTarget{LevelTargetKind::Door, level.doors.size(), entityIndex});
                         level.doors.push_back({first,
                                                level.instances.size() - first,
                                                closed,
                                                opened,
                                                seconds,
-                                               collider});
+                                               collider,
+                                               entityIndex});
+                        level.inspection.entities.push_back(
+                            {name, InspectionEntityKind::Door, transform});
                     }
                     else if (type == "trigger" || type == "button")
                     {
                         const auto center = VectorValue(object.at("position"), "position");
                         const auto bounds = ReadBox(object, center);
+                        const auto kind = type == "button" ? InspectionEntityKind::Button
+                                                           : InspectionEntityKind::Trigger;
+                        level.inspection.entities.push_back(
+                            {name, kind, Transform{.position = center}});
                         if (type == "button")
                             level.buttons.push_back({bounds});
                         else
@@ -339,8 +358,11 @@ namespace Eugenix
                     else if (type == "relay")
                     {
                         level.targets.emplace(
-                            name, LevelTarget{LevelTargetKind::Relay, level.relays.size()});
+                            name,
+                            LevelTarget{LevelTargetKind::Relay, level.relays.size(), entityIndex});
                         level.relays.emplace_back();
+                        level.inspection.entities.push_back(
+                            {name, InspectionEntityKind::Relay, {}});
                     }
                     else
                         throw std::runtime_error("Unknown entity type: " + type);
@@ -352,18 +374,18 @@ namespace Eugenix
             std::size_t relay = 0;
             ReadArray(entities,
                       "entities",
-                      [&](const Json& object, std::size_t)
+                      [&](const Json& object, std::size_t entityIndex)
                       {
                           const auto& type = object.at("type").get_ref<const std::string&>();
                           if (type == "trigger")
                               level.triggers[trigger++].onEnter =
-                                  ReadOutputs(object.at("onEnter"), "onEnter", level);
+                                  ReadOutputs(object.at("onEnter"), "onEnter", entityIndex, level);
                           else if (type == "button")
                               level.buttons[button++].onUse =
-                                  ReadOutputs(object.at("onUse"), "onUse", level);
+                                  ReadOutputs(object.at("onUse"), "onUse", entityIndex, level);
                           else if (type == "relay")
-                              level.relays[relay++].onTrigger =
-                                  ReadOutputs(object.at("onTrigger"), "onTrigger", level);
+                              level.relays[relay++].onTrigger = ReadOutputs(
+                                  object.at("onTrigger"), "onTrigger", entityIndex, level);
                       });
             return spawns;
         }

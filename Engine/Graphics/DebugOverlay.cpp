@@ -1,11 +1,7 @@
 #include "DebugOverlay.hpp"
-#include "Core/Log.hpp"
 #include "Debug/DebugConsole.hpp"
-#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
-#include <memory>
-#include <stdexcept>
 
 namespace Eugenix
 {
@@ -14,40 +10,6 @@ namespace Eugenix
         using Point = std::array<float, 2>;
         using ClipPoint = std::array<float, 4>;
         using Color = std::array<float, 3>;
-        using Glyphs = std::array<std::array<std::uint8_t, 8>, 95>;
-
-        Glyphs ReadDebugFont()
-        {
-            Glyphs glyphs{};
-            constexpr int glyphSize = SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE;
-            static_assert(glyphSize == 8);
-            const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface(
-                SDL_CreateSurface(
-                    static_cast<int>(glyphs.size()) * glyphSize, glyphSize, SDL_PIXELFORMAT_RGBA32),
-                SDL_DestroySurface);
-            if (!surface)
-                throw std::runtime_error(SDL_GetError());
-            const std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer(
-                SDL_CreateSoftwareRenderer(surface.get()), SDL_DestroyRenderer);
-            std::string characters;
-            for (char c = ' '; c <= '~'; ++c)
-                characters.push_back(c);
-            // Считываем маски встроенного шрифта SDL один раз для отрисовки через RHI.
-            if (!renderer || !SDL_SetRenderDrawColor(renderer.get(), 0, 0, 0, 255) ||
-                !SDL_RenderClear(renderer.get()) ||
-                !SDL_SetRenderDrawColor(renderer.get(), 255, 255, 255, 255) ||
-                !SDL_RenderDebugText(renderer.get(), 0, 0, characters.c_str()) ||
-                !SDL_RenderPresent(renderer.get()) || !SDL_LockSurface(surface.get()))
-                throw std::runtime_error(SDL_GetError());
-            const auto* pixels = static_cast<const std::uint8_t*>(surface->pixels);
-            for (std::size_t glyph = 0; glyph < glyphs.size(); ++glyph)
-                for (int y = 0; y < glyphSize; ++y)
-                    for (int x = 0; x < glyphSize; ++x)
-                        if (pixels[y * surface->pitch + 4 * (glyph * glyphSize + x)] != 0)
-                            glyphs[glyph][y] |= static_cast<std::uint8_t>(1u << x);
-            SDL_UnlockSurface(surface.get());
-            return glyphs;
-        }
 
         ClipPoint Transform(const std::array<float, 16>& matrix, const ClipPoint& point)
         {
@@ -81,11 +43,6 @@ namespace Eugenix
                     vertices.push_back({{2.0f * point[0] / extent.width - 1.0f,
                                          2.0f * point[1] / extent.height - 1.0f},
                                         color});
-            }
-
-            void Rect(float left, float top, float right, float bottom, const Color& color)
-            {
-                Quad({left, top}, {right, top}, {right, bottom}, {left, bottom}, color);
             }
 
             void Line(Point a, Point b, const Color& color, float thickness)
@@ -136,24 +93,6 @@ namespace Eugenix
                 if (from[3] > 0.0f && to[3] > 0.0f)
                     Line(ToPixels(from), ToPixels(to), color, width);
             }
-
-            void Text(std::string_view text, float x, float y, float scale, const Color& color)
-            {
-                static const auto glyphs = ReadDebugFont();
-                for (const unsigned char c : text)
-                {
-                    const auto& glyph = glyphs[(c >= ' ' && c <= '~' ? c : '?') - ' '];
-                    for (std::size_t row = 0; row < glyph.size(); ++row)
-                        for (int column = 0; column < 8; ++column)
-                            if (glyph[row] & (1u << column))
-                                Rect(x + column * scale,
-                                     y + row * scale,
-                                     x + (column + 1) * scale,
-                                     y + (row + 1) * scale,
-                                     color);
-                    x += 8.0f * scale;
-                }
-            }
         };
 
         void DrawBox(Overlay& overlay, const SceneCamera& camera, const DebugBox& box)
@@ -200,37 +139,6 @@ namespace Eugenix
             overlay.Line({x, y - 8}, {x, y + 8}, color, 2.5f);
         }
 
-        void DrawConsole(Overlay& overlay, const DebugConsole& console)
-        {
-            const auto [width, height] = overlay.extent;
-            if (width < 88 || height < 64)
-                return;
-            const float scale = width >= 640 && height >= 360 ? 2.0f : 1.0f;
-            const float rowHeight = 10.0f * scale;
-            const float right = std::min(1100.0f, width - 12.0f);
-            const auto columns = static_cast<std::size_t>((right - 36.0f) / (8.0f * scale));
-            const auto log = GetRecentLog();
-            const auto rows =
-                std::min({log.size(),
-                          std::size_t{8},
-                          static_cast<std::size_t>((height - 36.0f) / rowHeight) - 1});
-            const float bottom = 36.0f + (rows + 1) * rowHeight;
-            overlay.Rect(12, 12, right, bottom, {0.020f, 0.027f, 0.038f});
-            overlay.Rect(12, 12, right, 14, {0.18f, 0.58f, 0.85f});
-            float y = 23.0f;
-            for (std::size_t i = log.size() - rows; i < log.size(); ++i)
-            {
-                const auto& entry = log[i];
-                const Color color = entry.level == LogLevel::Error     ? Color{1.0f, 0.40f, 0.34f}
-                                    : entry.level == LogLevel::Warning ? Color{1.0f, 0.75f, 0.28f}
-                                                                       : Color{0.78f, 0.86f, 0.93f};
-                overlay.Text(std::string_view(entry.text).substr(0, columns), 24, y, scale, color);
-                y += rowHeight;
-            }
-            const auto line = console.GetLine();
-            const auto visible = line.substr(line.size() - std::min(line.size(), columns - 3));
-            overlay.Text("> " + std::string(visible) + "_", 24, y, scale, {0.27f, 0.90f, 0.66f});
-        }
     } // namespace
 
     std::vector<DebugOverlayVertex> BuildDebugOverlay(const IScene& scene,
@@ -249,8 +157,6 @@ namespace Eugenix
         if (console.ShowUseRay())
             if (const auto ray = scene.GetDebugUseRay())
                 DrawRay(overlay, camera, *ray);
-        if (console.IsOpen())
-            DrawConsole(overlay, console);
         return std::move(overlay.vertices);
     }
 } // namespace Eugenix

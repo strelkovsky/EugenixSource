@@ -1,5 +1,6 @@
 #include "GameModuleLoader.hpp"
 #include "Core/SystemRegistry.hpp"
+#include "Debug/LevelInspection.hpp"
 #include "FileSystem/IFileSystem.hpp"
 #include "IGameModule.hpp"
 #include "Platform/SDLPlatform.hpp"
@@ -25,6 +26,14 @@ namespace Eugenix
     CreateInterfaceFn GameModuleLoader::GetFactory() const noexcept
     {
         return factory_;
+    }
+
+    const ILevelInspection* GameModuleLoader::GetLevelInspection() const noexcept
+    {
+        int status = static_cast<int>(InterfaceResult::Unsupported);
+        const auto* inspection =
+            static_cast<ILevelInspection*>(factory_(LevelInspectionVersion, &status));
+        return status == static_cast<int>(InterfaceResult::Ok) ? inspection : nullptr;
     }
 
     IScene& GameModuleLoader::RegisterScene(SystemRegistry& systems,

@@ -705,23 +705,28 @@ namespace Eugenix::Vulkan
 
             void SetViewportAndScissor(RHI::Extent2D extent, RHI::Offset2D offset) override
             {
-                if (!rendering || !extent.width || !extent.height)
-                    throw std::logic_error("Invalid viewport or rendering state");
-                if (static_cast<std::uint64_t>(offset.x) + extent.width > INT32_MAX ||
-                    static_cast<std::uint64_t>(offset.y) + extent.height > INT32_MAX)
-                    throw std::out_of_range("Scissor coordinates exceed the Vulkan range");
+                SetScissor(extent, offset);
                 VkViewport viewport{static_cast<float>(offset.x),
                                     static_cast<float>(offset.y),
                                     static_cast<float>(extent.width),
                                     static_cast<float>(extent.height),
                                     0.0f,
                                     1.0f};
+                vkCmdSetViewport(buffer, 0, 1, &viewport);
+                viewportSet = true;
+            }
+
+            void SetScissor(RHI::Extent2D extent, RHI::Offset2D offset) override
+            {
+                if (!rendering || !extent.width || !extent.height)
+                    throw std::logic_error("Invalid scissor or rendering state");
+                if (static_cast<std::uint64_t>(offset.x) + extent.width > INT32_MAX ||
+                    static_cast<std::uint64_t>(offset.y) + extent.height > INT32_MAX)
+                    throw std::out_of_range("Scissor coordinates exceed the Vulkan range");
                 VkRect2D scissor{
                     {static_cast<std::int32_t>(offset.x), static_cast<std::int32_t>(offset.y)},
                     {extent.width, extent.height}};
-                vkCmdSetViewport(buffer, 0, 1, &viewport);
                 vkCmdSetScissor(buffer, 0, 1, &scissor);
-                viewportSet = true;
             }
 
             void BindPipeline(RHI::GraphicsPipeline& source) override
@@ -1655,6 +1660,9 @@ namespace Eugenix::Vulkan
                 VkFormat format = VK_FORMAT_UNDEFINED;
                 switch (attribute.format)
                 {
+                case RHI::Format::RGBA8_UNorm:
+                    format = VK_FORMAT_R8G8B8A8_UNORM;
+                    break;
                 case RHI::Format::RG32_Float:
                     format = VK_FORMAT_R32G32_SFLOAT;
                     break;
@@ -1698,6 +1706,16 @@ namespace Eugenix::Vulkan
                 VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
             multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
             VkPipelineColorBlendAttachmentState color{};
+            if (desc.alphaBlend)
+            {
+                color.blendEnable = VK_TRUE;
+                color.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                color.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                color.colorBlendOp = VK_BLEND_OP_ADD;
+                color.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                color.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                color.alphaBlendOp = VK_BLEND_OP_ADD;
+            }
             color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
             const std::vector<VkPipelineColorBlendAttachmentState> blendAttachments(

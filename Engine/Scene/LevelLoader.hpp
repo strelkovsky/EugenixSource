@@ -1,4 +1,5 @@
 #pragma once
+#include "Debug/LevelInspection.hpp"
 #include "SceneCameraController.hpp"
 #include <filesystem>
 #include <string_view>
@@ -26,6 +27,7 @@ namespace Eugenix
     {
         LevelTargetKind kind;
         std::size_t index;
+        std::size_t entityIndex;
     };
 
     struct LevelOutput
@@ -43,6 +45,7 @@ namespace Eugenix
         std::array<float, 3> openPosition;
         float openSeconds;
         std::optional<AxisAlignedBox> collider;
+        std::size_t entityIndex;
     };
 
     struct LevelTrigger
@@ -76,6 +79,7 @@ namespace Eugenix
         std::unordered_map<std::string, LevelTarget> targets;
         std::optional<PlayerMovementSettings> player;
         std::vector<AxisAlignedBox> colliders;
+        LevelInspection inspection;
     };
 
     [[nodiscard]] std::optional<LevelInput> FindLevelInput(LevelTargetKind kind,

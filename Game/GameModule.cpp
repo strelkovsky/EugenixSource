@@ -11,7 +11,7 @@ namespace Eugenix
 {
     namespace
     {
-        class GameModule final : public IGameModule
+        class GameModule final : public IGameModule, public ILevelInspection
         {
         public:
             void Configure(const GameLaunchOptions& options) override
@@ -79,6 +79,13 @@ namespace Eugenix
                 return scene_->GetDebugUseRay();
             }
 
+            LevelInspection InspectLevel() const override
+            {
+                if (const auto* level = dynamic_cast<const ILevelInspection*>(scene_.get()))
+                    return level->InspectLevel();
+                return {};
+            }
+
         private:
             GameLaunchOptions options_;
             std::unique_ptr<IScene> scene_;
@@ -93,13 +100,16 @@ namespace Eugenix
 #endif
     void* CreateInterface(const char* name, int* returnCode) noexcept
     {
-        const bool supported = name && std::strcmp(name, GameModuleVersion) == 0;
+        const bool game = name && std::strcmp(name, GameModuleVersion) == 0;
+        const bool inspection = name && std::strcmp(name, LevelInspectionVersion) == 0;
         if (returnCode)
-            *returnCode =
-                static_cast<int>(supported ? InterfaceResult::Ok : InterfaceResult::Unsupported);
-        if (!supported)
+            *returnCode = static_cast<int>(game || inspection ? InterfaceResult::Ok
+                                                              : InterfaceResult::Unsupported);
+        if (!game && !inspection)
             return nullptr;
         static GameModule module;
-        return static_cast<IGameModule*>(&module);
+        if (game)
+            return static_cast<IGameModule*>(&module);
+        return static_cast<ILevelInspection*>(&module);
     }
 } // namespace Eugenix

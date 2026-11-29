@@ -1,0 +1,319 @@
+#include "ImGuiTools.hpp"
+#include "Core/Log.hpp"
+#include "Core/SystemRegistry.hpp"
+#include "DebugConsole.hpp"
+#include "LevelInspection.hpp"
+#include "Platform/SDLPlatform.hpp"
+#include <backends/imgui_impl_sdl3.h>
+#include <imgui.h>
+#include <algorithm>
+#include <numbers>
+#include <stdexcept>
+#include <utility>
+
+namespace Eugenix
+{
+    namespace
+    {
+        const char* KindName(InspectionEntityKind kind)
+        {
+            switch (kind)
+            {
+            case InspectionEntityKind::Spawn:
+                return "Spawn";
+            case InspectionEntityKind::Trigger:
+                return "Trigger";
+            case InspectionEntityKind::Button:
+                return "Button";
+            case InspectionEntityKind::Relay:
+                return "Relay";
+            case InspectionEntityKind::Door:
+                return "Door";
+            }
+            return "";
+        }
+
+        void DrawLinks(const LevelInspection& level,
+                       std::size_t entity,
+                       bool outgoing,
+                       std::string& selection)
+        {
+            ImGui::SeparatorText(outgoing ? "Outputs" : "Inputs");
+            if (!ImGui::BeginTable(outgoing ? "outputs" : "inputs",
+                                   4,
+                                   ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
+                return;
+            ImGui::TableSetupColumn("Event");
+            ImGui::TableSetupColumn(outgoing ? "Target" : "Source");
+            ImGui::TableSetupColumn("Command");
+            ImGui::TableSetupColumn("Delay");
+            ImGui::TableHeadersRow();
+            bool any = false;
+            for (std::size_t i = 0; i < level.connections.size(); ++i)
+            {
+                const auto& edge = level.connections[i];
+                if ((outgoing ? edge.source : edge.target) != entity)
+                    continue;
+                const auto& name = level.entities[outgoing ? edge.target : edge.source].name;
+                any = true;
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(edge.output.c_str());
+                ImGui::TableNextColumn();
+                if (ImGui::SmallButton(name.c_str()))
+                    selection = name;
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(edge.input.c_str());
+                ImGui::TableNextColumn();
+                ImGui::Text("%.3g s", edge.delaySeconds);
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+            if (!any)
+                ImGui::TextDisabled("None");
+        }
+
+        int FilterConsoleText(ImGuiInputTextCallbackData* input)
+        {
+            const auto character = input->EventChar;
+            // Клавиша открытия консоли и её текстовое событие приходят отдельно.
+            return character < ' ' || character > '~' || character == '`' || character == '~';
+        }
+    } // namespace
+
+    ImGuiTools::ImGuiTools(const ILevelInspection* level) noexcept : level_(level)
+    {
+    }
+
+    bool ImGuiTools::Initialize(SystemRegistry& systems)
+    {
+        auto* platform = dynamic_cast<SDLPlatform*>(systems.TryGet<IPlatform>());
+        if (!platform || !platform->GetWindow())
+            throw std::runtime_error("ImGui tools require an SDL window");
+        IMGUI_CHECKVERSION();
+        auto* context = ImGui::CreateContext();
+        ImGui::SetCurrentContext(context);
+        if (!ImGui_ImplSDL3_InitForVulkan(platform->GetWindow()))
+        {
+            ImGui::DestroyContext(context);
+            throw std::runtime_error("Could not initialize ImGui for SDL");
+        }
+        context_ = context;
+        platform_ = platform;
+        console_ = systems.TryGet<DebugConsole>();
+        platform_->SetEventSink([](void* data, const SDL_Event& event)
+                                { static_cast<ImGuiTools*>(data)->ProcessEvent(event); },
+                                this);
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendRendererName = "Eugenix RHI";
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        // ImGui проверяет готовность атласа даже для пустого кадра.
+        unsigned char* pixels = nullptr;
+        int width = 0, height = 0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+        io.Fonts->SetTexID(ImTextureID{1});
+
+        ImGui::StyleColorsDark();
+        auto& style = ImGui::GetStyle();
+        style.WindowRounding = 5.0f;
+        style.FrameRounding = 3.0f;
+        style.WindowPadding = {12.0f, 12.0f};
+        style.ItemSpacing = {8.0f, 6.0f};
+        style.Colors[ImGuiCol_WindowBg] = {0.022f, 0.029f, 0.041f, 0.99f};
+        style.Colors[ImGuiCol_TitleBgActive] = {0.032f, 0.085f, 0.13f, 1.0f};
+        style.Colors[ImGuiCol_Header] = {0.030f, 0.18f, 0.25f, 1.0f};
+        style.Colors[ImGuiCol_HeaderHovered] = {0.040f, 0.24f, 0.34f, 1.0f};
+        Log(LogLevel::Info, "Tools", "Press F2 for the level inspector.");
+        return true;
+    }
+
+    void ImGuiTools::Shutdown() noexcept
+    {
+        if (context_)
+        {
+            platform_->SetEventSink(nullptr);
+            ImGui::SetCurrentContext(context_);
+            ImGui_ImplSDL3_Shutdown();
+            ImGui::DestroyContext(context_);
+        }
+        context_ = nullptr;
+        platform_ = nullptr;
+        console_ = nullptr;
+        inspectorOpen_ = focusConsole_ = consumeNextInput_ = false;
+        selected_.clear();
+        command_.fill(0);
+    }
+
+    void ImGuiTools::SetInspectorOpen(bool open) noexcept
+    {
+        inspectorOpen_ = open;
+        consumeNextInput_ = true;
+    }
+
+    bool ImGuiTools::ConsumeInputBlock() noexcept
+    {
+        return std::exchange(consumeNextInput_, false) || inspectorOpen_ ||
+               (console_ && console_->IsOpen());
+    }
+
+    void ImGuiTools::ProcessEvent(const SDL_Event& event)
+    {
+        ImGui::SetCurrentContext(context_);
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
+            event.key.windowID == SDL_GetWindowID(platform_->GetWindow()))
+        {
+            const auto key = event.key.scancode;
+            if (key == SDL_SCANCODE_F2)
+            {
+                SetInspectorOpen(!inspectorOpen_);
+                return;
+            }
+            const bool consoleOpen = console_ && console_->IsOpen();
+            if (console_ &&
+                (key == SDL_SCANCODE_GRAVE || (key == SDL_SCANCODE_ESCAPE && consoleOpen)))
+            {
+                console_->SetOpen(!consoleOpen);
+                focusConsole_ = !consoleOpen;
+                consumeNextInput_ = true;
+                return;
+            }
+            if (key == SDL_SCANCODE_ESCAPE && inspectorOpen_)
+            {
+                SetInspectorOpen(false);
+                return;
+            }
+        }
+        ImGui_ImplSDL3_ProcessEvent(&event);
+    }
+
+    ImDrawData* ImGuiTools::BuildFrame()
+    {
+        ImGui::SetCurrentContext(context_);
+        ImGui_ImplSDL3_NewFrame();
+        ImGui::NewFrame();
+        if (inspectorOpen_)
+            DrawInspector();
+        if (console_ && console_->IsOpen())
+            DrawConsole();
+        ImGui::Render();
+        return ImGui::GetDrawData();
+    }
+
+    void ImGuiTools::DrawInspector()
+    {
+        const auto display = ImGui::GetIO().DisplaySize;
+        const float width = std::clamp(display.x - 28.0f, 160.0f, 650.0f);
+        const float height = std::clamp(display.y - 28.0f, 100.0f, 420.0f);
+        ImGui::SetNextWindowPos({std::max(14.0f, display.x - width - 14.0f), 14.0f},
+                                ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize({width, height}, ImGuiCond_FirstUseEver);
+        const bool visible = ImGui::Begin("Level Inspector", &inspectorOpen_);
+        if (visible)
+        {
+            const auto level = level_ ? level_->InspectLevel() : LevelInspection{};
+            if (level.entities.empty())
+                ImGui::TextDisabled("No named entities in the current scene");
+            else
+            {
+                auto selected =
+                    std::ranges::find(level.entities, selected_, &InspectionEntity::name);
+                if (selected == level.entities.end())
+                {
+                    selected = level.entities.begin();
+                    selected_ = selected->name;
+                }
+                const float listWidth = std::min(182.0f, ImGui::GetContentRegionAvail().x * 0.34f);
+                ImGui::BeginChild("entities", {listWidth, 0}, ImGuiChildFlags_Borders);
+                ImGui::SeparatorText("Entities");
+                for (auto entity = level.entities.begin(); entity != level.entities.end(); ++entity)
+                {
+                    ImGui::PushID(static_cast<int>(entity - level.entities.begin()));
+                    if (ImGui::Selectable(entity->name.c_str(), entity == selected))
+                    {
+                        selected = entity;
+                        selected_ = entity->name;
+                    }
+                    ImGui::TextDisabled("%s", KindName(entity->kind));
+                    ImGui::PopID();
+                }
+                ImGui::EndChild();
+                ImGui::SameLine();
+                ImGui::BeginChild("selection", {0, 0});
+                ImGui::TextUnformatted(selected->name.c_str());
+                ImGui::TextDisabled("%s", KindName(selected->kind));
+                ImGui::SeparatorText("Transform");
+                if (const auto& transform = selected->transform)
+                {
+                    const auto [x, y, z] = transform->position;
+                    const auto [sx, sy, sz] = transform->scale;
+                    constexpr float degrees = 180.0f / std::numbers::pi_v<float>;
+                    ImGui::Text("Position   X %.3f   Y %.3f   Z %.3f", x, y, z);
+                    ImGui::Text("Rotation   yaw %.1f deg   pitch %.1f deg",
+                                transform->yaw * degrees,
+                                transform->pitch * degrees);
+                    ImGui::Text("Scale      X %.3f   Y %.3f   Z %.3f", sx, sy, sz);
+                }
+                else
+                    ImGui::TextDisabled("No world transform");
+                const auto index = static_cast<std::size_t>(selected - level.entities.begin());
+                DrawLinks(level, index, true, selected_);
+                DrawLinks(level, index, false, selected_);
+                ImGui::EndChild();
+            }
+        }
+        ImGui::End();
+    }
+
+    void ImGuiTools::DrawConsole()
+    {
+        const auto display = ImGui::GetIO().DisplaySize;
+        const float width = std::clamp(display.x - 28.0f, 160.0f, 610.0f);
+        const float height = std::clamp(display.y - 28.0f, 100.0f, 285.0f);
+        ImGui::SetNextWindowPos({14.0f, std::max(14.0f, display.y - height - 14.0f)},
+                                ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize({width, height}, ImGuiCond_FirstUseEver);
+        if (focusConsole_)
+            ImGui::SetNextWindowFocus();
+        bool open = true;
+        if (ImGui::Begin("Console", &open))
+        {
+            if (ImGui::BeginChild("log", {0, -ImGui::GetFrameHeightWithSpacing()}))
+            {
+                const bool atBottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY();
+                for (const auto& entry : GetRecentLog())
+                {
+                    const auto color = entry.level == LogLevel::Error ? ImVec4{1, 0.45f, 0.35f, 1}
+                                       : entry.level == LogLevel::Warning
+                                           ? ImVec4{1, 0.75f, 0.3f, 1}
+                                           : ImVec4{0.84f, 0.9f, 0.96f, 1};
+                    ImGui::PushStyleColor(ImGuiCol_Text, color);
+                    ImGui::TextWrapped("%s", entry.text.c_str());
+                    ImGui::PopStyleColor();
+                }
+                if (atBottom)
+                    ImGui::SetScrollHereY(1.0f);
+            }
+            ImGui::EndChild();
+            ImGui::SetNextItemWidth(-1.0f);
+            if (std::exchange(focusConsole_, false))
+                ImGui::SetKeyboardFocusHere();
+            if (ImGui::InputTextWithHint("##command",
+                                         "Command",
+                                         command_.data(),
+                                         command_.size(),
+                                         ImGuiInputTextFlags_EnterReturnsTrue |
+                                             ImGuiInputTextFlags_CallbackCharFilter,
+                                         FilterConsoleText))
+            {
+                console_->Execute(command_.data());
+                command_.fill(0);
+                focusConsole_ = true;
+            }
+        }
+        ImGui::End();
+        console_->SetOpen(open);
+    }
+} // namespace Eugenix

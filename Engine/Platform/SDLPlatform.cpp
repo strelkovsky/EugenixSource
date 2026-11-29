@@ -43,22 +43,22 @@ namespace Eugenix
         SDL_Event event{};
         while (SDL_PollEvent(&event))
         {
+            if (eventSink_)
+                eventSink_(eventSinkData_, event);
             if (event.type == SDL_EVENT_QUIT || (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
                                                  event.window.windowID == windowId))
                 shouldClose_ = true;
             if ((event.type == SDL_EVENT_KEY_DOWN && event.key.windowID == windowId) ||
                 (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.windowID == windowId) ||
                 (event.type == SDL_EVENT_WINDOW_FOCUS_LOST && event.window.windowID == windowId))
-                inputEvents_.push_back({event, {}});
-            if (event.type == SDL_EVENT_TEXT_INPUT && event.text.windowID == windowId &&
-                event.text.text)
-            {
-                // Копируем строку, пока SDL владеет данными события.
-                std::string text(event.text.text);
-                event.text.text = nullptr;
-                inputEvents_.push_back({event, std::move(text)});
-            }
+                inputEvents_.push_back(event);
         }
+    }
+
+    void SDLPlatform::SetEventSink(EventSink sink, void* data) noexcept
+    {
+        eventSink_ = sink;
+        eventSinkData_ = data;
     }
     WindowSize SDLPlatform::GetFramebufferSize() const
     {
