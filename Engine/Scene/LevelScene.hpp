@@ -6,7 +6,7 @@
 
 namespace Eugenix
 {
-    class LevelScene final : public IScene, public ILevelEntityEditing
+    class LevelScene final : public IScene, public ILevelEntityRenaming
     {
     public:
         explicit LevelScene(std::filesystem::path path,
@@ -38,6 +38,7 @@ namespace Eugenix
         [[nodiscard]] bool NeedsEntityReload() const noexcept override;
         void AddEntity(const LevelEntityCreation& creation) override;
         void RemoveEntity(std::string_view name) override;
+        void RenameEntity(std::string_view name, std::string_view newName) override;
         [[nodiscard]] bool HasUnsavedChanges() const noexcept override;
         void SaveLevel() override;
         // Команда по имени поступает в очередь ближайшего тика.
@@ -67,7 +68,8 @@ namespace Eugenix
         };
 
         void InitializeLevel(LoadedLevel level);
-        void StageEntityChange(const LevelEntityCreation* creation, std::string_view removal);
+        [[nodiscard]] const InspectionEntity& EditableEntity(std::string_view name) const;
+        template <typename Edit> void StageEntityChange(Edit edit);
         void CheckTriggers(const std::array<float, 3>& position,
                            const std::array<float, 3>& initialPosition,
                            double elapsed);

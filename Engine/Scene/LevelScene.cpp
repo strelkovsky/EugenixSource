@@ -313,18 +313,17 @@ namespace Eugenix
         return entityDraft_.has_value();
     }
 
-    void LevelScene::AddEntity(const LevelEntityCreation& creation)
+    const InspectionEntity& LevelScene::EditableEntity(std::string_view name) const
     {
-        StageEntityChange(&creation, {});
+        const auto& entities =
+            entityDraft_ ? entityDraft_->scene->level_.entities : level_.entities;
+        const auto found = std::ranges::find(entities, name, &InspectionEntity::name);
+        if (found == entities.end())
+            throw std::runtime_error("Entity is missing: " + std::string(name));
+        return *found;
     }
 
-    void LevelScene::RemoveEntity(std::string_view name)
-    {
-        StageEntityChange(nullptr, name);
-    }
-
-    void LevelScene::StageEntityChange(const LevelEntityCreation* creation,
-                                       std::string_view removal)
+    template <typename Edit> void LevelScene::StageEntityChange(Edit edit)
     {
         auto diskDocument =
             entityDraft_ ? std::vector<std::uint8_t>{} : ReadWholeFile(path_, files_);
@@ -332,16 +331,7 @@ namespace Eugenix
         const auto& base = entityDraft_ ? entityDraft_->document : diskDocument;
         auto document =
             ApplyLevelEdits(base, editor.level_, editor.editedEntities_, editor.editedIoSources_);
-        if (creation)
-            InsertLevelEntity(document, *creation);
-        else
-        {
-            const auto& entities = editor.level_.entities;
-            const auto found = std::ranges::find(entities, removal, &InspectionEntity::name);
-            if (found == entities.end())
-                throw std::runtime_error("Entity is missing: " + std::string(removal));
-            EraseLevelEntity(document, *found);
-        }
+        edit(document);
 
         // Проверяем весь черновик загрузчиком. Игровая сцена переключится при reload.
         auto data = SerializeLevel(document);
@@ -356,6 +346,25 @@ namespace Eugenix
         else
             entityDraft_.emplace(
                 EntityDraft{std::move(replacement), std::move(data), std::move(diskDocument)});
+    }
+
+    void LevelScene::AddEntity(const LevelEntityCreation& creation)
+    {
+        StageEntityChange([&](auto& document) { InsertLevelEntity(document, creation); });
+    }
+
+    void LevelScene::RemoveEntity(std::string_view name)
+    {
+        const auto& entity = EditableEntity(name);
+        StageEntityChange([&](auto& document) { EraseLevelEntity(document, entity); });
+    }
+
+    void LevelScene::RenameEntity(std::string_view name, std::string_view newName)
+    {
+        const auto& entity = EditableEntity(name);
+        if (entity.name != newName)
+            StageEntityChange([&](auto& document)
+                              { RenameLevelEntity(document, entity, newName); });
     }
 
     bool LevelScene::HasUnsavedChanges() const noexcept

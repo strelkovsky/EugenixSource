@@ -10,6 +10,7 @@ namespace Eugenix
     inline constexpr char LevelIoEditingVersion[] = "EugenixLevelEditing002";
     inline constexpr char LevelIoStructureEditingVersion[] = "EugenixLevelEditing003";
     inline constexpr char LevelEntityEditingVersion[] = "EugenixLevelEditing004";
+    inline constexpr char LevelEntityRenamingVersion[] = "EugenixLevelEditing005";
 
     enum class InspectionEntityKind
     {
@@ -137,5 +138,11 @@ namespace Eugenix
         [[nodiscard]] virtual bool NeedsEntityReload() const noexcept = 0;
         virtual void AddEntity(const LevelEntityCreation& creation) = 0;
         virtual void RemoveEntity(std::string_view name) = 0;
+    };
+
+    class ILevelEntityRenaming : public ILevelEntityEditing
+    {
+    public:
+        virtual void RenameEntity(std::string_view name, std::string_view newName) = 0;
     };
 } // namespace Eugenix

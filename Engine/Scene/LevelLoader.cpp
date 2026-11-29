@@ -725,22 +725,85 @@ namespace Eugenix
         AcceptLevelIoEdits(level, editedIoSources);
     }
 
+    namespace
+    {
+        void RequireAvailableEntityName(const OrderedJson& entities, std::string_view name)
+        {
+            if (!entities.is_array())
+                throw std::runtime_error("entities must be an array");
+            if (name.find_first_not_of(" \t\r\n") == std::string_view::npos ||
+                name.find('\0') != std::string_view::npos)
+                throw std::runtime_error("An entity name is required");
+            for (const auto& entity : entities)
+                if (entity.value("name", std::string{}) == name)
+                    throw std::runtime_error("Duplicate entity name: " + std::string(name));
+        }
+
+        OrderedJson::iterator FindDocumentEntity(OrderedJson& entities,
+                                                 const InspectionEntity& expected)
+        {
+            const auto isNamed = [&](const auto& entry)
+            { return entry.value("name", std::string{}) == expected.name; };
+            const auto entity = std::ranges::find_if(entities, isNamed);
+            if (entity == entities.end())
+                throw std::runtime_error("Entity is missing: " + expected.name);
+            if (entity->value("type", std::string{}) !=
+                    EntityTypes[static_cast<std::size_t>(expected.kind)] ||
+                std::ranges::any_of(std::next(entity), entities.end(), isNamed))
+                throw std::runtime_error("Entity changed on disk: " + expected.name);
+            return entity;
+        }
+
+        void UpdateOutputTargets(OrderedJson& entities,
+                                 std::string_view name,
+                                 std::optional<std::string_view> replacement)
+        {
+            // Меняем только поле цели. При удалении цели убираем строку целиком.
+            const auto shouldErase = [&](OrderedJson& output)
+            {
+                if (!output.is_object() || output.value("target", std::string{}) != name)
+                    return false;
+                if (!replacement)
+                    return true;
+                output["target"] = *replacement;
+                return false;
+            };
+            for (auto& source : entities)
+            {
+                const auto kind =
+                    std::ranges::find(EntityTypes, source.value("type", std::string{}));
+                if (kind == EntityTypes.end())
+                    continue;
+                const auto* event =
+                    LevelOutputEvent(static_cast<InspectionEntityKind>(kind - EntityTypes.begin()));
+                if (!event)
+                    continue;
+                const auto outputs = source.find(event);
+                if (outputs == source.end())
+                    continue;
+                if (outputs->is_array())
+                {
+                    auto row = outputs->begin();
+                    while (row != outputs->end())
+                        row = shouldErase(*row) ? outputs->erase(row) : std::next(row);
+                    if (!replacement && outputs->empty())
+                        source.erase(outputs);
+                }
+                else if (shouldErase(*outputs))
+                    source.erase(outputs);
+            }
+        }
+    } // namespace
+
     void InsertLevelEntity(OrderedJson& document, const LevelEntityCreation& creation)
     {
         const auto kind = static_cast<std::size_t>(creation.kind);
         if (kind >= EntityTypes.size())
             throw std::runtime_error("Unknown entity type");
-        if (creation.name.find_first_not_of(" \t\r\n") == std::string_view::npos ||
-            creation.name.find('\0') != std::string_view::npos)
-            throw std::runtime_error("An entity name is required");
         if (!document.contains("entities"))
             document["entities"] = OrderedJson::array();
         auto& entities = document.at("entities");
-        if (!entities.is_array())
-            throw std::runtime_error("entities must be an array");
-        for (const auto& entity : entities)
-            if (entity.value("name", std::string{}) == creation.name)
-                throw std::runtime_error("Duplicate entity name: " + std::string(creation.name));
+        RequireAvailableEntityName(entities, creation.name);
 
         OrderedJson entity = {{"type", EntityTypes[kind]}, {"name", creation.name}};
         switch (creation.kind)
@@ -774,15 +837,7 @@ namespace Eugenix
     {
         const auto& name = expected.name;
         auto& entities = document.at("entities");
-        const auto isNamed = [&](const auto& entry)
-        { return entry.value("name", std::string{}) == name; };
-        const auto entity = std::ranges::find_if(entities, isNamed);
-        if (entity == entities.end())
-            throw std::runtime_error("Entity is missing: " + std::string(name));
-        if (entity->value("type", std::string{}) !=
-                EntityTypes[static_cast<std::size_t>(expected.kind)] ||
-            std::ranges::any_of(std::next(entity), entities.end(), isNamed))
-            throw std::runtime_error("Entity changed on disk: " + name);
+        const auto entity = FindDocumentEntity(entities, expected);
 
         auto& camera = document.at("camera");
         if (camera.value("spawn", std::string{}) == name)
@@ -812,32 +867,21 @@ namespace Eugenix
         }
         entities.erase(entity);
 
-        // Порядок и дополнительные поля оставшихся связей сохраняются.
-        const auto targetsEntity = [&](const auto& output)
-        { return output.is_object() && output.value("target", std::string{}) == name; };
-        for (auto& source : entities)
-        {
-            const auto type = source.value("type", std::string{});
-            const auto kind = std::ranges::find(EntityTypes, type);
-            if (kind == EntityTypes.end())
-                continue;
-            const auto* event =
-                LevelOutputEvent(static_cast<InspectionEntityKind>(kind - EntityTypes.begin()));
-            if (!event)
-                continue;
-            const auto outputs = source.find(event);
-            if (outputs == source.end())
-                continue;
-            if (outputs->is_array())
-            {
-                auto row = outputs->begin();
-                while (row != outputs->end())
-                    row = targetsEntity(*row) ? outputs->erase(row) : std::next(row);
-                if (outputs->empty())
-                    source.erase(outputs);
-            }
-            else if (targetsEntity(*outputs))
-                source.erase(outputs);
-        }
+        UpdateOutputTargets(entities, name, std::nullopt);
+    }
+
+    void RenameLevelEntity(OrderedJson& document,
+                           const InspectionEntity& expected,
+                           std::string_view newName)
+    {
+        auto& entities = document.at("entities");
+        const auto entity = FindDocumentEntity(entities, expected);
+        RequireAvailableEntityName(entities, newName);
+        entity->at("name") = newName;
+        UpdateOutputTargets(entities, expected.name, newName);
+
+        auto& camera = document.at("camera");
+        if (camera.value("spawn", std::string{}) == expected.name)
+            camera["spawn"] = newName;
     }
 } // namespace Eugenix

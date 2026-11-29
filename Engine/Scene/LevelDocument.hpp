@@ -18,4 +18,7 @@ namespace Eugenix
 
     void InsertLevelEntity(nlohmann::ordered_json& document, const LevelEntityCreation& creation);
     void EraseLevelEntity(nlohmann::ordered_json& document, const InspectionEntity& expected);
+    void RenameLevelEntity(nlohmann::ordered_json& document,
+                           const InspectionEntity& expected,
+                           std::string_view newName);
 } // namespace Eugenix

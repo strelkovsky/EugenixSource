@@ -941,6 +941,88 @@ namespace
               "Deleting the active spawn must preserve the effective camera pose");
     }
 
+    void TestEntityRenaming(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        const auto path = CopyDoorDemo(demo, dir);
+        const auto readDocument = [&]
+        {
+            std::ifstream file(path);
+            return nlohmann::json::parse(file);
+        };
+        auto authored = readDocument();
+        auto& entities = authored["entities"];
+        auto enter = entities[1]["onEnter"];
+        entities[1]["onEnter"] = nlohmann::json::array({enter,
+                                                        {{"target", "gate_relay"},
+                                                         {"input", "trigger"},
+                                                         {"delaySeconds", 2.0},
+                                                         {"notes", {{"target", "gate_relay"}}}}});
+        std::ofstream(path) << authored;
+        const auto door = LoadLevel(path).doors.front();
+
+        SystemRegistry systems;
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(path));
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize(), "Could not start the entity rename fixture");
+        scene.RenameEntity("gate_relay", "gate_relay");
+        const auto rejectName = [&](std::string_view name)
+        {
+            try
+            {
+                scene.RenameEntity("gate_relay", name);
+            }
+            catch (const std::runtime_error&)
+            {
+                return true;
+            }
+            return false;
+        };
+        Check(rejectName("lift_gate") && rejectName(" \t ") && !scene.HasUnsavedChanges() &&
+                  !scene.NeedsEntityReload(),
+              "A no-op or invalid rename must leave a clean level");
+
+        scene.RenameEntity("gate_relay", "renamed_relay");
+        scene.RenameEntity("entrance", "renamed_spawn");
+        const auto draft = scene.InspectLevel();
+        const auto relay =
+            std::ranges::find(draft.entities, "renamed_relay", &InspectionEntity::name);
+        Check(relay != draft.entities.end() && readDocument() == authored &&
+                  scene.HasUnsavedChanges() && scene.NeedsEntityReload(),
+              "The rename must appear in the draft before saving");
+        const auto relayIndex = static_cast<std::size_t>(relay - draft.entities.begin());
+        Check(
+            std::ranges::count(draft.connections, relayIndex, &InspectionConnection::target) == 2 &&
+                std::ranges::count(draft.connections, relayIndex, &InspectionConnection::source) ==
+                    1,
+            "The renamed relay must retain incoming and outgoing links in the inspector");
+        scene.SaveLevel();
+
+        auto expected = authored;
+        expected["entities"][0]["name"] = "renamed_spawn";
+        expected["camera"]["spawn"] = "renamed_spawn";
+        expected["entities"][1]["onEnter"][1]["target"] = "renamed_relay";
+        expected["entities"][2]["onUse"]["target"] = "renamed_relay";
+        expected["entities"][3]["name"] = "renamed_relay";
+        Check(readDocument() == expected && !scene.HasUnsavedChanges(),
+              "Rename must update scalar and array links and the camera reference");
+        Check(scene.Reload(systems, renderer) && !scene.NeedsEntityReload() &&
+                  !scene.SendInput("gate_relay", "trigger"),
+              "The renamed relay did not reload with its new name");
+
+        // Обходим напольную плиту, чтобы проверить именно цепочку от настенной кнопки.
+        scene.Tick({.deltaSeconds = 0.4f, .camera = {.moveRight = 1}});
+        scene.Tick({.deltaSeconds = 0.9f, .camera = {.moveForward = 1}});
+        scene.Tick({.camera = {.usePressed = true}});
+        const auto ray = scene.GetDebugUseRay();
+        Check(ray && ray->result == DebugRayResult::Button, "Could not press the demo button");
+        const auto lift = [&]
+        { return scene.GetFrame({640, 480}).instances[door.firstInstance].transform.position[1]; };
+        scene.Tick({.deltaSeconds = 0.49f});
+        Check(lift() == door.closedPosition[1], "The rename changed the relay delay");
+        scene.Tick({.deltaSeconds = 0.02f});
+        Check(lift() > door.closedPosition[1], "The renamed relay did not open the door");
+    }
+
     void TestTransformEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
     {
         const auto path = CopyDoorDemo(demo, dir);
@@ -1055,6 +1137,7 @@ int main(int argc, char** argv)
         TestIoEditing(argv[1], directory / "io-edit");
         TestIoStructureEditing(argv[1], directory / "io-structure-edit");
         TestEntityEditing(argv[1], directory / "entity-edit");
+        TestEntityRenaming(argv[1], directory / "entity-rename");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",

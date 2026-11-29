@@ -11,6 +11,7 @@ namespace Eugenix
     class ILevelIoEditing;
     class ILevelIoStructureEditing;
     class ILevelEntityEditing;
+    class ILevelEntityRenaming;
     class SystemRegistry;
     struct GameLaunchOptions;
 
@@ -25,6 +26,7 @@ namespace Eugenix
         [[nodiscard]] ILevelIoEditing* GetLevelIoEditing() const noexcept;
         [[nodiscard]] ILevelIoStructureEditing* GetLevelIoStructureEditing() const noexcept;
         [[nodiscard]] ILevelEntityEditing* GetLevelEntityEditing() const noexcept;
+        [[nodiscard]] ILevelEntityRenaming* GetLevelEntityRenaming() const noexcept;
         IScene& RegisterScene(SystemRegistry& systems, const GameLaunchOptions& options) const;
 
     private:

@@ -45,9 +45,11 @@ namespace Eugenix
     ImGuiTools::ImGuiTools(const ILevelInspection* level,
                            ILevelEditing* editor,
                            ILevelIoStructureEditing* ioEditor,
-                           ILevelEntityEditing* entityEditor) noexcept
+                           ILevelEntityEditing* entityEditor,
+                           ILevelEntityRenaming* entityRenamer) noexcept
         : level_(level ? level : entityEditor), editor_(editor ? editor : entityEditor),
-          ioEditor_(ioEditor ? ioEditor : entityEditor), entityEditor_(entityEditor)
+          ioEditor_(ioEditor ? ioEditor : entityEditor), entityEditor_(entityEditor),
+          entityRenamer_(entityRenamer)
     {
     }
 
@@ -222,12 +224,16 @@ namespace Eugenix
                 ImGui::BeginChild("selection", {0, 0});
                 ImGui::PushID(selected->name.c_str());
                 ImGui::TextUnformatted(selected->name.c_str());
+                ImGui::TextDisabled("%s", KindName(selected->kind));
                 if (canEditEntities)
                 {
-                    ImGui::SameLine();
+                    if (entityRenamer_)
+                    {
+                        DrawRenameEntity(*selected);
+                        ImGui::SameLine();
+                    }
                     DrawRemoveEntity(*selected);
                 }
-                ImGui::TextDisabled("%s", KindName(selected->kind));
                 DrawTransform(*selected);
                 const auto index = static_cast<std::size_t>(selected - level.entities.begin());
                 DrawLinks(level, index, true);
@@ -296,6 +302,49 @@ namespace Eugenix
             {
                 entityEditor_->AddEntity(
                     {kind, newEntityName_.data(), newEntityPosition_, newEntityModel_.data()});
+                selected_ = newEntityName_.data();
+                editorStatus_.clear();
+                ImGui::CloseCurrentPopup();
+            }
+            catch (const std::exception& error)
+            {
+                entityDialogError_ = error.what();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel"))
+            ImGui::CloseCurrentPopup();
+        if (!entityDialogError_.empty())
+            ImGui::TextWrapped("%s", entityDialogError_.c_str());
+        ImGui::EndPopup();
+    }
+
+    void ImGuiTools::DrawRenameEntity(const InspectionEntity& entity)
+    {
+        if (ImGui::SmallButton("Rename"))
+        {
+            newEntityName_.fill(0);
+            if (entity.name.size() < newEntityName_.size())
+                std::ranges::copy(entity.name, newEntityName_.begin());
+            entityDialogError_.clear();
+            ImGui::OpenPopup("Rename entity");
+        }
+        if (!ImGui::BeginPopupModal("Rename entity", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            return;
+
+        if (ImGui::IsWindowAppearing())
+            ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(250.0f);
+        const bool submit = ImGui::InputText("Name",
+                                             newEntityName_.data(),
+                                             newEntityName_.size(),
+                                             ImGuiInputTextFlags_AutoSelectAll |
+                                                 ImGuiInputTextFlags_EnterReturnsTrue);
+        if (ImGui::Button("Rename") || submit)
+        {
+            try
+            {
+                entityRenamer_->RenameEntity(entity.name, newEntityName_.data());
                 selected_ = newEntityName_.data();
                 editorStatus_.clear();
                 ImGui::CloseCurrentPopup();
