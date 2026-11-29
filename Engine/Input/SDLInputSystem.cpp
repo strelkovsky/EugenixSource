@@ -34,6 +34,8 @@ namespace Eugenix
             {InputAction::Use, SDL_SCANCODE_F},
             {InputAction::Jump, SDL_SCANCODE_SPACE},
             {InputAction::Crouch, SDL_SCANCODE_LCTRL, SDL_SCANCODE_RCTRL},
+            {InputAction::QuickSave, SDL_SCANCODE_F5},
+            {InputAction::QuickLoad, SDL_SCANCODE_F9},
         };
     } // namespace
 

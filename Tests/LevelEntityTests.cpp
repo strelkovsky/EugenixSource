@@ -423,6 +423,94 @@ namespace
         Check(lift() == door.closedPosition[1], "Gate did not fully close");
     }
 
+    void TestSessionSave(const std::filesystem::path& path, const std::filesystem::path& directory)
+    {
+        const auto level = LoadLevel(path);
+        const auto& door = level.doors.front();
+        SystemRegistry original;
+        auto& scene = static_cast<LevelScene&>(original.Register<IScene, LevelScene>(path));
+        Check(original.Initialize(), "Door demo initialization failed for session save");
+        scene.Tick({.deltaSeconds = 0.4f, .camera = {.moveRight = 1}});
+        scene.Tick({.deltaSeconds = 0.9f, .camera = {.moveForward = 1}});
+        scene.Tick({.deltaSeconds = 0.05f, .camera = {.usePressed = true}});
+        const auto ray = scene.GetDebugUseRay();
+        Check(ray && ray->result == DebugRayResult::Button,
+              "Session setup did not press the real door button");
+        scene.Tick({.deltaSeconds = 0.25f});
+        const auto savedView = scene.GetFrame({640, 480}).camera.view;
+        const auto save = directory / "slot-relay.json";
+        Check(scene.SaveSession(save), "Could not save halfway through the relay delay");
+        auto document = nlohmann::json::parse(ReadWholeFile(save));
+        const auto& pending = document.at("pendingInputs");
+        Check(pending.size() == 1 && pending[0]["target"] == "lift_gate" &&
+                  pending[0]["input"] == "toggle" &&
+                  std::abs(pending[0]["remainingSeconds"].get<double>() - 0.25) < 0.0001,
+              "Save must contain one pending door toggle with a quarter-second left");
+
+        SystemRegistry restored;
+        auto& loaded = static_cast<LevelScene&>(
+            restored.Register<IScene, LevelScene>(path.parent_path() / "movement_demo.json"));
+        auto& renderer = restored.Register<IRenderer, NullRenderer>();
+        Check(restored.Initialize(), "Could not start from another map before loading the session");
+        const auto otherView = loaded.GetFrame({640, 480}).camera.view;
+        document["pendingInputs"][0]["target"] = "missing_door";
+        const auto broken = directory / "broken.json";
+        std::ofstream(broken) << document.dump();
+        bool rejected = false;
+        try
+        {
+            loaded.LoadSession(broken, restored, renderer);
+        }
+        catch (const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        Check(rejected && loaded.GetFrame({640, 480}).camera.view == otherView,
+              "A broken session must leave the running map untouched");
+
+        loaded.LoadSession(save, restored, renderer);
+        const auto frame = [&] { return loaded.GetFrame({640, 480}); };
+        const auto height = [&]
+        { return frame().instances[door.firstInstance].transform.position[1]; };
+        Check(frame().camera.view == savedView && height() == door.closedPosition[1],
+              "Loading from another map must restore the player's view and the closed gate");
+        loaded.Tick({.deltaSeconds = 0.24f});
+        Check(height() == door.closedPosition[1],
+              "Restored toggle fired before the remaining time elapsed");
+        loaded.Tick({.deltaSeconds = 0.02f});
+        Check(height() > door.closedPosition[1], "Restored toggle did not open the door");
+        loaded.Tick({.deltaSeconds = 0.8f});
+        const auto midMotion = height();
+        Check(midMotion > door.closedPosition[1] && midMotion < door.openPosition[1] &&
+                  loaded.SaveSession(save),
+              "Could not overwrite the slot with a moving door");
+        loaded.Tick({.deltaSeconds = 3.0f});
+        Check(height() == door.openPosition[1], "Door did not finish opening");
+        loaded.Tick({.deltaSeconds = 3.0f});
+        Check(height() == door.openPosition[1], "A duplicate toggle closed the restored door");
+
+        const auto moved = nlohmann::json::parse(ReadWholeFile(save));
+        Check(moved.at("pendingInputs").empty(), "An executed toggle was saved again");
+        loaded.LoadSession(save, restored, renderer);
+        std::vector<DebugBox> boxes;
+        loaded.CollectDebugBoxes(boxes);
+        const auto collider = std::ranges::find(boxes, DebugBoxKind::Door, &DebugBox::kind);
+        Check(height() == midMotion && collider != boxes.end() &&
+                  std::abs(collider->minimum[1] - (door.collider->minimum[1] + midMotion -
+                                                   door.closedPosition[1])) < 0.001f,
+              "The restored door mesh and its collider must be in the saved position");
+        loaded.Tick({.deltaSeconds = 3.0f});
+        Check(height() == door.openPosition[1], "The restored moving door lost its direction");
+
+        Check(loaded.SendInput("lift_gate", "open") && loaded.SendInput("lift_gate", "close") &&
+                  loaded.SaveSession(save),
+              "Could not save two inputs due on the same tick");
+        loaded.LoadSession(save, restored, renderer);
+        loaded.Tick({.deltaSeconds = 3.0f});
+        Check(height() == door.closedPosition[1],
+              "Inputs with equal deadlines changed order after loading");
+    }
+
     void TestGateWaitsForPlayer(const std::filesystem::path& path)
     {
         const auto level = LoadLevel(path);
@@ -1854,6 +1942,7 @@ int main(int argc, char** argv)
         TestGateWaitsForPlayer(argv[1]);
         const auto directory = std::filesystem::path(argv[2]);
         std::filesystem::create_directories(directory);
+        TestSessionSave(argv[1], directory / "session-save");
         TestNamedTarget(argv[1], directory / "two_doors.json");
         TestButtonOcclusion(argv[1], directory / "two_buttons.json");
         TestReload(directory / "reload.json");

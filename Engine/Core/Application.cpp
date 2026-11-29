@@ -1,4 +1,5 @@
 #include "Application.hpp"
+#include "LevelSession.hpp"
 #include "LevelTransition.hpp"
 #include "Log.hpp"
 #include "SceneSimulation.hpp"
@@ -50,6 +51,39 @@ namespace Eugenix
                     catch (const std::exception& error)
                     {
                         Log(LogLevel::Error, "Level", error.what());
+                    }
+                    previous = std::chrono::steady_clock::now();
+                }
+                auto request = console ? console->TakeSessionRequest() : std::nullopt;
+                if (!request && input)
+                {
+                    const auto& frame = input->GetFrame();
+                    if (frame.WasPressed(InputAction::QuickLoad))
+                        request = SessionRequest{SessionOperation::Load};
+                    else if (frame.WasPressed(InputAction::QuickSave))
+                        request = SessionRequest{SessionOperation::Save};
+                }
+                if (scene && session_ && request)
+                {
+                    try
+                    {
+                        const auto path = saveDirectory_ / ("slot-" + request->slot + ".json");
+                        if (request->operation == SessionOperation::Load)
+                        {
+                            session_->LoadSession(path, systems_, renderer);
+                            if (input)
+                                (void)input->TakeCameraInput();
+                            simulation.emplace(*scene, input);
+                            Log(LogLevel::Info, "Session", "Loaded slot " + request->slot);
+                        }
+                        else if (session_->SaveSession(path))
+                            Log(LogLevel::Info, "Session", "Saved slot " + request->slot);
+                        else
+                            Log(LogLevel::Warning, "Session", "Saving requires a level file");
+                    }
+                    catch (const std::exception& error)
+                    {
+                        Log(LogLevel::Error, "Session", error.what());
                     }
                     previous = std::chrono::steady_clock::now();
                 }

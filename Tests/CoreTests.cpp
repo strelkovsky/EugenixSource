@@ -1,6 +1,7 @@
 #include "Audio/SpatialMixer.hpp"
 #include "Core/SceneSimulation.hpp"
 #include "Core/SystemRegistry.hpp"
+#include "Debug/DebugConsole.hpp"
 #include "Graphics/RHI/RHI.hpp"
 #include "Graphics/Scene.hpp"
 #include "Input/IInputSystem.hpp"
@@ -250,6 +251,22 @@ namespace
         check(scene.ticks.size() == 10);
     }
 
+    void TestSessionConsole()
+    {
+        DebugConsole console;
+        console.Execute("save");
+        const auto quick = console.TakeSessionRequest();
+        check(quick && quick->operation == SessionOperation::Save && quick->slot == "quick");
+        check(!console.TakeSessionRequest());
+        console.Execute("load relay_1");
+        const auto named = console.TakeSessionRequest();
+        check(named && named->operation == SessionOperation::Load && named->slot == "relay_1");
+        console.Execute("save ../outside");
+        check(!console.TakeSessionRequest());
+        console.Execute("load quick extra");
+        check(!console.TakeSessionRequest());
+    }
+
     void TestSpatialMixer()
     {
         auto clip = std::make_shared<AudioClip>();
@@ -296,6 +313,7 @@ int main()
         test(2);
         TestDependencyGraph();
         TestFixedSimulation();
+        TestSessionConsole();
         TestSpatialMixer();
     }
     catch (const std::exception& e)

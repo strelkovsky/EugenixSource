@@ -1,4 +1,5 @@
 #pragma once
+#include "Core/LevelSession.hpp"
 #include "Core/Log.hpp"
 #include "Core/LevelTransition.hpp"
 #include "LevelLoader.hpp"
@@ -12,6 +13,7 @@ namespace Eugenix
                              public ILevelViewport,
                              public ILevelEntityClasses,
                              public ILevelOutputEditing,
+                             public ILevelSession,
                              public ILevelTransition
     {
     public:
@@ -26,6 +28,10 @@ namespace Eugenix
         void Tick(const SceneTickInput& input) override;
         [[nodiscard]] SceneFrame GetFrame(RHI::Extent2D extent) const override;
         bool Reload(SystemRegistry& systems, IRenderer& renderer) override;
+        bool SaveSession(const std::filesystem::path& path) const override;
+        void LoadSession(const std::filesystem::path& path,
+                         SystemRegistry& systems,
+                         IRenderer& renderer) override;
         bool ApplyPendingLevelChange(SystemRegistry& systems, IRenderer& renderer) override;
         void CollectDebugBoxes(std::vector<DebugBox>& boxes) const override;
         [[nodiscard]] std::optional<DebugUseRay> GetDebugUseRay() const override;
@@ -95,6 +101,12 @@ namespace Eugenix
             std::string_view input;
         };
 
+        struct DoorPose
+        {
+            std::array<float, 3> position;
+            std::optional<AxisAlignedBox> bounds;
+        };
+
         using Document = std::shared_ptr<const std::vector<std::uint8_t>>;
 
         struct EntityDraft
@@ -126,6 +138,7 @@ namespace Eugenix
         void ReplaceLevel(const std::filesystem::path& path,
                           SystemRegistry& systems,
                           IRenderer& renderer);
+        void InstallLevel(LevelScene&& replacement, IRenderer& renderer);
         void BuildMeshBounds();
         [[nodiscard]] const AxisAlignedBox* InteractionBounds(std::size_t entity) const;
         [[nodiscard]] bool IsInInspector(const InspectionEntity& entity) const;
@@ -146,6 +159,8 @@ namespace Eugenix
         void EmitOutputs(std::span<const LevelOutput> outputs, double at);
         void DispatchInputs(double until);
         void UpdateDoor(std::size_t index, double until);
+        [[nodiscard]] DoorPose GetDoorPose(std::size_t index, double progress) const;
+        void ApplyDoorPose(std::size_t index, const DoorPose& pose);
         void SetDoorMotor(std::size_t index, bool playing);
         [[nodiscard]] std::pair<LevelEventAddress, std::size_t>
         LocateConnection(std::size_t index) const;

@@ -1,5 +1,6 @@
 #include "SDLPlatform.hpp"
 #include "Core/Log.hpp"
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -75,6 +76,16 @@ namespace Eugenix
             throw std::runtime_error(std::string("Cannot locate application data: ") +
                                      SDL_GetError());
         const std::string_view path(base);
+        return std::filesystem::path(std::u8string(path.begin(), path.end()));
+    }
+
+    std::filesystem::path SDLPlatform::GetUserDataDirectory()
+    {
+        const std::unique_ptr<char, decltype(&SDL_free)> base(SDL_GetPrefPath("Eugenix", "Eugenix"),
+                                                              &SDL_free);
+        if (!base)
+            throw std::runtime_error(std::string("Cannot locate user data: ") + SDL_GetError());
+        const std::string_view path(base.get());
         return std::filesystem::path(std::u8string(path.begin(), path.end()));
     }
 } // namespace Eugenix

@@ -12,6 +12,13 @@ namespace Eugenix
         float orbitDistance = 8.5f;
     };
 
+    struct FreeCameraPose
+    {
+        std::array<float, 3> position;
+        float yaw;
+        float pitch;
+    };
+
     class SceneCameraController final
     {
     public:
@@ -22,6 +29,8 @@ namespace Eugenix
                   const CollisionWorld& collision = {});
         [[nodiscard]] SceneCamera GetCamera(RHI::Extent2D extent) const;
         [[nodiscard]] std::array<float, 3> GetFreeForward() const;
+        [[nodiscard]] FreeCameraPose GetFreePose() const noexcept;
+        void SetFreePose(const FreeCameraPose& pose) noexcept;
 
         [[nodiscard]] const std::array<float, 3>& GetFreePosition() const noexcept
         {

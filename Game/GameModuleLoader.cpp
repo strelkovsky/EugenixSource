@@ -1,5 +1,6 @@
 #include "GameModuleLoader.hpp"
 #include "Audio/IAudioSystem.hpp"
+#include "Core/LevelSession.hpp"
 #include "Core/LevelTransition.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "Debug/LevelInspection.hpp"
@@ -121,6 +122,13 @@ namespace Eugenix
         auto* transition =
             static_cast<ILevelTransition*>(factory_(LevelTransitionVersion, &status));
         return status == static_cast<int>(InterfaceResult::Ok) ? transition : nullptr;
+    }
+
+    ILevelSession* GameModuleLoader::GetLevelSession() const noexcept
+    {
+        int status = static_cast<int>(InterfaceResult::Unsupported);
+        auto* session = static_cast<ILevelSession*>(factory_(LevelSessionVersion, &status));
+        return status == static_cast<int>(InterfaceResult::Ok) ? session : nullptr;
     }
 
     IScene& GameModuleLoader::RegisterScene(SystemRegistry& systems,

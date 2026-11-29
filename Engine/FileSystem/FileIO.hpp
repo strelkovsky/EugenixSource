@@ -6,6 +6,12 @@
 
 namespace Eugenix
 {
+    enum class FileWriteMode
+    {
+        ReplaceExisting,
+        CreateOrReplace
+    };
+
     struct MountedPath
     {
         std::string name;
@@ -32,5 +38,6 @@ namespace Eugenix
                               const IFileSystem* fileSystem = nullptr);
     // Путь уже разрешён файловой системой и проверен относительно точки монтирования.
     void WriteResolvedFileAtomic(const std::filesystem::path& destination,
-                                 std::span<const std::uint8_t> data);
+                                 std::span<const std::uint8_t> data,
+                                 FileWriteMode mode = FileWriteMode::ReplaceExisting);
 } // namespace Eugenix

@@ -168,9 +168,13 @@ namespace Eugenix
     }
 
     void WriteResolvedFileAtomic(const std::filesystem::path& destination,
-                                 std::span<const std::uint8_t> data)
+                                 std::span<const std::uint8_t> data,
+                                 FileWriteMode mode)
     {
-        if (!std::filesystem::is_regular_file(destination))
+        const auto status = std::filesystem::symlink_status(destination);
+        const bool existing = std::filesystem::is_regular_file(status);
+        if (!existing && (mode == FileWriteMode::ReplaceExisting ||
+                          status.type() != std::filesystem::file_type::not_found))
             throw std::runtime_error("Cannot replace non-regular file: " + PathLabel(destination));
         if (data.size() > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max()))
             throw std::runtime_error("File is too large: " + PathLabel(destination));
@@ -194,8 +198,8 @@ namespace Eugenix
             file.close();
             if (!file)
                 throw std::runtime_error("Cannot write file: " + PathLabel(destination));
-            std::filesystem::permissions(staged,
-                                         std::filesystem::status(destination).permissions());
+            if (existing)
+                std::filesystem::permissions(staged, status.permissions());
             std::filesystem::rename(staged, destination);
         }
         catch (...)

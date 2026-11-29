@@ -112,6 +112,18 @@ namespace Eugenix
             freePosition_ = OrbitPosition(orbitTarget_, basis, orbitDistance_);
     }
 
+    FreeCameraPose SceneCameraController::GetFreePose() const noexcept
+    {
+        return {freePosition_, freeYaw_, freePitch_};
+    }
+
+    void SceneCameraController::SetFreePose(const FreeCameraPose& pose) noexcept
+    {
+        freePosition_ = pose.position;
+        freeYaw_ = pose.yaw;
+        freePitch_ = pose.pitch;
+    }
+
     void SceneCameraController::Tick(const SceneCameraInput& controls,
                                      float deltaSeconds,
                                      CharacterMovement* player,

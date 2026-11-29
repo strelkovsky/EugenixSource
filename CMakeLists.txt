@@ -63,6 +63,7 @@ if(EUGENIX_BUILD_APP OR BUILD_TESTING)
         Engine/Scene/LevelTransform.cpp
         Engine/Scene/LevelScene.cpp
         Engine/Scene/LevelAudio.cpp
+        Engine/Scene/LevelSession.cpp
         Engine/Scene/LevelViewport.cpp
         Engine/Scene/SceneCameraController.cpp
         Engine/Scene/SceneLighting.cpp)

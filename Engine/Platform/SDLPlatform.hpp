@@ -29,6 +29,7 @@ namespace Eugenix
 
         [[nodiscard]] WindowSize GetFramebufferSize() const override;
         [[nodiscard]] static std::filesystem::path GetApplicationDataDirectory();
+        [[nodiscard]] static std::filesystem::path GetUserDataDirectory();
         [[nodiscard]] SDL_Window* GetWindow() const noexcept
         {
             return window_;

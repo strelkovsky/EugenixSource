@@ -164,6 +164,11 @@ namespace Eugenix
     {
         LevelScene replacement(path, environmentOverride_, log_, classes_);
         replacement.PrepareLevel(systems);
+        InstallLevel(std::move(replacement), renderer);
+    }
+
+    void LevelScene::InstallLevel(LevelScene&& replacement, IRenderer& renderer)
+    {
         auto emitters = replacement.PrepareAudio();
         // Пока CPU- и GPU-ресурсы не готовы, текущая сцена остаётся доступной.
         renderer.ReplaceSceneAssets(replacement.GetAssets());
@@ -848,6 +853,39 @@ namespace Eugenix
             audio_->Command(*emitter, playing ? AudioCommand::Play : AudioCommand::Stop);
     }
 
+    LevelScene::DoorPose LevelScene::GetDoorPose(std::size_t index, double progress) const
+    {
+        const auto& door = level_.doors[index];
+        const float fraction = DoorFraction(progress);
+        DoorPose pose{};
+        for (std::size_t axis = 0; axis < pose.position.size(); ++axis)
+            pose.position[axis] =
+                std::lerp(door.closedPosition[axis], door.openPosition[axis], fraction);
+        if (door.collider)
+        {
+            auto& bounds = pose.bounds.emplace(*door.collider);
+            for (std::size_t axis = 0; axis < pose.position.size(); ++axis)
+            {
+                const float offset = pose.position[axis] - door.closedPosition[axis];
+                bounds.minimum[axis] += offset;
+                bounds.maximum[axis] += offset;
+            }
+        }
+        return pose;
+    }
+
+    void LevelScene::ApplyDoorPose(std::size_t index, const DoorPose& pose)
+    {
+        const auto& door = level_.doors[index];
+        if (pose.bounds)
+            collision_.SetBounds(*doors_[index].collider, *pose.bounds);
+        // Все примитивы двери используют одно смещение и сохраняют свои матрицы glTF.
+        for (std::size_t instance = door.firstInstance;
+             instance < door.firstInstance + door.instanceCount;
+             ++instance)
+            level_.instances[instance].transform.position = pose.position;
+    }
+
     void LevelScene::UpdateDoor(std::size_t index, double until)
     {
         auto& state = doors_[index];
@@ -859,28 +897,17 @@ namespace Eugenix
             std::clamp(state.progress + (state.opening ? step : -step), 0.0, 1.0);
         if (progress == state.progress)
             return;
-        const float fraction = DoorFraction(progress);
-        std::array<float, 3> position;
-        for (std::size_t axis = 0; axis < position.size(); ++axis)
-            position[axis] =
-                std::lerp(door.closedPosition[axis], door.openPosition[axis], fraction);
-        if (state.collider)
+        const auto pose = GetDoorPose(index, progress);
+        if (pose.bounds && playerCollider_)
         {
             const auto& collider = collision_.GetBounds(*state.collider);
             const auto& oldPosition = level_.instances[door.firstInstance].transform.position;
             std::array<float, 3> displacement;
-            AxisAlignedBox next;
-            for (std::size_t axis = 0; axis < position.size(); ++axis)
-            {
-                displacement[axis] = position[axis] - oldPosition[axis];
-                const float offset = position[axis] - door.closedPosition[axis];
-                next.minimum[axis] = door.collider->minimum[axis] + offset;
-                next.maximum[axis] = door.collider->maximum[axis] + offset;
-            }
+            for (std::size_t axis = 0; axis < displacement.size(); ++axis)
+                displacement[axis] = pose.position[axis] - oldPosition[axis];
             // Дверь ждёт, если её движение пересекло бы объём игрока.
-            if (playerCollider_ &&
-                (collision_.SweepBox(collider, displacement, CollisionLayer::Character) ||
-                 collision_.SweepBox(next, {}, CollisionLayer::Character)))
+            if (collision_.SweepBox(collider, displacement, CollisionLayer::Character) ||
+                collision_.SweepBox(*pose.bounds, {}, CollisionLayer::Character))
             {
                 SetDoorMotor(index, false);
                 // Посылаем выход при начале блокировки, как StartBlocked у двери в Source.
@@ -890,20 +917,15 @@ namespace Eugenix
                                 until);
                 return;
             }
-            collision_.SetBounds(*state.collider, next);
         }
         state.blockedClosing = false;
         state.progress = progress;
-        // Все примитивы двери используют одно смещение и сохраняют свои матрицы glTF.
-        for (std::size_t instance = door.firstInstance;
-             instance < door.firstInstance + door.instanceCount;
-             ++instance)
-            level_.instances[instance].transform.position = position;
+        ApplyDoorPose(index, pose);
 
         const bool arrived = progress == 0.0 || progress == 1.0;
         const auto emitter = level_.placements[door.entityIndex].audioEmitter;
         if (audio_ && emitter)
-            audio_->SetEmitterPosition(*emitter, position);
+            audio_->SetEmitterPosition(*emitter, pose.position);
         SetDoorMotor(index, !arrived);
         if (arrived)
             EmitOutputs(EntityOutputs(level_,

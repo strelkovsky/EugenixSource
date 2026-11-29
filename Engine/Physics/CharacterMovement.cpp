@@ -42,6 +42,19 @@ namespace Eugenix
         return {feet_[0], feet_[1] + eyeHeight, feet_[2]};
     }
 
+    CharacterMovementState CharacterMovement::GetState() const noexcept
+    {
+        return {feet_, horizontalVelocity_, verticalVelocity_, crouched_};
+    }
+
+    void CharacterMovement::RestoreState(const CharacterMovementState& state) noexcept
+    {
+        feet_ = state.feet;
+        horizontalVelocity_ = state.horizontalVelocity;
+        verticalVelocity_ = state.verticalVelocity;
+        crouched_ = state.crouched;
+    }
+
     void CharacterMovement::UpdateHorizontalVelocity(const std::array<float, 2>& direction,
                                                      float deltaSeconds,
                                                      bool grounded)

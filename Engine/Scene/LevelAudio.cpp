@@ -23,12 +23,20 @@ namespace Eugenix
             if (inserted)
                 clip->second = audio_->LoadClip(path);
             placement.audioEmitter = emitters.size();
+            auto position = level_.entities[i].transform->position;
+            bool playing = sound.loop && !sound.startSilent;
+            if (level_.entities[i].kind == InspectionEntityKind::Door)
+            {
+                const auto index = placement.objectIndex;
+                position = level_.instances[level_.doors[index].firstInstance].transform.position;
+                playing = doors_[index].motorPlaying;
+            }
             emitters.push_back({.clip = clip->second,
-                                .position = level_.entities[i].transform->position,
+                                .position = position,
                                 .radius = sound.radius,
                                 .volume = sound.volume,
                                 .loop = sound.loop,
-                                .playing = sound.loop && !sound.startSilent});
+                                .playing = playing});
         }
         return emitters;
     }

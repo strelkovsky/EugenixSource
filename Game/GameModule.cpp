@@ -17,6 +17,7 @@ namespace Eugenix
                                  public ILevelViewport,
                                  public ILevelEntityClasses,
                                  public ILevelOutputEditing,
+                                 public ILevelSession,
                                  public ILevelTransition
         {
         public:
@@ -31,6 +32,8 @@ namespace Eugenix
             {
                 if (scene_)
                     throw std::logic_error("Game module is already running");
+                if (classes_.Classes().empty())
+                    RegisterGameEntityClasses(classes_);
                 if (options_.levelPath.empty())
                 {
                     const auto& [albedo, normal, specular, roughness, metallic, ao] =
@@ -42,8 +45,6 @@ namespace Eugenix
                 }
                 else
                 {
-                    if (classes_.Classes().empty())
-                        RegisterGameEntityClasses(classes_);
                     scene_ = std::make_unique<LevelScene>(
                         options_.levelPath, options_.environmentPath, options_.log, &classes_);
                 }
@@ -83,6 +84,28 @@ namespace Eugenix
             {
                 auto* level = Editor();
                 return level && level->ApplyPendingLevelChange(systems, renderer);
+            }
+
+            bool SaveSession(const std::filesystem::path& path) const override
+            {
+                const auto* level = Editor();
+                return level && level->SaveSession(path);
+            }
+
+            void LoadSession(const std::filesystem::path& path,
+                             SystemRegistry& systems,
+                             IRenderer& renderer) override
+            {
+                if (auto* level = Editor())
+                {
+                    level->LoadSession(path, systems, renderer);
+                    return;
+                }
+                auto level = std::make_unique<LevelScene>(
+                    std::filesystem::path{}, options_.environmentPath, options_.log, &classes_);
+                level->LoadSession(path, systems, renderer);
+                scene_->Shutdown();
+                scene_ = std::move(level);
             }
 
             void CollectDebugBoxes(std::vector<DebugBox>& boxes) const override
@@ -331,10 +354,11 @@ namespace Eugenix
         const bool entityClasses = name && std::strcmp(name, LevelEntityClassesVersion) == 0;
         const bool outputEditing = name && std::strcmp(name, LevelOutputEditingVersion) == 0;
         const bool transition = name && std::strcmp(name, LevelTransitionVersion) == 0;
+        const bool session = name && std::strcmp(name, LevelSessionVersion) == 0;
         const bool supported = game || inspection || editing || ioEditing || ioStructureEditing ||
                                entityEditing || entityRenaming || entityDuplication ||
                                editHistory || viewport || entityClasses || outputEditing ||
-                               transition;
+                               transition || session;
         if (returnCode)
             *returnCode =
                 static_cast<int>(supported ? InterfaceResult::Ok : InterfaceResult::Unsupported);
@@ -353,6 +377,8 @@ namespace Eugenix
             return static_cast<ILevelOutputEditing*>(&module);
         if (transition)
             return static_cast<ILevelTransition*>(&module);
+        if (session)
+            return static_cast<ILevelSession*>(&module);
         if (editing)
             return static_cast<ILevelEditing*>(&module);
         if (ioEditing)

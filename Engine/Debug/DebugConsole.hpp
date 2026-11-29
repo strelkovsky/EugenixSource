@@ -1,10 +1,23 @@
 #pragma once
 #include "Core/ISystem.hpp"
+#include <optional>
 #include <string>
 #include <string_view>
 
 namespace Eugenix
 {
+    enum class SessionOperation
+    {
+        Save,
+        Load
+    };
+
+    struct SessionRequest
+    {
+        SessionOperation operation;
+        std::string slot = "quick";
+    };
+
     class DebugConsole final : public ISystem
     {
     public:
@@ -14,6 +27,7 @@ namespace Eugenix
         void SetOpen(bool open) noexcept;
         void Execute(std::string_view commandLine);
         [[nodiscard]] bool TakeReloadRequest() noexcept;
+        [[nodiscard]] std::optional<SessionRequest> TakeSessionRequest() noexcept;
 
         [[nodiscard]] bool IsOpen() const noexcept
         {
@@ -33,5 +47,6 @@ namespace Eugenix
         bool colliders_ = false;
         bool useRay_ = false;
         bool reloadRequested_ = false;
+        std::optional<SessionRequest> sessionRequest_;
     };
 } // namespace Eugenix

@@ -2,6 +2,7 @@
 #include "Graphics/Vulkan/VulkanBackend.hpp"
 #include "Graphics/Vulkan/VulkanRenderer.hpp"
 #include "Core/SceneSimulation.hpp"
+#include "Core/LevelSession.hpp"
 #include "Core/LevelTransition.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "Core/Log.hpp"
@@ -76,11 +77,13 @@ namespace
         auto* entityClasses = game.GetLevelEntityClasses();
         auto* outputEditor = game.GetLevelOutputEditing();
         auto* transition = game.GetLevelTransition();
+        auto* session = game.GetLevelSession();
         if (!inspection || !editor || !ioEditor || !ioStructure || !entityEditor ||
             !entityRenamer || !entityDuplicator || !history || !viewport || !entityClasses ||
-            !outputEditor || !transition || editor != ioEditor || ioEditor != ioStructure ||
-            ioStructure != entityEditor || entityEditor != entityRenamer ||
-            entityRenamer != entityDuplicator || entityDuplicator != history)
+            !outputEditor || !transition || !session || editor != ioEditor ||
+            ioEditor != ioStructure || ioStructure != entityEditor ||
+            entityEditor != entityRenamer || entityRenamer != entityDuplicator ||
+            entityDuplicator != history)
             throw std::runtime_error(
                 "Game module did not expose compatible level editing interfaces");
         auto& tools = systems.Register<Eugenix::ImGuiTools, Eugenix::ImGuiTools>(inspection,
@@ -212,14 +215,24 @@ namespace
             if (!ray || ray->result != Eugenix::DebugRayResult::Button)
                 throw std::runtime_error("Door demo Use ray did not hit the button");
             step.camera = {};
-            for (int i = 0; i < 29; ++i)
+            for (int i = 0; i < 15; ++i)
+                scene.Tick(step);
+            const auto savedView = scene.GetFrame({320, 240}).camera.view;
+            const auto save = std::filesystem::current_path() / "Testing" / "door-session.json";
+            if (!session->SaveSession(save) || !scene.Reload(systems, renderer))
+                throw std::runtime_error("Could not save and reset the running level");
+            session->LoadSession(save, systems, renderer);
+            if (scene.GetFrame({320, 240}).camera.view != savedView)
+                throw std::runtime_error("The game module did not restore the player's view");
+            for (int i = 0; i < 14; ++i)
                 scene.Tick(step);
             if (doorBottom() != closed)
-                throw std::runtime_error("Door moved before the relay delay elapsed");
-            for (int i = 0; i < 150; ++i)
+                throw std::runtime_error("Door moved before the restored relay delay elapsed");
+            for (int i = 0; i < 300; ++i)
                 scene.Tick(step);
             if (doorBottom() - closed < 2.5f || doorPosition()[1] - closedPosition[1] < 2.5f)
-                throw std::runtime_error("Door demo did not open through the game module");
+                throw std::runtime_error(
+                    "Door did not open exactly once after restoring the session");
 
             console.SetOpen(true);
             tools.SetInspectorOpen(true);

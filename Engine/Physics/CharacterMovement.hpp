@@ -20,6 +20,14 @@ namespace Eugenix
         bool crouchHeld = false;
     };
 
+    struct CharacterMovementState
+    {
+        std::array<float, 3> feet;
+        std::array<float, 2> horizontalVelocity;
+        float verticalVelocity;
+        bool crouched;
+    };
+
     class CharacterMovement final
     {
     public:
@@ -30,6 +38,8 @@ namespace Eugenix
                     const CollisionWorld& collision);
         [[nodiscard]] AxisAlignedBox GetBounds() const;
         [[nodiscard]] std::array<float, 3> GetEyePosition() const;
+        [[nodiscard]] CharacterMovementState GetState() const noexcept;
+        void RestoreState(const CharacterMovementState& state) noexcept;
         [[nodiscard]] const std::array<float, 3>& GetFeetPosition() const noexcept
         {
             return feet_;

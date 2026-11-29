@@ -56,6 +56,8 @@ int main(int argc, char** argv)
         const Eugenix::GameModuleLoader gameModule;
         Eugenix::Application app;
         app.SetLevelTransition(gameModule.GetLevelTransition());
+        app.SetLevelSession(gameModule.GetLevelSession(),
+                            Eugenix::SDLPlatform::GetUserDataDirectory() / "Saves");
         auto& systems = app.GetSystems();
         auto& files = systems.RegisterFromFactory<Eugenix::IFileSystem>(&Eugenix::CreateInterface,
                                                                         Eugenix::FileSystemVersion);

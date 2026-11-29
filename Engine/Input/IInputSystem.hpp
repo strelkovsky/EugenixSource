@@ -26,6 +26,8 @@ namespace Eugenix
         Use,
         Jump,
         Crouch,
+        QuickSave,
+        QuickLoad,
         Count
     };
 
