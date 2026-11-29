@@ -119,6 +119,38 @@ namespace
             }
         };
         render();
+        if (levelPath.filename() == "movement_demo.json")
+        {
+            const auto walk = [&](int count, bool crouch)
+            {
+                for (int i = 0; i < count; ++i)
+                    scene.Tick(
+                        {.deltaSeconds = static_cast<float>(Eugenix::SceneSimulation::TickSeconds),
+                         .camera = {.moveForward = 1, .crouchHeld = crouch}});
+            };
+            const auto playerBounds = [&]
+            {
+                std::vector<Eugenix::DebugBox> boxes;
+                scene.CollectDebugBoxes(boxes);
+                const auto found = std::ranges::find(
+                    boxes, Eugenix::DebugBoxKind::Player, &Eugenix::DebugBox::kind);
+                if (found == boxes.end())
+                    throw std::runtime_error("Movement demo has no player collider");
+                return *found;
+            };
+            walk(120, false);
+            const auto entrance = playerBounds();
+            if (entrance.minimum[1] < 0.48f || entrance.minimum[2] < -0.65f)
+                throw std::runtime_error(
+                    "Movement demo did not stop under the lintel after the steps");
+            render();
+            walk(40, true);
+            render();
+            const auto inside = playerBounds();
+            if (inside.maximum[2] > -0.65f || inside.maximum[1] >= 1.72f)
+                throw std::runtime_error(
+                    "Movement demo did not render a crouched player inside the tunnel");
+        }
         if (levelPath.filename() == "door_demo.json")
         {
             const auto snapshot = inspection->InspectLevel();

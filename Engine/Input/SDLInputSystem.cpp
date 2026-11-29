@@ -32,6 +32,8 @@ namespace Eugenix
             {InputAction::DecreaseExposure, SDL_SCANCODE_MINUS, SDL_SCANCODE_KP_MINUS},
             {InputAction::ResetExposure, SDL_SCANCODE_0, SDL_SCANCODE_KP_0},
             {InputAction::Use, SDL_SCANCODE_F},
+            {InputAction::Jump, SDL_SCANCODE_SPACE},
+            {InputAction::Crouch, SDL_SCANCODE_LCTRL, SDL_SCANCODE_RCTRL},
         };
     } // namespace
 
@@ -93,6 +95,7 @@ namespace Eugenix
                 {
                     frame_ = {};
                     camera_.usePressed = false;
+                    camera_.jumpPressed = false;
                     clicked = false;
                     resetCapture = true;
                 }
@@ -144,6 +147,8 @@ namespace Eugenix
             camera_.moveForward = frame_.Axis(InputAction::MoveForward, InputAction::MoveBackward);
             camera_.moveRight = frame_.Axis(InputAction::MoveRight, InputAction::MoveLeft);
             camera_.usePressed = pending.usePressed || frame_.WasPressed(InputAction::Use);
+            camera_.jumpPressed = pending.jumpPressed || frame_.WasPressed(InputAction::Jump);
+            camera_.crouchHeld = frame_.IsHeld(InputAction::Crouch);
             if (capture && SDL_GetWindowRelativeMouseMode(window))
             {
                 float x = 0.0f;
@@ -175,6 +180,7 @@ namespace Eugenix
         camera_.mouseX = 0.0f;
         camera_.mouseY = 0.0f;
         camera_.usePressed = false;
+        camera_.jumpPressed = false;
         return input;
     }
 } // namespace Eugenix

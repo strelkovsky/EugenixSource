@@ -206,6 +206,7 @@ namespace
             camera.mouseX = 0.0f;
             camera.mouseY = 0.0f;
             camera.usePressed = false;
+            camera.jumpPressed = false;
             return result;
         }
 
@@ -219,11 +220,16 @@ namespace
         TickRecorder scene;
         ScriptedInput input;
         SceneSimulation simulation(scene, &input);
-        input.camera = {.mouseX = 9.0f, .mouseY = -4.0f, .moveForward = 1, .usePressed = true};
+        input.camera = {.mouseX = 9.0f,
+                        .mouseY = -4.0f,
+                        .moveForward = 1,
+                        .usePressed = true,
+                        .jumpPressed = true,
+                        .crouchHeld = true};
         input.frame.actions[static_cast<std::size_t>(InputAction::PauseAnimation)].held = true;
 
         simulation.Advance(tick * 0.5);
-        check(scene.ticks.empty() && input.camera.usePressed);
+        check(scene.ticks.empty() && input.camera.usePressed && input.camera.jumpPressed);
         simulation.Advance(tick * 3.5);
         check(scene.ticks.size() == 4);
         for (std::size_t i = 0; i < scene.ticks.size(); ++i)
@@ -232,6 +238,7 @@ namespace
             check(step.deltaSeconds == static_cast<float>(tick) && step.pauseAnimation &&
                   step.camera.moveForward == 1);
             check(step.camera.usePressed == (i == 0));
+            check(step.camera.jumpPressed == (i == 0) && step.camera.crouchHeld);
             check(step.camera.mouseX == (i == 0 ? 9.0f : 0.0f));
             check(step.camera.mouseY == (i == 0 ? -4.0f : 0.0f));
         }

@@ -143,8 +143,10 @@ namespace Eugenix
         {
             // При ходьбе взгляд вверх и вниз не меняет направление движения по полу.
             const auto heading = MakeCameraBasis(freeYaw_, 0.0f);
-            player->Update({heading.right[0] * right - heading.back[0] * forward,
-                            heading.right[2] * right - heading.back[2] * forward},
+            player->Update({.direction = {heading.right[0] * right - heading.back[0] * forward,
+                                          heading.right[2] * right - heading.back[2] * forward},
+                            .jumpPressed = controls.jumpPressed,
+                            .crouchHeld = controls.crouchHeld},
                            deltaSeconds,
                            collision);
             freePosition_ = player->GetEyePosition();

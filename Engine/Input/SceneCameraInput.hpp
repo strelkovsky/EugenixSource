@@ -19,5 +19,7 @@ namespace Eugenix
         int orbitHorizontal = 0;
         int orbitVertical = 0;
         bool usePressed = false;
+        bool jumpPressed = false;
+        bool crouchHeld = false;
     };
 } // namespace Eugenix

@@ -1,0 +1,311 @@
+{
+    "asset": {
+        "version": "2.0",
+        "generator": "Eugenix movement demo"
+    },
+    "scene": 0,
+    "scenes": [
+        {
+            "name": "Movement course",
+            "nodes": [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8
+            ]
+        }
+    ],
+    "nodes": [
+        {
+            "name": "Floor",
+            "mesh": 0,
+            "translation": [
+                0,
+                -0.15,
+                0
+            ],
+            "scale": [
+                3,
+                0.15,
+                6
+            ]
+        },
+        {
+            "name": "First step",
+            "mesh": 1,
+            "translation": [
+                0,
+                0.08,
+                1.75
+            ],
+            "scale": [
+                1.5,
+                0.08,
+                0.4
+            ]
+        },
+        {
+            "name": "Second step",
+            "mesh": 1,
+            "translation": [
+                0,
+                0.16,
+                0.95
+            ],
+            "scale": [
+                1.5,
+                0.16,
+                0.4
+            ]
+        },
+        {
+            "name": "Third step",
+            "mesh": 1,
+            "translation": [
+                0,
+                0.24,
+                0.15
+            ],
+            "scale": [
+                1.5,
+                0.24,
+                0.4
+            ]
+        },
+        {
+            "name": "Upper walkway",
+            "mesh": 1,
+            "translation": [
+                0,
+                0.24,
+                -2.55
+            ],
+            "scale": [
+                1.5,
+                0.24,
+                2.3
+            ]
+        },
+        {
+            "name": "Low ceiling",
+            "mesh": 2,
+            "translation": [
+                0,
+                1.86,
+                -1.675
+            ],
+            "scale": [
+                1.5,
+                0.14,
+                1.025
+            ]
+        },
+        {
+            "name": "Left wall",
+            "mesh": 3,
+            "translation": [
+                -1.65,
+                1,
+                -1.675
+            ],
+            "scale": [
+                0.15,
+                1,
+                1.025
+            ]
+        },
+        {
+            "name": "Right wall",
+            "mesh": 3,
+            "translation": [
+                1.65,
+                1,
+                -1.675
+            ],
+            "scale": [
+                0.15,
+                1,
+                1.025
+            ]
+        },
+        {
+            "name": "Jump barrier",
+            "mesh": 2,
+            "translation": [
+                0,
+                0.64,
+                -4
+            ],
+            "scale": [
+                1.5,
+                0.16,
+                0.12
+            ]
+        }
+    ],
+    "meshes": [
+        {
+            "primitives": [
+                {
+                    "attributes": {
+                        "POSITION": 0,
+                        "NORMAL": 1
+                    },
+                    "indices": 2,
+                    "material": 0
+                }
+            ]
+        },
+        {
+            "primitives": [
+                {
+                    "attributes": {
+                        "POSITION": 0,
+                        "NORMAL": 1
+                    },
+                    "indices": 2,
+                    "material": 1
+                }
+            ]
+        },
+        {
+            "primitives": [
+                {
+                    "attributes": {
+                        "POSITION": 0,
+                        "NORMAL": 1
+                    },
+                    "indices": 2,
+                    "material": 2
+                }
+            ]
+        },
+        {
+            "primitives": [
+                {
+                    "attributes": {
+                        "POSITION": 0,
+                        "NORMAL": 1
+                    },
+                    "indices": 2,
+                    "material": 3
+                }
+            ]
+        }
+    ],
+    "materials": [
+        {
+            "name": "Floor",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [
+                    0.07,
+                    0.09,
+                    0.11,
+                    1
+                ],
+                "metallicFactor": 0,
+                "roughnessFactor": 0.75
+            }
+        },
+        {
+            "name": "Walkway",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [
+                    0.19,
+                    0.44,
+                    0.49,
+                    1
+                ],
+                "metallicFactor": 0,
+                "roughnessFactor": 0.75
+            }
+        },
+        {
+            "name": "Obstacles",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [
+                    0.86,
+                    0.39,
+                    0.065,
+                    1
+                ],
+                "metallicFactor": 0,
+                "roughnessFactor": 0.75
+            }
+        },
+        {
+            "name": "Walls",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [
+                    0.2,
+                    0.25,
+                    0.31,
+                    1
+                ],
+                "metallicFactor": 0,
+                "roughnessFactor": 0.75
+            }
+        }
+    ],
+    "accessors": [
+        {
+            "bufferView": 0,
+            "componentType": 5126,
+            "count": 24,
+            "type": "VEC3",
+            "min": [
+                -1,
+                -1,
+                -1
+            ],
+            "max": [
+                1,
+                1,
+                1
+            ]
+        },
+        {
+            "bufferView": 1,
+            "componentType": 5126,
+            "count": 24,
+            "type": "VEC3"
+        },
+        {
+            "bufferView": 2,
+            "componentType": 5123,
+            "count": 36,
+            "type": "SCALAR"
+        }
+    ],
+    "bufferViews": [
+        {
+            "buffer": 0,
+            "byteOffset": 0,
+            "byteLength": 288,
+            "target": 34962
+        },
+        {
+            "buffer": 0,
+            "byteOffset": 288,
+            "byteLength": 288,
+            "target": 34962
+        },
+        {
+            "buffer": 0,
+            "byteOffset": 576,
+            "byteLength": 72,
+            "target": 34963
+        }
+    ],
+    "buffers": [
+        {
+            "byteLength": 648,
+            "uri": "data:application/octet-stream;base64,AACAPwAAgL8AAIC/AACAPwAAgD8AAIC/AACAPwAAgD8AAIA/AACAPwAAgL8AAIA/AACAvwAAgL8AAIA/AACAvwAAgD8AAIA/AACAvwAAgD8AAIC/AACAvwAAgL8AAIC/AACAvwAAgD8AAIC/AACAvwAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AAIC/AACAvwAAgL8AAIA/AACAvwAAgL8AAIC/AACAPwAAgL8AAIC/AACAPwAAgL8AAIA/AACAvwAAgL8AAIA/AACAPwAAgL8AAIA/AACAPwAAgD8AAIA/AACAvwAAgD8AAIA/AACAPwAAgL8AAIC/AACAvwAAgL8AAIC/AACAvwAAgD8AAIC/AACAPwAAgD8AAIC/AACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAABAAIAAAACAAMABAAFAAYABAAGAAcACAAJAAoACAAKAAsADAANAA4ADAAOAA8AEAARABIAEAASABMAFAAVABYAFAAWABcA"
+        }
+    ]
+}

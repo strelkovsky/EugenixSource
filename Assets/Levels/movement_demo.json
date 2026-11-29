@@ -1,0 +1,161 @@
+{
+    "version": 1,
+    "environment": "../studio.hdr",
+    "camera": {
+        "position": [
+            0,
+            1.58,
+            4.2
+        ],
+        "pitchDegrees": 7,
+        "orbitDistance": 8
+    },
+    "player": {},
+    "directionalLight": {
+        "direction": [
+            -0.4,
+            1,
+            0.5
+        ],
+        "intensity": 2.3,
+        "shadowCenter": [
+            0,
+            1,
+            0
+        ],
+        "shadowHalfExtent": [
+            6,
+            5,
+            8
+        ]
+    },
+    "pointLight": {
+        "position": [
+            0,
+            1.4,
+            -2.1
+        ],
+        "range": 3,
+        "intensity": 1.5,
+        "color": [
+            0.58,
+            0.76,
+            1
+        ]
+    },
+    "models": [
+        {
+            "path": "movement_course.gltf"
+        }
+    ],
+    "colliders": [
+        {
+            "position": [
+                0,
+                -0.15,
+                0
+            ],
+            "halfExtent": [
+                3,
+                0.15,
+                6
+            ]
+        },
+        {
+            "position": [
+                0,
+                0.08,
+                1.75
+            ],
+            "halfExtent": [
+                1.5,
+                0.08,
+                0.4
+            ]
+        },
+        {
+            "position": [
+                0,
+                0.16,
+                0.95
+            ],
+            "halfExtent": [
+                1.5,
+                0.16,
+                0.4
+            ]
+        },
+        {
+            "position": [
+                0,
+                0.24,
+                0.15
+            ],
+            "halfExtent": [
+                1.5,
+                0.24,
+                0.4
+            ]
+        },
+        {
+            "position": [
+                0,
+                0.24,
+                -2.55
+            ],
+            "halfExtent": [
+                1.5,
+                0.24,
+                2.3
+            ]
+        },
+        {
+            "position": [
+                0,
+                1.86,
+                -1.675
+            ],
+            "halfExtent": [
+                1.5,
+                0.14,
+                1.025
+            ]
+        },
+        {
+            "position": [
+                -1.65,
+                1,
+                -1.675
+            ],
+            "halfExtent": [
+                0.15,
+                1,
+                1.025
+            ]
+        },
+        {
+            "position": [
+                1.65,
+                1,
+                -1.675
+            ],
+            "halfExtent": [
+                0.15,
+                1,
+                1.025
+            ]
+        },
+        {
+            "position": [
+                0,
+                0.64,
+                -4
+            ],
+            "halfExtent": [
+                1.5,
+                0.16,
+                0.12
+            ]
+        }
+    ]
+}

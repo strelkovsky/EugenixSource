@@ -32,6 +32,16 @@ namespace
         return scene.GetFrame({640, 480});
     }
 
+    std::array<float, 3> EyePosition(const SceneCamera& camera)
+    {
+        std::array<float, 3> eye;
+        const auto& view = camera.view;
+        for (std::size_t axis = 0; axis < eye.size(); ++axis)
+            eye[axis] = -(view[4 * axis] * view[12] + view[4 * axis + 1] * view[13] +
+                          view[4 * axis + 2] * view[14]);
+        return eye;
+    }
+
     void TestDoor(const std::filesystem::path& path)
     {
         const auto level = LoadLevel(path);
@@ -75,11 +85,17 @@ namespace
         Check(doorY() == door.closedPosition[1], "Door opened before reaching the plate");
 
         // Один тик пересекает плиту насквозь. Открытие и закрытие начинаются на её границах.
-        input.deltaSeconds = 0.5f;
+        const float before = EyePosition(frame.camera)[2];
+        input.deltaSeconds = 0.55f;
         frame = Step(scene, input);
-        const float entryTime = (z - trigger.bounds.maximum[2]) / level.player->speed;
-        const float exitTime = (z - trigger.bounds.minimum[2]) / level.player->speed;
-        const float progress = ((exitTime - entryTime) - (1.0f - exitTime)) / door.openSeconds;
+        const float after = EyePosition(frame.camera)[2];
+        Check(before > trigger.bounds.maximum[2] && after < trigger.bounds.minimum[2],
+              "The test movement did not cross the entire plate in one tick");
+        const float secondsPerUnit = input.deltaSeconds / (before - after);
+        const float timeOnPlate =
+            (trigger.bounds.maximum[2] - trigger.bounds.minimum[2]) * secondsPerUnit;
+        const float timeAfterPlate = (trigger.bounds.minimum[2] - after) * secondsPerUnit;
+        const float progress = (timeOnPlate - timeAfterPlate) / door.openSeconds;
         const float eased = progress * progress * (3.0f - 2.0f * progress);
         const float expected = std::lerp(door.closedPosition[1], door.openPosition[1], eased);
         Check(std::abs(doorY() - expected) < 1e-4f,
@@ -98,16 +114,6 @@ namespace
         for (int i = 0; i < 5; ++i)
             frame = Step(scene, input);
         Check(doorY() == door.closedPosition[1], "Door did not close after leaving the trigger");
-    }
-
-    std::array<float, 3> EyePosition(const SceneCamera& camera)
-    {
-        std::array<float, 3> eye;
-        const auto& view = camera.view;
-        for (std::size_t axis = 0; axis < eye.size(); ++axis)
-            eye[axis] = -(view[4 * axis] * view[12] + view[4 * axis + 1] * view[13] +
-                          view[4 * axis + 2] * view[14]);
-        return eye;
     }
 
     void TestCollisionQueries()
@@ -160,7 +166,7 @@ namespace
         player.Update({}, 0.75f, walls);
         Check(std::abs(player.GetEyePosition()[1] - settings.eyeHeight) < 0.003f,
               "Player did not land on the floor");
-        player.Update({1.0f, -1.0f}, 0.8f, walls);
+        player.Update({.direction = {1.0f, -1.0f}}, 0.8f, walls);
         const auto& feet = player.GetFeetPosition();
         Check(feet[0] > 1.60f &&
                   std::abs(feet[2] - (wall.maximum[2] + settings.halfWidth)) < 0.003f,
@@ -173,10 +179,110 @@ namespace
         steps.AddCollider(step, CollisionLayer::Solid);
         steps.AddCollider(ceiling, CollisionLayer::Solid);
         CharacterMovement walker({0.0f, settings.eyeHeight, 1.0f}, settings);
-        walker.Update({0.0f, -1.0f}, 0.45f, steps);
+        walker.Update({.direction = {0.0f, -1.0f}}, 0.45f, steps);
         Check(walker.GetFeetPosition()[2] < 0.0f &&
                   std::abs(walker.GetFeetPosition()[1] - step.maximum[1]) < 0.003f,
               "Player could not step onto the pressure plate under a ceiling");
+    }
+
+    void TestMovementDemo(const std::filesystem::path& path)
+    {
+        SystemRegistry systems;
+        auto& scene = systems.Register<IScene, LevelScene>(path);
+        Check(systems.Initialize(), "Movement demo initialization failed");
+        const auto player = [&]
+        {
+            std::vector<DebugBox> boxes;
+            scene.CollectDebugBoxes(boxes);
+            const auto found = std::ranges::find(boxes, DebugBoxKind::Player, &DebugBox::kind);
+            Check(found != boxes.end(), "Movement demo has no player hull");
+            return *found;
+        };
+        const auto tick = [&](SceneCameraInput camera = {})
+        {
+            scene.Tick({.deltaSeconds = static_cast<float>(SceneSimulation::TickSeconds),
+                        .camera = camera});
+        };
+        const auto advance = [&](int ticks, SceneCameraInput camera = {})
+        {
+            for (int i = 0; i < ticks; ++i)
+                tick(camera);
+            return player();
+        };
+        constexpr PlayerMovementSettings settings;
+        constexpr SceneCameraInput forward{.moveForward = 1};
+        constexpr SceneCameraInput crouchForward{.moveForward = 1, .crouchHeld = true};
+        const auto spawn = player();
+        const auto first = advance(1, forward);
+        const auto running = advance(18, forward);
+        const auto next = advance(1, forward);
+        const float firstStep = spawn.minimum[2] - first.minimum[2];
+        const float runningStep = running.minimum[2] - next.minimum[2];
+        Check(firstStep > 0.0f && runningStep > firstStep && std::abs(runningStep - 0.05f) < 0.002f,
+              "Walking must accelerate gradually to the configured speed");
+
+        const auto coast = advance(1);
+        const auto stopped = advance(40);
+        Check(coast.minimum[2] < next.minimum[2] && stopped.minimum[2] < coast.minimum[2] &&
+                  next.minimum[2] - stopped.minimum[2] < 0.4f &&
+                  advance(10).minimum[2] == stopped.minimum[2],
+              "Ground friction must stop the player after releasing W");
+
+        tick({.jumpPressed = true});
+        Check(player().minimum[1] > 0.02f, "Jump did not lift the player");
+        float apex = 0.0f;
+        for (int i = 0; i < 60; ++i)
+        {
+            tick({.jumpPressed = i == 8});
+            apex = std::max(apex, player().minimum[1]);
+        }
+        Check(apex > 0.42f && apex < 0.48f && std::abs(player().minimum[1]) < 0.004f,
+              "Jump must reach its apex and land without an extra jump in the air");
+
+        constexpr std::array stepHeights{0.16f, 0.32f, 0.48f};
+        std::array<bool, stepHeights.size()> reached{};
+        for (int i = 0; i < 120; ++i)
+        {
+            tick(forward);
+            const float feet = player().minimum[1];
+            for (std::size_t j = 0; j < stepHeights.size(); ++j)
+                reached[j] |= std::abs(feet - stepHeights[j]) < 0.004f;
+        }
+        const auto entrance = player();
+        Check(std::ranges::all_of(reached, [](bool step) { return step; }) &&
+                  std::abs(entrance.minimum[2] - (-0.65f)) < 0.004f,
+              "The standing player must climb each step and stop at the tunnel entrance");
+
+        advance(30, crouchForward);
+        const auto underRoof = advance(1, crouchForward);
+        const auto nextCrouched = advance(1, crouchForward);
+        const float crouchStep = underRoof.minimum[2] - nextCrouched.minimum[2];
+        Check(nextCrouched.minimum[2] < entrance.minimum[2] - 0.6f &&
+                  nextCrouched.maximum[1] < 1.72f && std::abs(crouchStep - 0.025f) < 0.002f,
+              "The crouched player must pass under the ceiling at reduced speed");
+        const auto stillCrouched = advance(10);
+        const auto eye = EyePosition(scene.GetFrame({640, 480}).camera);
+        Check(stillCrouched.maximum[1] < 1.72f && eye[1] < stillCrouched.maximum[1] &&
+                  eye[1] > stillCrouched.minimum[1],
+              "Releasing Ctrl under the ceiling must keep the hull and camera crouched");
+        tick({.jumpPressed = true});
+        float head = 0.0f;
+        for (int i = 0; i < 45; ++i)
+        {
+            head = std::max(head, player().maximum[1]);
+            tick();
+        }
+        Check(head > 1.70f && head <= 1.72f && std::abs(player().minimum[1] - 0.48f) < 0.004f,
+              "An upward collision must stop the jump and let the player land");
+        const auto beyond = advance(135, forward);
+        Check(beyond.maximum[2] < -2.70f &&
+                  std::abs(beyond.maximum[1] - beyond.minimum[1] - settings.height) < 0.004f,
+              "The player must stand automatically after clearing the ceiling");
+        Check(std::abs(beyond.minimum[2] - (-3.88f)) < 0.004f,
+              "The tall barrier must block walking");
+        tick({.moveForward = 1, .jumpPressed = true});
+        Check(advance(70, forward).maximum[2] < -4.12f,
+              "The player must jump over the tall barrier");
     }
 
     void TestWalkThroughGate(const std::filesystem::path& path)
@@ -1735,6 +1841,11 @@ int main(int argc, char** argv)
     try
     {
         Check(argc == 3, "Expected a demo level and a fixture directory");
+        if (std::string_view(argv[1]) == "--movement")
+        {
+            TestMovementDemo(argv[2]);
+            return 0;
+        }
         TestCollisionQueries();
         TestCharacterMovement();
         TestDoor(argv[1]);

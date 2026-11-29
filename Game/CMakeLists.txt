@@ -34,6 +34,8 @@ add_custom_target(EugenixAssets
         "${PROJECT_SOURCE_DIR}/Assets/Levels/showcase.json"
         "${PROJECT_SOURCE_DIR}/Assets/Levels/showcase_floor.gltf"
         "${PROJECT_SOURCE_DIR}/Assets/Levels/door_demo.json"
+        "${PROJECT_SOURCE_DIR}/Assets/Levels/movement_demo.json"
+        "${PROJECT_SOURCE_DIR}/Assets/Levels/movement_course.gltf"
         "${PROJECT_SOURCE_DIR}/Assets/Levels/transition_start.json"
         "${PROJECT_SOURCE_DIR}/Assets/Levels/transition_exit.json"
         "${PROJECT_SOURCE_DIR}/Assets/Levels/door_button.gltf"
