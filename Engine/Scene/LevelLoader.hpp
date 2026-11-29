@@ -46,6 +46,7 @@ namespace Eugenix
         float openSeconds;
         std::optional<AxisAlignedBox> collider;
         std::size_t entityIndex;
+        std::array<float, 3> openOffset;
     };
 
     struct LevelTrigger
@@ -65,11 +66,21 @@ namespace Eugenix
         std::vector<LevelOutput> onTrigger;
     };
 
+    struct LevelEntityPlacement
+    {
+        std::size_t objectIndex = 0;
+        std::size_t firstInstance = 0;
+        std::size_t instanceCount = 0;
+        Transform reference;
+        std::optional<AxisAlignedBox> referenceBounds;
+    };
+
     struct LoadedLevel
     {
         SceneAssets assets;
         std::vector<RenderInstance> instances;
         SceneCameraSpawn camera;
+        std::optional<std::size_t> cameraSpawnEntity;
         DirectionalLight directionalLight;
         PointLight pointLight;
         std::vector<LevelDoor> doors;
@@ -80,6 +91,7 @@ namespace Eugenix
         std::optional<PlayerMovementSettings> player;
         std::vector<AxisAlignedBox> colliders;
         LevelInspection inspection;
+        std::vector<LevelEntityPlacement> placements;
     };
 
     [[nodiscard]] std::optional<LevelInput> FindLevelInput(LevelTargetKind kind,
@@ -89,4 +101,16 @@ namespace Eugenix
     [[nodiscard]] LoadedLevel LoadLevel(const std::filesystem::path& path,
                                         const std::filesystem::path& environmentOverride = {},
                                         const IFileSystem* files = nullptr);
+
+    // Возвращает текущий объём двери, если у неё есть коллизия.
+    std::optional<AxisAlignedBox>
+    ApplyEntityTransform(LoadedLevel& level,
+                         std::size_t index,
+                         Transform transform,
+                         float doorFraction = 0.0f,
+                         const AxisAlignedBox* playerBounds = nullptr);
+    void SaveLevelEntityTransforms(const std::filesystem::path& path,
+                                   const IFileSystem* files,
+                                   const LevelInspection& level,
+                                   std::span<const std::size_t> edited);
 } // namespace Eugenix

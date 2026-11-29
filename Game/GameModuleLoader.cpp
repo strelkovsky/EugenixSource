@@ -36,6 +36,13 @@ namespace Eugenix
         return status == static_cast<int>(InterfaceResult::Ok) ? inspection : nullptr;
     }
 
+    ILevelEditing* GameModuleLoader::GetLevelEditing() const noexcept
+    {
+        int status = static_cast<int>(InterfaceResult::Unsupported);
+        auto* editor = static_cast<ILevelEditing*>(factory_(LevelEditingVersion, &status));
+        return status == static_cast<int>(InterfaceResult::Ok) ? editor : nullptr;
+    }
+
     IScene& GameModuleLoader::RegisterScene(SystemRegistry& systems,
                                             const GameLaunchOptions& options) const
     {

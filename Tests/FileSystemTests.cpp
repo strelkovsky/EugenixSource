@@ -43,7 +43,7 @@ int main(int argc, char** argv)
 
         using namespace Eugenix;
         int status = -1;
-        Check(CreateInterface("EugenixFileSystem002", &status) == nullptr &&
+        Check(CreateInterface("EugenixFileSystem003", &status) == nullptr &&
                   status == static_cast<int>(InterfaceResult::Unsupported),
               "Unsupported interface version must fail");
         Check(CreateInterface(nullptr, nullptr) == nullptr, "Null interface name must fail");
@@ -51,7 +51,7 @@ int main(int argc, char** argv)
         SystemRegistry systems;
         ExpectFailure(
             [&]
-            { systems.RegisterFromFactory<IFileSystem>(&CreateInterface, "EugenixFileSystem002"); },
+            { systems.RegisterFromFactory<IFileSystem>(&CreateInterface, "EugenixFileSystem003"); },
             "does not provide");
         auto& files = systems.RegisterFromFactory<IFileSystem>(&CreateInterface, FileSystemVersion);
         Check(CreateInterface(FileSystemVersion, &status) == &files &&
@@ -81,6 +81,13 @@ int main(int argc, char** argv)
         ExpectFailure([&] { (void)files.OpenRead("unknown:/data.bin"); }, "Unknown file mount");
         ExpectFailure([&] { (void)ReadWholeFile(path, &files, 2); }, "File is too large");
         file.reset();
+        const std::array<std::uint8_t, 3> update{'n', 'e', 'w'};
+        files.WriteAtomic(path, update);
+        Check(ReadWholeFile(path, &files) ==
+                  std::vector<std::uint8_t>(update.begin(), update.end()),
+              "Mounted save did not replace the file");
+        ExpectFailure([&] { files.WriteAtomic("assets:/../outside.bin", update); },
+                      "leaves its mount");
         systems.Shutdown();
         ExpectFailure([&] { (void)files.OpenRead(path); }, "Unknown file mount");
         std::cout << "File system tests passed\n";

@@ -85,9 +85,24 @@ namespace Eugenix
 
             std::unique_ptr<IReadFile> OpenRead(const std::filesystem::path& path) const override
             {
+                return OpenReadFile(Resolve(path));
+            }
+
+            void WriteAtomic(const std::filesystem::path& path,
+                             std::span<const std::uint8_t> data) const override
+            {
+                if (ParseMountedPath(path).name.empty())
+                    WriteWholeFileAtomic(path, data);
+                else
+                    WriteResolvedFileAtomic(Resolve(path), data);
+            }
+
+        private:
+            std::filesystem::path Resolve(const std::filesystem::path& path) const
+            {
                 const auto mounted = ParseMountedPath(path);
                 if (mounted.name.empty())
-                    return OpenReadFile(path);
+                    return path;
 
                 std::filesystem::path root;
                 {
@@ -103,10 +118,9 @@ namespace Eugenix
                 if (std::mismatch(root.begin(), root.end(), resolved.begin(), resolved.end())
                         .first != root.end())
                     throw std::runtime_error("Resolved file leaves its mount: " + mounted.name);
-                return OpenReadFile(resolved);
+                return resolved;
             }
 
-        private:
             mutable std::mutex mutex_;
             std::unordered_map<std::string, std::filesystem::path> mounts_;
         };
@@ -114,7 +128,8 @@ namespace Eugenix
 
     void* CreateInterface(const char* name, int* returnCode) noexcept
     {
-        if (name && std::string_view(name) == FileSystemVersion)
+        if (name && (std::string_view(name) == FileSystemVersion ||
+                     std::string_view(name) == "EugenixFileSystem001"))
         {
             static FileSystem fileSystem;
             if (returnCode)

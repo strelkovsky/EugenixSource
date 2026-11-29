@@ -1,4 +1,5 @@
 #include "VulkanRenderer.hpp"
+#include "Graphics/TransformMatrix.hpp"
 #include "Core/Log.hpp"
 #include "Core/SystemRegistry.hpp"
 #include "Debug/DebugConsole.hpp"
@@ -133,39 +134,9 @@ namespace Eugenix
 
         SceneUniforms MakeSceneUniforms(const RenderInstance& instance, const SceneFrame& scene)
         {
-            const auto& transform = instance.transform;
-            const float cx = std::cos(transform.pitch);
-            const float sx = std::sin(transform.pitch);
-            const float cy = std::cos(transform.yaw);
-            const float sy = std::sin(transform.yaw);
-            const auto& [scaleX, scaleY, scaleZ] = transform.scale;
-            std::array<float, 16> model{cy * scaleX,
-                                        0,
-                                        -sy * scaleX,
-                                        0,
-                                        sy * sx * scaleY,
-                                        cx * scaleY,
-                                        cy * sx * scaleY,
-                                        0,
-                                        sy * cx * scaleZ,
-                                        -sx * scaleZ,
-                                        cy * cx * scaleZ,
-                                        0,
-                                        transform.position[0],
-                                        transform.position[1],
-                                        transform.position[2],
-                                        1};
+            auto model = MakeTransformMatrix(instance.transform);
             if (instance.nodeMatrix)
-            {
-                // Сначала применяем матрицу узла glTF, затем размещение в сцене.
-                std::array<float, 16> composed{};
-                for (std::size_t column = 0; column < 4; ++column)
-                    for (std::size_t row = 0; row < 4; ++row)
-                        for (std::size_t k = 0; k < 4; ++k)
-                            composed[column * 4 + row] +=
-                                model[k * 4 + row] * (*instance.nodeMatrix)[column * 4 + k];
-                model = composed;
-            }
+                model = MultiplyTransformMatrices(model, *instance.nodeMatrix);
             return {
                 model,
                 scene.camera.view,

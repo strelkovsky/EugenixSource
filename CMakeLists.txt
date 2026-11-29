@@ -56,6 +56,7 @@ if(EUGENIX_BUILD_APP OR BUILD_TESTING)
     target_include_directories(EugenixPhysics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Engine)
     add_library(EugenixScene STATIC
         Engine/Scene/LevelLoader.cpp
+        Engine/Scene/LevelTransform.cpp
         Engine/Scene/LevelScene.cpp
         Engine/Scene/SceneCameraController.cpp
         Engine/Scene/SceneLighting.cpp)

@@ -11,7 +11,7 @@ namespace Eugenix
 {
     namespace
     {
-        class GameModule final : public IGameModule, public ILevelInspection
+        class GameModule final : public IGameModule, public ILevelEditing
         {
         public:
             void Configure(const GameLaunchOptions& options) override
@@ -81,12 +81,45 @@ namespace Eugenix
 
             LevelInspection InspectLevel() const override
             {
-                if (const auto* level = dynamic_cast<const ILevelInspection*>(scene_.get()))
+                if (const auto* level = Editor())
                     return level->InspectLevel();
                 return {};
             }
 
+            std::optional<Transform> GetEditableTransform(std::string_view name) const override
+            {
+                const auto* level = Editor();
+                return level ? level->GetEditableTransform(name) : std::nullopt;
+            }
+
+            void SetEntityTransform(std::string_view name, Transform transform) override
+            {
+                if (auto* level = Editor())
+                    level->SetEntityTransform(name, transform);
+                else
+                    throw std::runtime_error("Transform editing requires a level file");
+            }
+
+            bool HasUnsavedChanges() const noexcept override
+            {
+                const auto* level = Editor();
+                return level && level->HasUnsavedChanges();
+            }
+
+            void SaveLevel() override
+            {
+                if (auto* level = Editor())
+                    level->SaveLevel();
+                else
+                    throw std::runtime_error("Saving requires a level file");
+            }
+
         private:
+            [[nodiscard]] ILevelEditing* Editor() const noexcept
+            {
+                return dynamic_cast<ILevelEditing*>(scene_.get());
+            }
+
             GameLaunchOptions options_;
             std::unique_ptr<IScene> scene_;
         };
@@ -102,14 +135,17 @@ namespace Eugenix
     {
         const bool game = name && std::strcmp(name, GameModuleVersion) == 0;
         const bool inspection = name && std::strcmp(name, LevelInspectionVersion) == 0;
+        const bool editing = name && std::strcmp(name, LevelEditingVersion) == 0;
         if (returnCode)
-            *returnCode = static_cast<int>(game || inspection ? InterfaceResult::Ok
-                                                              : InterfaceResult::Unsupported);
-        if (!game && !inspection)
+            *returnCode = static_cast<int>(
+                game || inspection || editing ? InterfaceResult::Ok : InterfaceResult::Unsupported);
+        if (!game && !inspection && !editing)
             return nullptr;
         static GameModule module;
         if (game)
             return static_cast<IGameModule*>(&module);
-        return static_cast<ILevelInspection*>(&module);
+        if (inspection)
+            return static_cast<ILevelInspection*>(&module);
+        return static_cast<ILevelEditing*>(&module);
     }
 } // namespace Eugenix

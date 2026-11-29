@@ -82,7 +82,8 @@ namespace Eugenix
         }
     } // namespace
 
-    ImGuiTools::ImGuiTools(const ILevelInspection* level) noexcept : level_(level)
+    ImGuiTools::ImGuiTools(const ILevelInspection* level, ILevelEditing* editor) noexcept
+        : level_(level), editor_(editor)
     {
     }
 
@@ -144,6 +145,7 @@ namespace Eugenix
         console_ = nullptr;
         inspectorOpen_ = focusConsole_ = consumeNextInput_ = false;
         selected_.clear();
+        editorStatus_.clear();
         command_.fill(0);
     }
 
@@ -214,6 +216,8 @@ namespace Eugenix
         if (visible)
         {
             const auto level = level_ ? level_->InspectLevel() : LevelInspection{};
+            if (editor_ && !level.entities.empty())
+                DrawSaveLevel();
             if (level.entities.empty())
                 ImGui::TextDisabled("No named entities in the current scene");
             else
@@ -242,29 +246,101 @@ namespace Eugenix
                 ImGui::EndChild();
                 ImGui::SameLine();
                 ImGui::BeginChild("selection", {0, 0});
+                ImGui::PushID(selected->name.c_str());
                 ImGui::TextUnformatted(selected->name.c_str());
                 ImGui::TextDisabled("%s", KindName(selected->kind));
-                ImGui::SeparatorText("Transform");
-                if (const auto& transform = selected->transform)
-                {
-                    const auto [x, y, z] = transform->position;
-                    const auto [sx, sy, sz] = transform->scale;
-                    constexpr float degrees = 180.0f / std::numbers::pi_v<float>;
-                    ImGui::Text("Position   X %.3f   Y %.3f   Z %.3f", x, y, z);
-                    ImGui::Text("Rotation   yaw %.1f deg   pitch %.1f deg",
-                                transform->yaw * degrees,
-                                transform->pitch * degrees);
-                    ImGui::Text("Scale      X %.3f   Y %.3f   Z %.3f", sx, sy, sz);
-                }
-                else
-                    ImGui::TextDisabled("No world transform");
+                DrawTransform(*selected);
                 const auto index = static_cast<std::size_t>(selected - level.entities.begin());
                 DrawLinks(level, index, true, selected_);
                 DrawLinks(level, index, false, selected_);
+                ImGui::PopID();
                 ImGui::EndChild();
             }
         }
         ImGui::End();
+    }
+
+    void ImGuiTools::DrawSaveLevel()
+    {
+        const bool dirty = editor_->HasUnsavedChanges();
+        ImGui::BeginDisabled(!dirty);
+        const bool save = ImGui::Button("Save level");
+        ImGui::EndDisabled();
+        if (save)
+        {
+            try
+            {
+                editor_->SaveLevel();
+                editorStatus_ = "Level saved";
+                Log(LogLevel::Info, "Editor", editorStatus_);
+            }
+            catch (const std::exception& error)
+            {
+                editorStatus_ = error.what();
+                Log(LogLevel::Error, "Editor", editorStatus_);
+            }
+        }
+        if (editor_->HasUnsavedChanges())
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("Unsaved changes");
+        }
+        if (!editorStatus_.empty())
+            ImGui::TextWrapped("%s", editorStatus_.c_str());
+    }
+
+    void ImGuiTools::DrawTransform(const InspectionEntity& entity)
+    {
+        const bool door = entity.kind == InspectionEntityKind::Door;
+        ImGui::SeparatorText(door ? "Closed transform" : "Transform");
+        if (!entity.transform)
+        {
+            ImGui::TextDisabled("No world transform");
+            return;
+        }
+        constexpr float degrees = 180.0f / std::numbers::pi_v<float>;
+        const auto base = editor_ ? editor_->GetEditableTransform(entity.name) : std::nullopt;
+        if (base)
+        {
+            auto transform = *base;
+            std::array<float, 2> rotation{transform.yaw * degrees, transform.pitch * degrees};
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.60f);
+            bool changed = ImGui::DragFloat3("Position", transform.position.data(), 0.01f);
+            if (ImGui::DragFloat2("Yaw / pitch (deg)", rotation.data(), 0.5f))
+            {
+                transform.yaw = rotation[0] / degrees;
+                transform.pitch = rotation[1] / degrees;
+                changed = true;
+            }
+            if (entity.kind != InspectionEntityKind::Spawn)
+                changed |= ImGui::DragFloat3("Scale", transform.scale.data(), 0.01f);
+            ImGui::PopItemWidth();
+            if (changed)
+            {
+                try
+                {
+                    editor_->SetEntityTransform(entity.name, transform);
+                    editorStatus_.clear();
+                }
+                catch (const std::exception& error)
+                {
+                    editorStatus_ = error.what();
+                }
+            }
+            if (door)
+            {
+                const auto [x, y, z] = entity.transform->position;
+                ImGui::TextDisabled("Current position  %.3f  %.3f  %.3f", x, y, z);
+            }
+            return;
+        }
+        const auto [x, y, z] = entity.transform->position;
+        const auto [sx, sy, sz] = entity.transform->scale;
+        ImGui::Text("Position   X %.3f   Y %.3f   Z %.3f", x, y, z);
+        ImGui::Text("Rotation   yaw %.1f deg   pitch %.1f deg",
+                    entity.transform->yaw * degrees,
+                    entity.transform->pitch * degrees);
+        ImGui::Text("Scale      X %.3f   Y %.3f   Z %.3f", sx, sy, sz);
     }
 
     void ImGuiTools::DrawConsole()

@@ -7,6 +7,7 @@ namespace Eugenix
 {
     class IScene;
     class ILevelInspection;
+    class ILevelEditing;
     class SystemRegistry;
     struct GameLaunchOptions;
 
@@ -17,6 +18,7 @@ namespace Eugenix
 
         [[nodiscard]] CreateInterfaceFn GetFactory() const noexcept;
         [[nodiscard]] const ILevelInspection* GetLevelInspection() const noexcept;
+        [[nodiscard]] ILevelEditing* GetLevelEditing() const noexcept;
         IScene& RegisterScene(SystemRegistry& systems, const GameLaunchOptions& options) const;
 
     private:

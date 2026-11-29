@@ -1,5 +1,7 @@
 #include "FileIO.hpp"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <fstream>
 #include <stdexcept>
 
@@ -149,5 +151,61 @@ namespace Eugenix
         std::vector<std::uint8_t> bytes(file->Size());
         file->ReadExact(bytes);
         return bytes;
+    }
+
+    void WriteWholeFileAtomic(const std::filesystem::path& path,
+                              std::span<const std::uint8_t> data,
+                              const IFileSystem* fileSystem)
+    {
+        if (fileSystem)
+        {
+            fileSystem->WriteAtomic(path, data);
+            return;
+        }
+        if (!ParseMountedPath(path).name.empty())
+            throw std::runtime_error("Virtual path requires a filesystem: " + PathLabel(path));
+        WriteResolvedFileAtomic(std::filesystem::canonical(path), data);
+    }
+
+    void WriteResolvedFileAtomic(const std::filesystem::path& destination,
+                                 std::span<const std::uint8_t> data)
+    {
+        if (!std::filesystem::is_regular_file(destination))
+            throw std::runtime_error("Cannot replace non-regular file: " + PathLabel(destination));
+        if (data.size() > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max()))
+            throw std::runtime_error("File is too large: " + PathLabel(destination));
+
+        // Создаём уникальный каталог рядом с файлом, чтобы замена была на том же томе.
+        static std::atomic_uint64_t sequence = 0;
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        std::filesystem::path directory;
+        do
+        {
+            directory = destination.parent_path() / (".eugenix-save-" + std::to_string(stamp) +
+                                                     "-" + std::to_string(sequence++));
+        } while (!std::filesystem::create_directory(directory));
+        const auto staged = directory / "data";
+        try
+        {
+            std::ofstream file(staged, std::ios::binary);
+            if (!data.empty())
+                file.write(reinterpret_cast<const char*>(data.data()),
+                           static_cast<std::streamsize>(data.size()));
+            file.close();
+            if (!file)
+                throw std::runtime_error("Cannot write file: " + PathLabel(destination));
+            std::filesystem::permissions(staged,
+                                         std::filesystem::status(destination).permissions());
+            std::filesystem::rename(staged, destination);
+        }
+        catch (...)
+        {
+            std::error_code ignored;
+            std::filesystem::remove(staged, ignored);
+            std::filesystem::remove(directory, ignored);
+            throw;
+        }
+        std::error_code ignored;
+        std::filesystem::remove(directory, ignored);
     }
 } // namespace Eugenix

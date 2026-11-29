@@ -12,6 +12,11 @@ namespace Eugenix
 {
     namespace
     {
+        float DoorFraction(double progress)
+        {
+            return static_cast<float>(progress * progress * (3.0 - 2.0 * progress));
+        }
+
         bool Contains(const AxisAlignedBox& box, const std::array<float, 3>& point)
         {
             for (std::size_t axis = 0; axis < point.size(); ++axis)
@@ -61,7 +66,9 @@ namespace Eugenix
 
     bool LevelScene::Initialize(SystemRegistry& systems)
     {
-        level_ = LoadLevel(path_, environmentOverride_, systems.TryGet<IFileSystem>());
+        files_ = systems.TryGet<IFileSystem>();
+        level_ = LoadLevel(path_, environmentOverride_, files_);
+        editedEntities_.reserve(level_.inspection.entities.size());
         camera_.Reset(level_.camera);
         doors_.assign(level_.doors.size(), {});
         previousTriggerPosition_.reset();
@@ -99,6 +106,8 @@ namespace Eugenix
         previousTriggerPosition_.reset();
         lastUseRay_.reset();
         pendingInputs_.clear();
+        editedEntities_.clear();
+        files_ = nullptr;
         simulationSeconds_ = 0.0;
         level_ = {};
     }
@@ -152,6 +161,52 @@ namespace Eugenix
             result.entities[door.entityIndex].transform =
                 level_.instances[door.firstInstance].transform;
         return result;
+    }
+
+    std::optional<Transform> LevelScene::GetEditableTransform(std::string_view name) const
+    {
+        const auto& entities = level_.inspection.entities;
+        const auto entity = std::ranges::find(entities, name, &InspectionEntity::name);
+        return entity == entities.end() ? std::nullopt : entity->transform;
+    }
+
+    void LevelScene::SetEntityTransform(std::string_view name, Transform transform)
+    {
+        const auto& entities = level_.inspection.entities;
+        const auto entity = std::ranges::find(entities, name, &InspectionEntity::name);
+        if (entity == entities.end() || !entity->transform)
+            throw std::runtime_error("Entity has no editable transform");
+        const auto& previous = *entity->transform;
+        if (transform.position == previous.position && transform.scale == previous.scale &&
+            transform.yaw == previous.yaw && transform.pitch == previous.pitch)
+            return;
+        const auto index = static_cast<std::size_t>(entity - entities.begin());
+        const auto* door = entity->kind == InspectionEntityKind::Door
+                               ? &doors_[level_.placements[index].objectIndex]
+                               : nullptr;
+        const auto occupied = player_ ? std::optional{player_->GetBounds()} : std::nullopt;
+        const auto movingBounds = ApplyEntityTransform(level_,
+                                                       index,
+                                                       transform,
+                                                       door ? DoorFraction(door->progress) : 0.0f,
+                                                       occupied ? &*occupied : nullptr);
+        if (door && door->colliderIndex)
+            colliders_[*door->colliderIndex] = *movingBounds;
+        if (std::ranges::find(editedEntities_, index) == editedEntities_.end())
+            editedEntities_.push_back(index);
+    }
+
+    bool LevelScene::HasUnsavedChanges() const noexcept
+    {
+        return !editedEntities_.empty();
+    }
+
+    void LevelScene::SaveLevel()
+    {
+        if (editedEntities_.empty())
+            return;
+        SaveLevelEntityTransforms(path_, files_, level_.inspection, editedEntities_);
+        editedEntities_.clear();
     }
 
     void LevelScene::CheckTriggers(const std::array<float, 3>& position,
@@ -272,7 +327,7 @@ namespace Eugenix
             std::clamp(state.progress + (state.opening ? step : -step), 0.0, 1.0);
         if (progress == state.progress)
             return;
-        const auto fraction = static_cast<float>(progress * progress * (3.0 - 2.0 * progress));
+        const float fraction = DoorFraction(progress);
         std::array<float, 3> position;
         for (std::size_t axis = 0; axis < position.size(); ++axis)
             position[axis] =

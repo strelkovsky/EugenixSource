@@ -1,5 +1,6 @@
 #include "LevelLoader.hpp"
 #include "FileSystem/FileIO.hpp"
+#include "Graphics/TransformMatrix.hpp"
 #include "Resources/ResourceCache.hpp"
 #include "SceneLighting.hpp"
 #include <nlohmann/json.hpp>
@@ -145,15 +146,18 @@ namespace Eugenix
                 VectorValue(object.at("position"), "pointLight.position"), range, color, intensity};
         }
 
-        Transform ReadTransform(const Json& object)
+        Transform ReadTransform(const Json& object, Transform base = {})
         {
-            const auto scale = ReadVector(object, "scale", {1.0f, 1.0f, 1.0f});
+            const auto scale = ReadVector(object, "scale", base.scale);
             if (std::any_of(scale.begin(), scale.end(), [](float axis) { return axis == 0.0f; }))
                 throw std::runtime_error("scale components must be nonzero");
-            return {ReadVector(object, "position", {}),
-                    scale,
-                    Radians(ReadNumber(object, "yawDegrees", 0.0f)),
-                    Radians(ReadNumber(object, "pitchDegrees", 0.0f))};
+            base.position = ReadVector(object, "position", base.position);
+            base.scale = scale;
+            if (object.contains("yawDegrees"))
+                base.yaw = Radians(Number(object.at("yawDegrees"), "yawDegrees"));
+            if (object.contains("pitchDegrees"))
+                base.pitch = Radians(Number(object.at("pitchDegrees"), "pitchDegrees"));
+            return base;
         }
 
         Vector OffsetPosition(Vector position, const Vector& offset)
@@ -173,16 +177,25 @@ namespace Eugenix
             const std::filesystem::path& levelPath;
             ResourceCache& resources;
 
-            Transform Place(const Json& object, const Vector& origin = {})
+            Transform Place(const Json& object, const Transform* parent = nullptr)
             {
                 ExpectObject(object, "model");
                 const auto path = AssetPath(object.at("path"), levelPath);
-                auto transform = ReadTransform(object);
-                transform.position = OffsetPosition(transform.position, origin);
+                const auto transform = ReadTransform(object);
                 // Повторные экземпляры делят ресурсы и сохраняют локальные матрицы узлов.
                 for (auto instance : resources.LoadModel(path))
                 {
                     instance.transform = transform;
+                    if (parent)
+                    {
+                        // Матрица модели остаётся локальной относительно сущности.
+                        const auto local = MakeTransformMatrix(transform);
+                        instance.nodeMatrix =
+                            instance.nodeMatrix
+                                ? MultiplyTransformMatrices(local, *instance.nodeMatrix)
+                                : local;
+                        instance.transform = *parent;
+                    }
                     level.instances.push_back(std::move(instance));
                 }
                 return transform;
@@ -295,6 +308,8 @@ namespace Eugenix
                     const auto& name = ReadString(object.at("name"), "name");
                     if (!names.insert(name).second)
                         throw std::runtime_error("Duplicate entity name: " + name);
+                    auto& placement = level.placements.emplace_back();
+                    placement.firstInstance = level.instances.size();
 
                     if (type == "spawn")
                     {
@@ -330,13 +345,16 @@ namespace Eugenix
                         level.targets.emplace(
                             name,
                             LevelTarget{LevelTargetKind::Door, level.doors.size(), entityIndex});
+                        placement.objectIndex = level.doors.size();
+                        placement.referenceBounds = collider;
                         level.doors.push_back({first,
                                                level.instances.size() - first,
                                                closed,
                                                opened,
                                                seconds,
                                                collider,
-                                               entityIndex});
+                                               entityIndex,
+                                               offset});
                         level.inspection.entities.push_back(
                             {name, InspectionEntityKind::Door, transform});
                     }
@@ -348,12 +366,19 @@ namespace Eugenix
                                                            : InspectionEntityKind::Trigger;
                         level.inspection.entities.push_back(
                             {name, kind, Transform{.position = center}});
+                        placement.referenceBounds = bounds;
                         if (type == "button")
+                        {
+                            placement.objectIndex = level.buttons.size();
                             level.buttons.push_back({bounds});
+                        }
                         else
+                        {
+                            placement.objectIndex = level.triggers.size();
                             level.triggers.push_back({bounds});
+                        }
                         if (const auto model = object.find("model"); model != object.end())
-                            models.Place(*model, center);
+                            models.Place(*model, &*level.inspection.entities.back().transform);
                     }
                     else if (type == "relay")
                     {
@@ -366,6 +391,26 @@ namespace Eugenix
                     }
                     else
                         throw std::runtime_error("Unknown entity type: " + type);
+
+                    placement.instanceCount = level.instances.size() - placement.firstInstance;
+                    const auto& entity = level.inspection.entities.back();
+                    if (entity.transform)
+                        placement.reference = *entity.transform;
+                    if (const auto edited = object.find("transform"); edited != object.end())
+                    {
+                        if (!entity.transform)
+                            throw std::runtime_error("Entity has no transform");
+                        ExpectObject(*edited, "transform");
+                        ApplyEntityTransform(
+                            level, entityIndex, ReadTransform(*edited, placement.reference));
+                        if (type == "spawn")
+                        {
+                            auto& spawn = spawns.at(name);
+                            spawn.position = entity.transform->position;
+                            spawn.yaw = entity.transform->yaw;
+                            spawn.pitch = entity.transform->pitch;
+                        }
+                    }
                 });
 
             // К этому моменту известны все имена, включая цели, объявленные ниже отправителя.
@@ -444,6 +489,13 @@ namespace Eugenix
                                     ? ReadEntities(document.at("entities"), models)
                                     : Spawns{};
             level.camera = ReadCamera(document.at("camera"), spawns);
+            if (const auto& camera = document.at("camera"); camera.contains("spawn"))
+            {
+                const auto& name = ReadString(camera.at("spawn"), "camera.spawn");
+                const auto& entities = level.inspection.entities;
+                const auto spawn = std::ranges::find(entities, name, &InspectionEntity::name);
+                level.cameraSpawnEntity = static_cast<std::size_t>(spawn - entities.begin());
+            }
             if (const auto player = document.find("player"); player != document.end())
                 level.player = ReadPlayer(*player);
             if (const auto colliders = document.find("colliders"); colliders != document.end())
@@ -471,5 +523,50 @@ namespace Eugenix
         {
             throw std::runtime_error("Cannot load level " + label + ": " + error.what());
         }
+    }
+
+    void SaveLevelEntityTransforms(const std::filesystem::path& path,
+                                   const IFileSystem* files,
+                                   const LevelInspection& level,
+                                   std::span<const std::size_t> edited)
+    {
+        using OrderedJson = nlohmann::ordered_json;
+        auto document = OrderedJson::parse(ReadWholeFile(path, files));
+        auto& entities = document.at("entities");
+        if (document.at("version") != 1 || !entities.is_array())
+            throw std::runtime_error("The level format changed on disk");
+        constexpr std::array types{"spawn", "trigger", "button", "relay", "door"};
+        constexpr float degrees = 180.0f / std::numbers::pi_v<float>;
+        // Перечитываем файл, чтобы сохранить другие поля и правки в соседних сущностях.
+        for (const auto index : edited)
+        {
+            const auto& entity = level.entities[index];
+            OrderedJson* entry = nullptr;
+            for (auto& candidate : entities)
+            {
+                if (!candidate.is_object() || candidate.value("name", std::string{}) != entity.name)
+                    continue;
+                if (entry || candidate.value("type", std::string{}) !=
+                                 types[static_cast<std::size_t>(entity.kind)])
+                    throw std::runtime_error("Entity changed on disk: " + entity.name);
+                entry = &candidate;
+            }
+            if (!entry)
+                throw std::runtime_error("Entity is missing on disk: " + entity.name);
+            auto& fields = (*entry)["transform"];
+            if (fields.is_null())
+                fields = OrderedJson::object();
+            if (!fields.is_object())
+                throw std::runtime_error("Invalid transform on disk: " + entity.name);
+            const auto& transform = *entity.transform;
+            fields["position"] = transform.position;
+            fields["yawDegrees"] = transform.yaw * degrees;
+            fields["pitchDegrees"] = transform.pitch * degrees;
+            if (entity.kind != InspectionEntityKind::Spawn)
+                fields["scale"] = transform.scale;
+        }
+        const auto output = document.dump(4) + '\n';
+        WriteWholeFileAtomic(
+            path, {reinterpret_cast<const std::uint8_t*>(output.data()), output.size()}, files);
     }
 } // namespace Eugenix

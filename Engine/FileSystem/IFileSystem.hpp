@@ -9,7 +9,7 @@
 
 namespace Eugenix
 {
-    inline constexpr char FileSystemVersion[] = "EugenixFileSystem001";
+    inline constexpr char FileSystemVersion[] = "EugenixFileSystem002";
     inline constexpr char AssetsMount[] = "assets";
 
     class IReadFile
@@ -27,5 +27,8 @@ namespace Eugenix
         virtual void Mount(std::string_view name, const std::filesystem::path& directory) = 0;
         [[nodiscard]] virtual std::unique_ptr<IReadFile>
         OpenRead(const std::filesystem::path& path) const = 0;
+        // Заменяет существующий файл целиком после успешной записи.
+        virtual void WriteAtomic(const std::filesystem::path& path,
+                                 std::span<const std::uint8_t> data) const = 0;
     };
 } // namespace Eugenix

@@ -27,4 +27,10 @@ namespace Eugenix
     ReadWholeFile(const std::filesystem::path& path,
                   const IFileSystem* fileSystem = nullptr,
                   std::size_t maxBytes = std::numeric_limits<std::size_t>::max());
+    void WriteWholeFileAtomic(const std::filesystem::path& path,
+                              std::span<const std::uint8_t> data,
+                              const IFileSystem* fileSystem = nullptr);
+    // Путь уже разрешён файловой системой и проверен относительно точки монтирования.
+    void WriteResolvedFileAtomic(const std::filesystem::path& destination,
+                                 std::span<const std::uint8_t> data);
 } // namespace Eugenix

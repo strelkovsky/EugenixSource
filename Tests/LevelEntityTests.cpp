@@ -488,6 +488,12 @@ namespace
             return OpenReadFile(path);
         }
 
+        void WriteAtomic(const std::filesystem::path& path,
+                         std::span<const std::uint8_t> data) const override
+        {
+            WriteWholeFileAtomic(path, data);
+        }
+
         std::size_t CountReads(const std::filesystem::path& name) const
         {
             const auto found = reads_.find(name);
@@ -498,29 +504,38 @@ namespace
         mutable std::unordered_map<std::filesystem::path, std::size_t> reads_;
     };
 
-    void TestDoorDemoResources(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    void CopyFixtureFile(const std::filesystem::path& from, const std::filesystem::path& to)
+    {
+        std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing);
+    }
+
+    std::filesystem::path CopyDoorDemo(const std::filesystem::path& demo,
+                                       const std::filesystem::path& dir)
     {
         const auto sourceLevels = demo.parent_path();
         const auto destLevels = dir / "Levels";
         const auto levelPath = destLevels / demo.filename();
-        const auto floor = destLevels / "showcase_floor.gltf";
-        const auto texture = dir / "checker.png";
-        const auto copy = [](const auto& from, const auto& to)
-        {
-            std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing);
-        };
-
         std::filesystem::create_directories(destLevels);
         for (const auto name : {"demo_beacon.glb",
                                 "studio.hdr",
                                 "checker.png",
                                 "checker_normal.png",
                                 "checker_ao.png"})
-            copy(sourceLevels.parent_path() / name, dir / name);
+            CopyFixtureFile(sourceLevels.parent_path() / name, dir / name);
         for (const auto name :
              {"showcase_floor.gltf", "pressure_plate.gltf", "door_button.gltf", "door_panel.gltf"})
-            copy(sourceLevels / name, destLevels / name);
-        copy(floor, destLevels / "floor_shared.gltf");
+            CopyFixtureFile(sourceLevels / name, destLevels / name);
+        CopyFixtureFile(demo, levelPath);
+        return levelPath;
+    }
+
+    void TestDoorDemoResources(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        const auto levelPath = CopyDoorDemo(demo, dir);
+        const auto destLevels = levelPath.parent_path();
+        const auto floor = destLevels / "showcase_floor.gltf";
+        const auto texture = dir / "checker.png";
+        CopyFixtureFile(floor, destLevels / "floor_shared.gltf");
 
         // Вторая модель пола ссылается на ту же внешнюю текстуру по тому же пути.
         std::ifstream source(demo);
@@ -571,7 +586,7 @@ namespace
         const auto floorHeight = [&]
         { return scene.GetFrame({640, 480}).instances.front().nodeMatrix.value()[13]; };
         const auto original = floorPixels();
-        copy(dir / "checker_normal.png", texture);
+        CopyFixtureFile(dir / "checker_normal.png", texture);
         Check(scene.Reload(systems, renderer) && floorPixels() != original &&
                   files.CountReads("checker.png") == 2,
               "Reload must read edits to an external texture referenced by unchanged models");
@@ -601,6 +616,99 @@ namespace
         Check(rejected && floorPixels() == lastGoodPixels && floorHeight() == 0.25f,
               "An invalid texture must leave the running scene intact");
     }
+
+    void TestTransformEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        const auto path = CopyDoorDemo(demo, dir);
+        SystemRegistry systems;
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(path));
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize(), "Could not start the editing fixture");
+        const auto close = [](float lhs, float rhs) { return std::abs(lhs - rhs) < 0.0001f; };
+        const auto authored = LoadLevel(path);
+
+        auto button = scene.GetEditableTransform("wall_button").value();
+        button.position[0] += 0.32f;
+        button.yaw = 1.5707963f;
+        button.scale = {2.0f, 1.5f, 0.5f};
+        scene.SetEntityTransform("wall_button", button);
+        const auto verifyButton = [&]
+        {
+            const auto frame = scene.GetFrame({640, 480});
+            Check(std::ranges::any_of(frame.instances,
+                                      [&](const auto& instance)
+                                      {
+                                          return instance.transform.position == button.position &&
+                                                 instance.transform.scale == button.scale &&
+                                                 close(instance.transform.yaw, button.yaw);
+                                      }),
+                  "Button render instances did not receive the edit");
+            std::vector<DebugBox> boxes;
+            scene.CollectDebugBoxes(boxes);
+            const auto box = std::ranges::find(boxes, DebugBoxKind::Button, &DebugBox::kind);
+            Check(box != boxes.end() && close(box->minimum[0], button.position[0] - 0.05f) &&
+                      close(box->maximum[2], button.position[2] + 0.36f),
+                  "Button interaction bounds did not follow rotation and scale");
+        };
+        verifyButton();
+
+        Check(scene.SendInput("lift_gate", "open"), "Could not open the door");
+        scene.Tick({.deltaSeconds = 3.0f});
+        auto door = scene.GetEditableTransform("lift_gate").value();
+        door.position[0] = 0.25f;
+        door.pitch = 0.2f;
+        door.scale[1] = 0.9f;
+        scene.SetEntityTransform("lift_gate", door);
+        const auto instance = authored.doors.front().firstInstance;
+        const auto openPosition = scene.GetFrame({640, 480}).instances[instance].transform.position;
+        Check(close(openPosition[0], 0.25f) && close(openPosition[1], 2.60f) &&
+                  scene.GetEditableTransform("lift_gate")->position == door.position,
+              "Editing an open door must preserve animation and keep a closed base pose");
+
+        auto start = scene.GetEditableTransform("entrance").value();
+        start.position[0] = 0.15f;
+        start.yaw = 0.2f;
+        scene.SetEntityTransform("entrance", start);
+        Check(scene.HasUnsavedChanges(), "Live edits should mark the level as dirty");
+
+        auto invalid = button;
+        invalid.scale[0] = 0.0f;
+        bool rejected = false;
+        try
+        {
+            scene.SetEntityTransform("wall_button", invalid);
+        }
+        catch (const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        Check(rejected, "The editor accepted a zero scale");
+        verifyButton();
+
+        const auto readDocument = [&]
+        {
+            std::ifstream file(path);
+            return nlohmann::json::parse(file);
+        };
+        auto external = readDocument();
+        Check(!external["entities"][2].contains("transform"), "An unsaved edit reached the disk");
+        external["notes"] = "external edit";
+        std::ofstream(path) << external;
+        scene.SaveLevel();
+        const auto saved = readDocument();
+        Check(!scene.HasUnsavedChanges() && saved["notes"] == "external edit" &&
+                  saved["entities"][2]["onUse"] == external["entities"][2]["onUse"],
+              "Save must preserve unrelated JSON fields");
+        Check(scene.Reload(systems, renderer) && !scene.HasUnsavedChanges(),
+              "Saved level did not reload");
+        verifyButton();
+        const auto frame = scene.GetFrame({640, 480});
+        const auto& closed = frame.instances[instance].transform;
+        const auto eye = EyePosition(frame.camera);
+        Check(closed.position == door.position && close(closed.pitch, door.pitch) &&
+                  closed.scale == door.scale && close(eye[0], start.position[0]),
+              "Reload did not restore the authored door and spawn transforms");
+    }
 } // namespace
 
 int main(int argc, char** argv)
@@ -619,6 +727,7 @@ int main(int argc, char** argv)
         TestButtonOcclusion(argv[1], directory / "two_buttons.json");
         TestReload(directory / "reload.json");
         TestDoorDemoResources(argv[1], directory / "resource-reload");
+        TestTransformEditing(argv[1], directory / "transform-edit");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",
