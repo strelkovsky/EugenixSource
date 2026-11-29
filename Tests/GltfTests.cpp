@@ -1,4 +1,4 @@
-#include "Graphics/GltfLoader.hpp"
+#include "Resources/ResourceCache.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -10,12 +10,21 @@ int main(int argc, char** argv)
         return 1;
     try
     {
-        const auto model = Eugenix::LoadGltf(argv[1]);
-        if (model.assets.meshes.size() < 2 || model.assets.materials.size() < 3)
+        Eugenix::SceneAssets assets;
+        Eugenix::ResourceCache resources(assets);
+        const auto path = std::filesystem::path(argv[1]);
+        const auto model = resources.LoadModel(path);
+        if (assets.meshes.size() < 2 || assets.materials.size() < 3)
             throw std::runtime_error("Expected multiple glTF meshes and materials");
+        const auto meshCount = assets.meshes.size();
+        const auto materialCount = assets.materials.size();
+        const auto alias = resources.LoadModel(path.parent_path() / "." / path.filename());
+        if (model.data() != alias.data() || model.size() != alias.size() ||
+            assets.meshes.size() != meshCount || assets.materials.size() != materialCount)
+            throw std::runtime_error("Equivalent model paths must reuse scene resources");
 
         bool hasTexturedMaterial = false;
-        for (const auto& material : model.assets.materials)
+        for (const auto& material : assets.materials)
         {
             const auto& pixels = material.albedo.pixels;
             for (std::size_t i = 4; i < pixels.size(); i += 4)
@@ -29,10 +38,10 @@ int main(int argc, char** argv)
         // импорте.
         float bottom = 10.0f;
         float top = -10.0f;
-        for (const auto& instance : model.instances)
+        for (const auto& instance : model)
         {
-            const auto& mesh = model.assets.meshes.at(instance.mesh);
-            const auto& material = model.assets.materials.at(instance.material);
+            const auto& mesh = assets.meshes.at(instance.mesh);
+            const auto& material = assets.materials.at(instance.material);
             if (!instance.nodeMatrix || mesh.indices.empty() || mesh.indices.size() % 3 != 0 ||
                 material.surface.pixels.size() < 4)
                 throw std::runtime_error("Invalid glTF render instance");

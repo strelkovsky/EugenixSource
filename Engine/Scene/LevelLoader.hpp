@@ -6,6 +6,8 @@
 
 namespace Eugenix
 {
+    class IFileSystem;
+
     enum class LevelTargetKind : std::uint8_t
     {
         Door,

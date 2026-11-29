@@ -15,6 +15,7 @@ namespace Eugenix
     [[nodiscard]] bool IsMountName(std::string_view name) noexcept;
     [[nodiscard]] MountedPath ParseMountedPath(const std::filesystem::path& path);
     [[nodiscard]] std::filesystem::path NormalizeMountedPath(const std::filesystem::path& path);
+    [[nodiscard]] std::filesystem::path NormalizeFilePath(const std::filesystem::path& path);
     [[nodiscard]] std::filesystem::path
     ResolveFileReference(const std::filesystem::path& fromFile,
                          const std::filesystem::path& reference);

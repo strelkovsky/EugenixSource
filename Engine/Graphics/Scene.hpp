@@ -1,7 +1,7 @@
 #pragma once
 #include "Core/ISystem.hpp"
-#include "Graphics/ImageLoader.hpp"
 #include "Input/SceneCameraInput.hpp"
+#include "Resources/ImageData.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>

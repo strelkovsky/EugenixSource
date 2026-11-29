@@ -106,6 +106,13 @@ namespace Eugenix
         return normalized;
     }
 
+    std::filesystem::path NormalizeFilePath(const std::filesystem::path& path)
+    {
+        if (const auto mounted = ParseMountedPath(path); !mounted.name.empty())
+            return MakeMountedPath(mounted);
+        return std::filesystem::absolute(path).lexically_normal();
+    }
+
     std::filesystem::path ResolveFileReference(const std::filesystem::path& fromFile,
                                                const std::filesystem::path& reference)
     {

@@ -2,7 +2,8 @@
 #include "Core/SystemRegistry.hpp"
 #include "FileSystem/IFileSystem.hpp"
 #include "Graphics/CubeGeometry.hpp"
-#include "Graphics/GltfLoader.hpp"
+#include "Resources/ImageLoader.hpp"
+#include "Resources/ResourceCache.hpp"
 #include "Scene/SceneLighting.hpp"
 #include <algorithm>
 #include <array>
@@ -68,7 +69,7 @@ namespace Eugenix
 
         Material LoadTiles(DemoMaterialPaths paths,
                            const std::filesystem::path& assets,
-                           const IFileSystem* files)
+                           ResourceCache& resources)
         {
             if (paths.albedo.empty())
             {
@@ -85,21 +86,20 @@ namespace Eugenix
                     paths.ao = assets / "checker_ao.png";
             }
 
-            auto albedo = LoadImage(paths.albedo, files);
-            auto normal = paths.normal.empty() ? ImageData{{1, 1}, {128, 128, 255, 255}}
-                                               : LoadImage(paths.normal, files);
-            const auto specular = paths.specular.empty() ? ImageData{{1, 1}, {255, 255, 255, 255}}
-                                                         : LoadImage(paths.specular, files);
+            const ImageData flatNormal{{1, 1}, {128, 128, 255, 255}};
+            const ImageData white{{1, 1}, {255, 255, 255, 255}};
+            const ImageData black{{1, 1}, {0, 0, 0, 255}};
             // Средняя шероховатость по умолчанию для пользовательской плитки.
-            const auto roughness = paths.roughness.empty() ? ImageData{{1, 1}, {107, 107, 107, 255}}
-                                                           : LoadImage(paths.roughness, files);
-            const auto metallic = paths.metallic.empty() ? ImageData{{1, 1}, {0, 0, 0, 255}}
-                                                         : LoadImage(paths.metallic, files);
-            const auto ao = paths.ao.empty() ? ImageData{{1, 1}, {255, 255, 255, 255}}
-                                             : LoadImage(paths.ao, files);
-            return {std::move(albedo),
-                    std::move(normal),
-                    PackReflectionMaps(specular, roughness, metallic, ao)};
+            const ImageData mediumRoughness{{1, 1}, {107, 107, 107, 255}};
+            const auto load = [&](const std::filesystem::path& path,
+                                  const ImageData& fallback) -> const ImageData&
+            { return path.empty() ? fallback : resources.LoadTexture(path); };
+            return {resources.LoadTexture(paths.albedo),
+                    load(paths.normal, flatNormal),
+                    PackReflectionMaps(load(paths.specular, white),
+                                       load(paths.roughness, mediumRoughness),
+                                       load(paths.metallic, black),
+                                       load(paths.ao, white))};
         }
 
         Mesh MakeOctahedron()
@@ -196,12 +196,13 @@ namespace Eugenix
     {
         const auto* files = &systems.Get<IFileSystem>();
         const std::filesystem::path directory("assets:/");
-        assets_.environment = LoadHdrPanorama(
-            environmentPath_.empty() ? directory / "studio.hdr" : environmentPath_, files);
+        ResourceCache resources(assets_, files);
+        resources.LoadEnvironment(environmentPath_.empty() ? directory / "studio.hdr"
+                                                           : environmentPath_);
         assets_.meshes.push_back(
             {{CubeVertices.begin(), CubeVertices.end()}, {CubeIndices.begin(), CubeIndices.end()}});
         assets_.meshes.push_back(MakeOctahedron());
-        assets_.materials.push_back(LoadTiles(paths_, directory, files));
+        assets_.materials.push_back(LoadTiles(paths_, directory, resources));
         assets_.materials.push_back({{{1, 1}, {61, 232, 212, 255}},
                                      {{1, 1}, {128, 128, 255, 255}},
                                      {{1, 1}, {255, 125, 56, 255}}});
@@ -262,9 +263,9 @@ namespace Eugenix
                                {0.32f, 0.32f, 0.32f}}});
         }
 
-        auto model = AppendGltf(
-            assets_, modelPath_.empty() ? directory / "demo_beacon.glb" : modelPath_, files);
-        for (auto& instance : model)
+        const auto model =
+            resources.LoadModel(modelPath_.empty() ? directory / "demo_beacon.glb" : modelPath_);
+        for (auto instance : model)
         {
             instance.transform.position = {2.02f, -1.28f, 1.94f};
             instance.transform.yaw = 0.22f;

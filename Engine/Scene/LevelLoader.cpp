@@ -1,6 +1,6 @@
 #include "LevelLoader.hpp"
 #include "FileSystem/FileIO.hpp"
-#include "Graphics/GltfLoader.hpp"
+#include "Resources/ResourceCache.hpp"
 #include "SceneLighting.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -171,8 +171,7 @@ namespace Eugenix
         {
             LoadedLevel& level;
             const std::filesystem::path& levelPath;
-            const IFileSystem* files;
-            std::unordered_map<std::filesystem::path, std::vector<RenderInstance>> imported;
+            ResourceCache& resources;
 
             Transform Place(const Json& object, const Vector& origin = {})
             {
@@ -180,11 +179,8 @@ namespace Eugenix
                 const auto path = AssetPath(object.at("path"), levelPath);
                 auto transform = ReadTransform(object);
                 transform.position = OffsetPosition(transform.position, origin);
-                auto [model, inserted] = imported.try_emplace(path);
-                if (inserted)
-                    model->second = AppendGltf(level.assets, path, files);
                 // Повторные экземпляры делят ресурсы и сохраняют локальные матрицы узлов.
-                for (auto instance : model->second)
+                for (auto instance : resources.LoadModel(path))
                 {
                     instance.transform = transform;
                     level.instances.push_back(std::move(instance));
@@ -402,6 +398,7 @@ namespace Eugenix
                 throw std::runtime_error("unsupported level version, expected 1");
 
             LoadedLevel level;
+            ResourceCache resources(level.assets, files);
             level.directionalLight =
                 document.contains("directionalLight")
                     ? ReadDirectionalLight(document.at("directionalLight"))
@@ -416,8 +413,8 @@ namespace Eugenix
             if (!environmentOverride.empty())
                 environment = environmentOverride;
             if (!environment.empty())
-                level.assets.environment = LoadHdrPanorama(environment, files);
-            ModelPlacements models{level, path, files};
+                resources.LoadEnvironment(environment);
+            ModelPlacements models{level, path, resources};
             ReadArray(document.at("models"),
                       "models",
                       [&](const Json& model, std::size_t) { models.Place(model); });

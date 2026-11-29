@@ -35,17 +35,17 @@ if(EUGENIX_BUILD_APP OR BUILD_TESTING)
         URL_HASH SHA256=87e9ecd2d2e0cb8fa35bf5a93ea6ca3999595ea4f0a4738ed1aac0a34cbd4da9
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(stb)
-    add_library(EugenixImages STATIC Engine/Graphics/ImageLoader.cpp)
-    target_include_directories(EugenixImages SYSTEM PRIVATE "${stb_SOURCE_DIR}")
-    target_link_libraries(EugenixImages PUBLIC EugenixRHI PRIVATE EugenixFileIO)
     FetchContent_Declare(cgltf
         URL https://codeload.github.com/jkuhlmann/cgltf/tar.gz/refs/tags/v1.15
         URL_HASH SHA256=84e352092e5cd6aab7f66de62ddb66beb5e6f18d412ca9d12950d7a55bfef25a
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(cgltf)
-    add_library(EugenixGltf STATIC Engine/Graphics/GltfLoader.cpp)
-    target_include_directories(EugenixGltf SYSTEM PRIVATE "${cgltf_SOURCE_DIR}")
-    target_link_libraries(EugenixGltf PUBLIC EugenixImages PRIVATE EugenixFileIO)
+    add_library(EugenixResources STATIC
+        Engine/Resources/GltfLoader.cpp
+        Engine/Resources/ImageLoader.cpp
+        Engine/Resources/ResourceCache.cpp)
+    target_include_directories(EugenixResources SYSTEM PRIVATE "${stb_SOURCE_DIR}" "${cgltf_SOURCE_DIR}")
+    target_link_libraries(EugenixResources PUBLIC EugenixRHI PRIVATE EugenixFileIO)
 
     FetchContent_Declare(nlohmann_json
         URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.12.0
@@ -59,7 +59,7 @@ if(EUGENIX_BUILD_APP OR BUILD_TESTING)
         Engine/Scene/LevelScene.cpp
         Engine/Scene/SceneCameraController.cpp
         Engine/Scene/SceneLighting.cpp)
-    target_link_libraries(EugenixScene PUBLIC EugenixRHI EugenixPhysics PRIVATE EugenixGltf EugenixFileIO nlohmann_json::nlohmann_json)
+    target_link_libraries(EugenixScene PUBLIC EugenixRHI EugenixPhysics PRIVATE EugenixResources EugenixFileIO nlohmann_json::nlohmann_json)
 endif()
 
 if(EUGENIX_BUILD_APP)
@@ -123,7 +123,7 @@ if(EUGENIX_BUILD_APP)
         ${EUGENIX_SHADER_HEADERS})
     target_include_directories(EugenixVulkan PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_link_libraries(EugenixVulkan PUBLIC EugenixPlatform EugenixRHI Vulkan::Vulkan)
-    set_target_properties(EugenixImages EugenixGltf EugenixPhysics EugenixScene PROPERTIES
+    set_target_properties(EugenixResources EugenixPhysics EugenixScene PROPERTIES
         POSITION_INDEPENDENT_CODE ON
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON)
@@ -139,10 +139,11 @@ if(BUILD_TESTING)
     add_test(NAME EugenixFileSystemTests COMMAND EugenixFileSystemTests
         "${CMAKE_CURRENT_BINARY_DIR}/Testing/filesystem")
     add_executable(EugenixGltfTests Tests/GltfTests.cpp)
-    target_link_libraries(EugenixGltfTests PRIVATE EugenixGltf)
+    target_link_libraries(EugenixGltfTests PRIVATE EugenixResources)
     add_test(NAME EugenixGltfTests COMMAND EugenixGltfTests "${CMAKE_CURRENT_SOURCE_DIR}/Assets/demo_beacon.glb")
     add_executable(EugenixLevelEntityTests Tests/LevelEntityTests.cpp)
-    target_link_libraries(EugenixLevelEntityTests PRIVATE EugenixScene EugenixCore)
+    target_link_libraries(EugenixLevelEntityTests PRIVATE
+        EugenixScene EugenixCore EugenixFileIO nlohmann_json::nlohmann_json)
     add_test(NAME EugenixLevelEntityTests COMMAND EugenixLevelEntityTests
         "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Levels/door_demo.json"
         "${CMAKE_CURRENT_BINARY_DIR}/Testing/entities")
@@ -152,7 +153,7 @@ option(EUGENIX_VULKAN_SMOKE_TEST "Enable Vulkan integration test (requires a dis
 if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     add_executable(EugenixVulkanSmoke Tests/VulkanSmoke.cpp)
     target_link_libraries(EugenixVulkanSmoke PRIVATE
-        EugenixVulkan EugenixGameLoader EugenixFileSystem EugenixInput EugenixImages)
+        EugenixVulkan EugenixGameLoader EugenixFileSystem EugenixInput EugenixResources)
     add_dependencies(EugenixVulkanSmoke EugenixAssets)
     target_include_directories(EugenixVulkanSmoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_test(NAME EugenixVulkanSmoke COMMAND EugenixVulkanSmoke)

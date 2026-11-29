@@ -1,7 +1,9 @@
 #include "Core/SceneSimulation.hpp"
 #include "Core/SystemRegistry.hpp"
+#include "FileSystem/FileIO.hpp"
 #include "Graphics/NullRenderer.hpp"
 #include "Scene/LevelScene.hpp"
+#include <nlohmann/json.hpp>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +11,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 
 namespace
 {
@@ -461,6 +464,143 @@ namespace
         const auto eye = EyePosition(scene.GetFrame({640, 480}).camera);
         Check(eye == std::array{7.0f, 1.0f, 0.0f}, "Reload must use the edited level");
     }
+
+    class TrackingFileSystem final : public IFileSystem
+    {
+    public:
+        bool Initialize(SystemRegistry&) override
+        {
+            return true;
+        }
+
+        void Shutdown() noexcept override
+        {
+        }
+
+        void Mount(std::string_view, const std::filesystem::path&) override
+        {
+            throw std::logic_error("The fixture uses native paths");
+        }
+
+        std::unique_ptr<IReadFile> OpenRead(const std::filesystem::path& path) const override
+        {
+            ++reads_[path.filename()];
+            return OpenReadFile(path);
+        }
+
+        std::size_t CountReads(const std::filesystem::path& name) const
+        {
+            const auto found = reads_.find(name);
+            return found == reads_.end() ? 0 : found->second;
+        }
+
+    private:
+        mutable std::unordered_map<std::filesystem::path, std::size_t> reads_;
+    };
+
+    void TestDoorDemoResources(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        const auto sourceLevels = demo.parent_path();
+        const auto destLevels = dir / "Levels";
+        const auto levelPath = destLevels / demo.filename();
+        const auto floor = destLevels / "showcase_floor.gltf";
+        const auto texture = dir / "checker.png";
+        const auto copy = [](const auto& from, const auto& to)
+        {
+            std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing);
+        };
+
+        std::filesystem::create_directories(destLevels);
+        for (const auto name : {"demo_beacon.glb",
+                                "studio.hdr",
+                                "checker.png",
+                                "checker_normal.png",
+                                "checker_ao.png"})
+            copy(sourceLevels.parent_path() / name, dir / name);
+        for (const auto name :
+             {"showcase_floor.gltf", "pressure_plate.gltf", "door_button.gltf", "door_panel.gltf"})
+            copy(sourceLevels / name, destLevels / name);
+        copy(floor, destLevels / "floor_shared.gltf");
+
+        // Вторая модель пола ссылается на ту же внешнюю текстуру по тому же пути.
+        std::ifstream source(demo);
+        auto level = nlohmann::json::parse(source);
+        level["models"].push_back({{"path", "floor_shared.gltf"}, {"position", {0, -3, 0}}});
+        std::ofstream(levelPath) << level;
+
+        SystemRegistry systems;
+        auto& files =
+            static_cast<TrackingFileSystem&>(systems.Register<IFileSystem, TrackingFileSystem>());
+        auto& scene = systems.Register<IScene, LevelScene>(levelPath);
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize(), "Resource reload fixture initialization failed");
+
+        const auto frame = scene.GetFrame({640, 480});
+        std::vector<RenderInstance> left, right;
+        for (const auto& instance : frame.instances)
+        {
+            const auto& position = instance.transform.position;
+            if (position == std::array{-1.22f, 0.0f, -0.85f})
+                left.push_back(instance);
+            if (position == std::array{1.22f, 0.0f, -0.85f})
+                right.push_back(instance);
+        }
+        Check(!left.empty() && left.size() == right.size(), "Expected two matching beacons");
+        for (std::size_t i = 0; i < left.size(); ++i)
+            Check(left[i].mesh == right[i].mesh && left[i].material == right[i].material &&
+                      left[i].nodeMatrix == right[i].nodeMatrix,
+                  "Beacon placements must share meshes and textured materials");
+        Check(files.CountReads("demo_beacon.glb") == 1 && files.CountReads("checker.png") == 1,
+              "Repeated models and external textures must be read once per load");
+        const auto secondFloor =
+            std::find_if(frame.instances.begin(),
+                         frame.instances.end(),
+                         [](const auto& instance)
+                         { return instance.transform.position == std::array{0.0f, -3.0f, 0.0f}; });
+        const auto& materials = scene.GetAssets().materials;
+        Check(secondFloor != frame.instances.end() &&
+                  materials.at(secondFloor->material).albedo.pixels ==
+                      materials.at(frame.instances.front().material).albedo.pixels,
+              "Baking the first material must leave the cached texture unchanged");
+
+        const auto floorPixels = [&]() -> const auto&
+        {
+            const auto index = scene.GetFrame({640, 480}).instances.front().material;
+            return scene.GetAssets().materials.at(index).albedo.pixels;
+        };
+        const auto floorHeight = [&]
+        { return scene.GetFrame({640, 480}).instances.front().nodeMatrix.value()[13]; };
+        const auto original = floorPixels();
+        copy(dir / "checker_normal.png", texture);
+        Check(scene.Reload(systems, renderer) && floorPixels() != original &&
+                  files.CountReads("checker.png") == 2,
+              "Reload must read edits to an external texture referenced by unchanged models");
+
+        nlohmann::json floorModel;
+        {
+            std::ifstream file(floor);
+            floorModel = nlohmann::json::parse(file);
+        }
+        floorModel["nodes"][0]["translation"] = {0.0, 0.25, 0.0};
+        std::ofstream(floor) << floorModel;
+        Check(scene.Reload(systems, renderer) && floorHeight() == 0.25f &&
+                  files.CountReads("demo_beacon.glb") == 3,
+              "Reload must import the edited model using a fresh cache");
+
+        const auto lastGoodPixels = floorPixels();
+        std::ofstream(texture) << "Invalid image";
+        bool rejected = false;
+        try
+        {
+            scene.Reload(systems, renderer);
+        }
+        catch (const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        Check(rejected && floorPixels() == lastGoodPixels && floorHeight() == 0.25f,
+              "An invalid texture must leave the running scene intact");
+    }
 } // namespace
 
 int main(int argc, char** argv)
@@ -478,6 +618,7 @@ int main(int argc, char** argv)
         TestNamedTarget(argv[1], directory / "two_doors.json");
         TestButtonOcclusion(argv[1], directory / "two_buttons.json");
         TestReload(directory / "reload.json");
+        TestDoorDemoResources(argv[1], directory / "resource-reload");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",

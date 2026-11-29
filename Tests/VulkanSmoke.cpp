@@ -7,7 +7,7 @@
 #include "FileSystem/FileSystemModule.hpp"
 #include "Platform/SDLPlatform.hpp"
 #include "Graphics/TriangleGeometry.hpp"
-#include "Graphics/ImageLoader.hpp"
+#include "Resources/ImageLoader.hpp"
 #include "Input/SDLInputSystem.hpp"
 #include "GameModuleLoader.hpp"
 #include "IGameModule.hpp"

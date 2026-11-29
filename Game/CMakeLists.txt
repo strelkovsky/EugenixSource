@@ -1,5 +1,5 @@
 add_library(EugenixGame MODULE GameModule.cpp DemoScene.cpp)
-target_link_libraries(EugenixGame PRIVATE EugenixScene EugenixImages EugenixGltf)
+target_link_libraries(EugenixGame PRIVATE EugenixScene EugenixResources)
 set_target_properties(EugenixGame PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"

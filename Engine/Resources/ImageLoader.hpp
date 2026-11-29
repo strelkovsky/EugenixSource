@@ -1,28 +1,12 @@
 #pragma once
-#include "Graphics/RHI/RHI.hpp"
-#include <array>
-#include <cstdint>
+#include "ImageData.hpp"
 #include <filesystem>
 #include <span>
 #include <string_view>
-#include <vector>
 
 namespace Eugenix
 {
     class IFileSystem;
-
-    struct ImageData
-    {
-        RHI::Extent2D extent;
-        std::vector<std::uint8_t> pixels;
-    };
-
-    struct EnvironmentMap
-    {
-        RHI::Extent2D extent;
-        // Линейная яркость RGB. Долгота растёт от −π до π, верхняя строка соответствует +Y.
-        std::vector<std::array<float, 3>> radiance;
-    };
 
     // Возвращает плотно упакованные RGBA8, начиная с верхней строки.
     ImageData LoadImage(const std::filesystem::path& path, const IFileSystem* files = nullptr);

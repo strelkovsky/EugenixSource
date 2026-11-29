@@ -1,10 +1,11 @@
 #include "GltfLoader.hpp"
 #include "FileSystem/FileIO.hpp"
+#include "ImageLoader.hpp"
+#include "ResourceCache.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <exception>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -80,53 +81,69 @@ namespace Eugenix
                                          std::to_string(result) + ")");
         }
 
-        ImageData ReadTexture(const cgltf_texture_view& view,
-                              const std::filesystem::path& modelPath,
-                              const IFileSystem* files)
+        ImageData DecodeEmbeddedTexture(const cgltf_image& image)
         {
-            if (view.texcoord != 0 || view.has_transform)
-                throw std::runtime_error("Only TEXCOORD_0 without texture transforms is supported");
-            const auto* image = view.texture->image;
-            if (!image)
-                throw std::runtime_error("Texture requires a PNG or JPEG image");
-            const std::string_view label = image->name ? image->name : "glTF texture";
-            if (image->buffer_view)
+            const std::string_view label = image.name ? image.name : "glTF texture";
+            if (image.buffer_view)
             {
-                const auto* bytes = cgltf_buffer_view_data(image->buffer_view);
+                const auto* bytes = cgltf_buffer_view_data(image.buffer_view);
                 if (!bytes)
                     throw std::runtime_error("Missing embedded texture data");
-                return DecodeImage({bytes, image->buffer_view->size}, label);
+                return DecodeImage({bytes, image.buffer_view->size}, label);
             }
-            if (!image->uri)
-                throw std::runtime_error("Missing texture URI");
-            const std::string_view uri(image->uri);
-            if (uri.starts_with("data:"))
-            {
-                const auto comma = uri.find(',');
-                if (comma == std::string_view::npos || !uri.substr(0, comma).ends_with(";base64"))
-                    throw std::runtime_error("Invalid image data URI");
-                const auto data = uri.substr(comma + 1);
-                if (data.empty() || data.size() % 4 != 0)
-                    throw std::runtime_error("Invalid base64 image length");
-                const std::size_t padding = data.ends_with("==") ? 2 : data.ends_with('=') ? 1 : 0;
-                const auto size = data.size() / 4 * 3 - padding;
-                if (size > std::numeric_limits<int>::max())
-                    throw std::runtime_error("Embedded image is too large");
-                const cgltf_options options{};
-                void* bytes = nullptr;
-                Check(cgltf_load_buffer_base64(&options, size, data.data(), &bytes),
-                      "Cannot decode embedded image");
-                const std::unique_ptr<void, decltype(&std::free)> owned(bytes, std::free);
-                return DecodeImage({static_cast<const std::uint8_t*>(bytes), size}, label);
-            }
-            std::string decoded(uri);
-            decoded.resize(cgltf_decode_uri(decoded.data()));
-            const auto path = Utf8Path(decoded);
-            if (path.has_root_path() || decoded.find(':') != std::string::npos ||
-                decoded.find('\0') != std::string::npos)
-                throw std::runtime_error("Texture URI must be a local relative path");
-            return LoadImage(ResolveFileReference(modelPath, path), files);
+            const std::string_view uri(image.uri);
+            const auto comma = uri.find(',');
+            if (comma == std::string_view::npos || !uri.substr(0, comma).ends_with(";base64"))
+                throw std::runtime_error("Invalid image data URI");
+            const auto data = uri.substr(comma + 1);
+            if (data.empty() || data.size() % 4 != 0)
+                throw std::runtime_error("Invalid base64 image length");
+            const std::size_t padding = data.ends_with("==") ? 2 : data.ends_with('=') ? 1 : 0;
+            const auto size = data.size() / 4 * 3 - padding;
+            if (size > std::numeric_limits<int>::max())
+                throw std::runtime_error("Embedded image is too large");
+            const cgltf_options options{};
+            void* bytes = nullptr;
+            Check(cgltf_load_buffer_base64(&options, size, data.data(), &bytes),
+                  "Cannot decode embedded image");
+            const std::unique_ptr<void, decltype(&std::free)> owned(bytes, std::free);
+            return DecodeImage({static_cast<const std::uint8_t*>(bytes), size}, label);
         }
+
+        struct GltfTextures
+        {
+            const std::filesystem::path& modelPath;
+            ResourceCache& resources;
+            std::unordered_map<const cgltf_image*, ImageData> embedded;
+
+            [[nodiscard]] const ImageData& Read(const cgltf_texture_view& view)
+            {
+                if (view.texcoord != 0 || view.has_transform)
+                    throw std::runtime_error(
+                        "Only TEXCOORD_0 without texture transforms is supported");
+                const auto* image = view.texture->image;
+                if (!image)
+                    throw std::runtime_error("Texture requires a PNG or JPEG image");
+
+                const std::string_view uri = image->uri ? image->uri : "";
+                if (image->buffer_view || uri.starts_with("data:"))
+                {
+                    // Разные материалы могут ссылаться на одно встроенное изображение.
+                    if (const auto entry = embedded.find(image); entry != embedded.end())
+                        return entry->second;
+                    return embedded.emplace(image, DecodeEmbeddedTexture(*image)).first->second;
+                }
+                if (!image->uri)
+                    throw std::runtime_error("Missing texture URI");
+                std::string decoded(uri);
+                decoded.resize(cgltf_decode_uri(decoded.data()));
+                const auto path = Utf8Path(decoded);
+                if (path.has_root_path() || decoded.find(':') != std::string::npos ||
+                    decoded.find('\0') != std::string::npos)
+                    throw std::runtime_error("Texture URI must be a local relative path");
+                return resources.LoadTexture(ResolveFileReference(modelPath, path));
+            }
+        };
 
         std::uint8_t ToByte(float value)
         {
@@ -171,24 +188,25 @@ namespace Eugenix
             return v;
         }
 
-        Material ReadMaterial(const cgltf_material* source,
-                              const std::filesystem::path& modelPath,
-                              const IFileSystem* files)
+        Material ReadMaterial(const cgltf_material* source, GltfTextures& textures)
         {
             if (source && (source->alpha_mode != cgltf_alpha_mode_opaque || source->unlit))
                 throw std::runtime_error("Only opaque lit glTF materials are supported");
-            const auto texture = [&](const cgltf_texture_view& view, ImageData fallback)
-            { return view.texture ? ReadTexture(view, modelPath, files) : std::move(fallback); };
             const auto* pbr = source && source->has_pbr_metallic_roughness
                                   ? &source->pbr_metallic_roughness
                                   : nullptr;
             Material material{{{1, 1}, {255, 255, 255, 255}}, {{1, 1}, {128, 128, 255, 255}}, {}};
-            ImageData metalRough{{1, 1}, {255, 255, 255, 255}};
-            ImageData occlusion = metalRough;
+            const ImageData white{{1, 1}, {255, 255, 255, 255}};
+            const auto& metalRough = pbr && pbr->metallic_roughness_texture.texture
+                                         ? textures.Read(pbr->metallic_roughness_texture)
+                                         : white;
+            const auto& occlusion = source && source->occlusion_texture.texture
+                                        ? textures.Read(source->occlusion_texture)
+                                        : white;
             if (pbr)
             {
-                material.albedo = texture(pbr->base_color_texture, std::move(material.albedo));
-                metalRough = texture(pbr->metallic_roughness_texture, std::move(metalRough));
+                if (pbr->base_color_texture.texture)
+                    material.albedo = textures.Read(pbr->base_color_texture);
                 // Коэффициент glTF задан в линейном RGB. Цветовая текстура хранится в sRGB.
                 for (std::size_t i = 0; i < material.albedo.pixels.size(); i += 4)
                 {
@@ -203,10 +221,9 @@ namespace Eugenix
             }
             if (source)
             {
-                occlusion = texture(source->occlusion_texture, std::move(occlusion));
                 if (source->normal_texture.texture)
                 {
-                    material.normal = ReadTexture(source->normal_texture, modelPath, files);
+                    material.normal = textures.Read(source->normal_texture);
                     const float scale = source->normal_texture.scale;
                     if (scale != 1.0f)
                     {
@@ -393,7 +410,8 @@ namespace Eugenix
         }
     } // namespace
 
-    GltfModel LoadGltf(const std::filesystem::path& path, const IFileSystem* files)
+    GltfModel
+    LoadGltf(const std::filesystem::path& path, const IFileSystem* files, ResourceCache& resources)
     {
         const auto utf8 = path.generic_u8string();
         const std::string label(utf8.begin(), utf8.end());
@@ -437,6 +455,7 @@ namespace Eugenix
             }
 
             GltfModel result;
+            GltfTextures textures{path, resources, {}};
             std::unordered_map<const cgltf_primitive*, std::size_t> meshes;
             std::unordered_map<const cgltf_material*, std::size_t> materials;
             while (!pending.empty())
@@ -466,14 +485,13 @@ namespace Eugenix
                 {
                     const auto& primitive = node->mesh->primitives[i];
                     const auto [mesh, newMesh] =
-                        meshes.try_emplace(&primitive, result.assets.meshes.size());
+                        meshes.try_emplace(&primitive, result.meshes.size());
                     if (newMesh)
-                        result.assets.meshes.push_back(ReadMesh(primitive));
+                        result.meshes.push_back(ReadMesh(primitive));
                     const auto [material, newMaterial] =
-                        materials.try_emplace(primitive.material, result.assets.materials.size());
+                        materials.try_emplace(primitive.material, result.materials.size());
                     if (newMaterial)
-                        result.assets.materials.push_back(
-                            ReadMaterial(primitive.material, path, files));
+                        result.materials.push_back(ReadMaterial(primitive.material, textures));
                     result.instances.push_back(
                         {.mesh = mesh->second, .material = material->second, .nodeMatrix = matrix});
                 }
@@ -486,26 +504,5 @@ namespace Eugenix
         {
             throw std::runtime_error("glTF " + label + ": " + error.what());
         }
-    }
-    std::vector<RenderInstance>
-    AppendGltf(SceneAssets& assets, const std::filesystem::path& path, const IFileSystem* files)
-    {
-        auto model = LoadGltf(path, files);
-        const auto meshBase = assets.meshes.size();
-        const auto materialBase = assets.materials.size();
-        assets.meshes.reserve(meshBase + model.assets.meshes.size());
-        assets.materials.reserve(materialBase + model.assets.materials.size());
-        assets.meshes.insert(assets.meshes.end(),
-                             std::make_move_iterator(model.assets.meshes.begin()),
-                             std::make_move_iterator(model.assets.meshes.end()));
-        assets.materials.insert(assets.materials.end(),
-                                std::make_move_iterator(model.assets.materials.begin()),
-                                std::make_move_iterator(model.assets.materials.end()));
-        for (auto& instance : model.instances)
-        {
-            instance.mesh += meshBase;
-            instance.material += materialBase;
-        }
-        return std::move(model.instances);
     }
 } // namespace Eugenix
