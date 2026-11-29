@@ -7,6 +7,7 @@
 #include <backends/imgui_impl_sdl3.h>
 #include <imgui.h>
 #include <algorithm>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <utility>
@@ -33,47 +34,6 @@ namespace Eugenix
             return "";
         }
 
-        void DrawLinks(const LevelInspection& level,
-                       std::size_t entity,
-                       bool outgoing,
-                       std::string& selection)
-        {
-            ImGui::SeparatorText(outgoing ? "Outputs" : "Inputs");
-            if (!ImGui::BeginTable(outgoing ? "outputs" : "inputs",
-                                   4,
-                                   ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
-                return;
-            ImGui::TableSetupColumn("Event");
-            ImGui::TableSetupColumn(outgoing ? "Target" : "Source");
-            ImGui::TableSetupColumn("Command");
-            ImGui::TableSetupColumn("Delay");
-            ImGui::TableHeadersRow();
-            bool any = false;
-            for (std::size_t i = 0; i < level.connections.size(); ++i)
-            {
-                const auto& edge = level.connections[i];
-                if ((outgoing ? edge.source : edge.target) != entity)
-                    continue;
-                const auto& name = level.entities[outgoing ? edge.target : edge.source].name;
-                any = true;
-                ImGui::PushID(static_cast<int>(i));
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(edge.output.c_str());
-                ImGui::TableNextColumn();
-                if (ImGui::SmallButton(name.c_str()))
-                    selection = name;
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(edge.input.c_str());
-                ImGui::TableNextColumn();
-                ImGui::Text("%.3g s", edge.delaySeconds);
-                ImGui::PopID();
-            }
-            ImGui::EndTable();
-            if (!any)
-                ImGui::TextDisabled("None");
-        }
-
         int FilterConsoleText(ImGuiInputTextCallbackData* input)
         {
             const auto character = input->EventChar;
@@ -82,8 +42,10 @@ namespace Eugenix
         }
     } // namespace
 
-    ImGuiTools::ImGuiTools(const ILevelInspection* level, ILevelEditing* editor) noexcept
-        : level_(level), editor_(editor)
+    ImGuiTools::ImGuiTools(const ILevelInspection* level,
+                           ILevelEditing* editor,
+                           ILevelIoEditing* ioEditor) noexcept
+        : level_(level), editor_(editor), ioEditor_(ioEditor)
     {
     }
 
@@ -251,13 +213,142 @@ namespace Eugenix
                 ImGui::TextDisabled("%s", KindName(selected->kind));
                 DrawTransform(*selected);
                 const auto index = static_cast<std::size_t>(selected - level.entities.begin());
-                DrawLinks(level, index, true, selected_);
-                DrawLinks(level, index, false, selected_);
+                DrawLinks(level, index, true);
+                DrawLinks(level, index, false);
                 ImGui::PopID();
                 ImGui::EndChild();
             }
         }
         ImGui::End();
+    }
+
+    void ImGuiTools::DrawLinks(const LevelInspection& level, std::size_t entity, bool outgoing)
+    {
+        const bool editable = outgoing && ioEditor_;
+        ImGui::SeparatorText(outgoing ? "Outputs" : "Inputs");
+        if (!ImGui::BeginTable(outgoing ? "outputs" : "inputs",
+                               editable ? 5 : 4,
+                               ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
+            return;
+        ImGui::TableSetupColumn("Event");
+        ImGui::TableSetupColumn(outgoing ? "Target" : "Source");
+        ImGui::TableSetupColumn("Command");
+        ImGui::TableSetupColumn("Delay");
+        if (editable)
+            ImGui::TableSetupColumn("##edit", ImGuiTableColumnFlags_WidthFixed, 42.0f);
+        ImGui::TableHeadersRow();
+        bool any = false;
+        for (std::size_t i = 0; i < level.connections.size(); ++i)
+        {
+            const auto& edge = level.connections[i];
+            if ((outgoing ? edge.source : edge.target) != entity)
+                continue;
+            const auto& name = level.entities[outgoing ? edge.target : edge.source].name;
+            any = true;
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(edge.output.c_str());
+            ImGui::TableNextColumn();
+            if (ImGui::SmallButton(name.c_str()))
+                selected_ = name;
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(edge.input.c_str());
+            ImGui::TableNextColumn();
+            ImGui::Text("%.3g s", edge.delaySeconds);
+            if (editable)
+            {
+                ImGui::TableNextColumn();
+                if (ImGui::SmallButton("Edit"))
+                    ImGui::OpenPopup("io-link");
+                DrawLinkEditor(level, i);
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+        if (!any)
+            ImGui::TextDisabled("None");
+    }
+
+    void ImGuiTools::DrawLinkEditor(const LevelInspection& level, std::size_t index)
+    {
+        if (!ImGui::BeginPopup("io-link"))
+            return;
+
+        const auto& edge = level.connections[index];
+        auto target = edge.target;
+        std::string_view input = edge.input;
+        float delay = edge.delaySeconds;
+        bool changed = false;
+
+        ImGui::SetNextItemWidth(200.0f);
+        if (ImGui::BeginCombo("Target", level.entities[target].name.c_str()))
+        {
+            for (std::size_t i = 0; i < level.entities.size(); ++i)
+            {
+                const auto& entity = level.entities[i];
+                const auto inputs = LevelInputs(entity.kind);
+                if (inputs.empty())
+                    continue;
+                ImGui::PushID(static_cast<int>(i));
+                if (ImGui::Selectable(entity.name.c_str(), i == target) && i != target)
+                {
+                    target = i;
+                    if (std::ranges::none_of(inputs,
+                                             [&](LevelInput option)
+                                             { return input == LevelInputName(option); }))
+                        input = LevelInputName(inputs.front());
+                    changed = true;
+                }
+                if (i == target)
+                    ImGui::SetItemDefaultFocus();
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+
+        ImGui::SetNextItemWidth(200.0f);
+        if (ImGui::BeginCombo("Command", input.data()))
+        {
+            for (const auto option : LevelInputs(level.entities[target].kind))
+            {
+                const auto* name = LevelInputName(option);
+                if (ImGui::Selectable(name, input == name) && input != name)
+                {
+                    input = name;
+                    changed = true;
+                }
+                if (input == name)
+                    ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+
+        ImGui::SetNextItemWidth(200.0f);
+        if (ImGui::DragFloat("Delay (s)",
+                             &delay,
+                             0.05f,
+                             0.0f,
+                             std::numeric_limits<float>::max(),
+                             "%.3f",
+                             ImGuiSliderFlags_AlwaysClamp))
+            changed = true;
+        if (changed)
+        {
+            try
+            {
+                ioEditor_->SetConnection(index, level.entities[target].name, input, delay);
+                editorStatus_.clear();
+            }
+            catch (const std::exception& error)
+            {
+                editorStatus_ = error.what();
+                Log(LogLevel::Error, "Editor", editorStatus_);
+            }
+        }
+        if (ImGui::Button("Done"))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
 
     void ImGuiTools::DrawSaveLevel()

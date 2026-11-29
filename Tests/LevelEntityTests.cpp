@@ -617,6 +617,122 @@ namespace
               "An invalid texture must leave the running scene intact");
     }
 
+    void TestIoEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        const auto path = CopyDoorDemo(demo, dir);
+        const auto readDocument = [&]
+        {
+            std::ifstream file(path);
+            return nlohmann::json::parse(file);
+        };
+        auto authored = readDocument();
+        auto& outputs = authored["entities"][3]["onTrigger"];
+        auto first = outputs;
+        first["notes"] = "first output";
+        const nlohmann::json second = {
+            {"target", "lift_gate"}, {"input", "close"}, {"delaySeconds", 10.0}};
+        outputs = nlohmann::json::array({first, second});
+        std::ofstream(path) << authored;
+        const auto door = LoadLevel(path).doors.front();
+
+        SystemRegistry systems;
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(path));
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize(), "Could not start the I/O editing fixture");
+
+        const auto snapshot = scene.InspectLevel();
+        const auto connectionFrom = [&](std::string_view name)
+        {
+            const auto found = std::ranges::find_if(
+                snapshot.connections,
+                [&](const auto& link) { return snapshot.entities[link.source].name == name; });
+            Check(found != snapshot.connections.end(), "Expected an output on the demo entity");
+            return static_cast<std::size_t>(found - snapshot.connections.begin());
+        };
+        const auto relay = connectionFrom("gate_relay");
+        const auto plate = connectionFrom("floor_plate");
+        const auto rejects = [&](std::string_view target, std::string_view input, float delay)
+        {
+            try
+            {
+                scene.SetConnection(relay, target, input, delay);
+                return false;
+            }
+            catch (const std::runtime_error&)
+            {
+                return true;
+            }
+        };
+        Check(rejects("entrance", "open", 1.25f) && rejects("gate_relay", "open", 1.25f) &&
+                  rejects("lift_gate", "open", -1.0f) && !scene.HasUnsavedChanges(),
+              "Invalid I/O changes must leave the level untouched");
+
+        scene.SetConnection(relay, "lift_gate", "open", 1.25f);
+        scene.SetConnection(plate, "gate_relay", "trigger", 0.0f);
+        Check(scene.HasUnsavedChanges() && readDocument() == authored,
+              "Live I/O edits must stay off disk until Save level");
+        const auto lift = [&]
+        { return scene.GetFrame({640, 480}).instances[door.firstInstance].transform.position[1]; };
+        const auto checkDelay = [&]
+        {
+            scene.Tick({.deltaSeconds = 1.24f});
+            Check(lift() == door.closedPosition[1], "Gate moved before the edited relay delay");
+            scene.Tick({.deltaSeconds = 0.02f});
+            Check(lift() > door.closedPosition[1],
+                  "Gate did not open after the edited relay delay");
+        };
+        Check(scene.SendInput("gate_relay", "trigger"), "Could not trigger the live relay");
+        checkDelay();
+
+        scene.SaveLevel();
+        const auto saved = readDocument();
+        const auto& entities = saved["entities"];
+        const auto& savedOutputs = entities[3]["onTrigger"];
+        Check(!scene.HasUnsavedChanges() && savedOutputs.is_array() && savedOutputs.size() == 2 &&
+                  savedOutputs[0]["input"] == "open" && savedOutputs[0]["delaySeconds"] == 1.25 &&
+                  savedOutputs[0]["notes"] == "first output" && savedOutputs[1] == second &&
+                  entities[1]["onEnter"]["target"] == "gate_relay" &&
+                  entities[1]["onEnter"]["input"] == "trigger" &&
+                  entities[2]["onUse"] == authored["entities"][2]["onUse"],
+              "Save must preserve output shape, unrelated links and custom fields");
+
+        Check(scene.Reload(systems, renderer), "Edited I/O level did not reload");
+        const auto reloaded = scene.InspectLevel();
+        Check(reloaded.connections[relay].delaySeconds == 1.25f &&
+                  reloaded.connections[relay].input == "open" &&
+                  reloaded.entities[reloaded.connections[plate].target].name == "gate_relay" &&
+                  reloaded.connections[plate].input == "trigger",
+              "Reload did not restore the saved I/O edits");
+
+        // Обходим напольную плиту и проверяем цепочку кнопка → реле → дверь.
+        scene.Tick({.deltaSeconds = 0.4f, .camera = {.moveRight = 1}});
+        scene.Tick({.deltaSeconds = 0.9f, .camera = {.moveForward = 1}});
+        scene.Tick({.camera = {.usePressed = true}});
+        const auto ray = scene.GetDebugUseRay();
+        Check(ray && ray->result == DebugRayResult::Button, "Could not press the demo button");
+        checkDelay();
+
+        scene.SetConnection(relay, "lift_gate", "open", 1.5f);
+        scene.SaveLevel();
+        Check(readDocument()["entities"][3]["onTrigger"][0]["delaySeconds"] == 1.5,
+              "A second save must use the most recent saved output as its baseline");
+        scene.SetConnection(relay, "lift_gate", "open", 2.0f);
+        auto external = readDocument();
+        external["entities"][3]["onTrigger"][0]["delaySeconds"] = 3.0;
+        std::ofstream(path) << external;
+        bool conflict = false;
+        try
+        {
+            scene.SaveLevel();
+        }
+        catch (const std::runtime_error&)
+        {
+            conflict = true;
+        }
+        Check(conflict && scene.HasUnsavedChanges() && readDocument() == external,
+              "A conflicting edit on disk must keep the file and editor changes intact");
+    }
+
     void TestTransformEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
     {
         const auto path = CopyDoorDemo(demo, dir);
@@ -728,6 +844,7 @@ int main(int argc, char** argv)
         TestReload(directory / "reload.json");
         TestDoorDemoResources(argv[1], directory / "resource-reload");
         TestTransformEditing(argv[1], directory / "transform-edit");
+        TestIoEditing(argv[1], directory / "io-edit");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",

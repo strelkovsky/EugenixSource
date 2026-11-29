@@ -63,7 +63,8 @@ int main(int argc, char** argv)
             Eugenix::WindowDesc{.flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN});
         systems.Register<Eugenix::DebugConsole, Eugenix::DebugConsole>();
         systems.Register<Eugenix::ImGuiTools, Eugenix::ImGuiTools>(gameModule.GetLevelInspection(),
-                                                                   gameModule.GetLevelEditing());
+                                                                   gameModule.GetLevelEditing(),
+                                                                   gameModule.GetLevelIoEditing());
         systems.Register<Eugenix::IInputSystem, Eugenix::SDLInputSystem>();
         systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>();
         gameModule.RegisterScene(systems, options);

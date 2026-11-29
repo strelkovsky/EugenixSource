@@ -7,6 +7,7 @@ namespace Eugenix
 {
     inline constexpr char LevelInspectionVersion[] = "EugenixLevelInspection001";
     inline constexpr char LevelEditingVersion[] = "EugenixLevelEditing001";
+    inline constexpr char LevelIoEditingVersion[] = "EugenixLevelEditing002";
 
     enum class InspectionEntityKind
     {
@@ -16,6 +17,31 @@ namespace Eugenix
         Relay,
         Door
     };
+
+    enum class LevelInput : std::uint8_t
+    {
+        Open,
+        Close,
+        Toggle,
+        Trigger
+    };
+
+    inline const char* LevelInputName(LevelInput input)
+    {
+        constexpr std::array names{"open", "close", "toggle", "trigger"};
+        return names[static_cast<std::size_t>(input)];
+    }
+
+    inline std::span<const LevelInput> LevelInputs(InspectionEntityKind kind)
+    {
+        static constexpr std::array door{LevelInput::Open, LevelInput::Close, LevelInput::Toggle};
+        static constexpr std::array relay{LevelInput::Trigger};
+        if (kind == InspectionEntityKind::Door)
+            return door;
+        if (kind == InspectionEntityKind::Relay)
+            return relay;
+        return {};
+    }
 
     struct InspectionEntity
     {
@@ -56,5 +82,15 @@ namespace Eugenix
         virtual void SetEntityTransform(std::string_view name, Transform transform) = 0;
         [[nodiscard]] virtual bool HasUnsavedChanges() const noexcept = 0;
         virtual void SaveLevel() = 0;
+    };
+
+    class ILevelIoEditing : public ILevelEditing
+    {
+    public:
+        // Индекс соответствует связи из последнего снимка текущего уровня.
+        virtual void SetConnection(std::size_t index,
+                                   std::string_view target,
+                                   std::string_view input,
+                                   float delaySeconds) = 0;
     };
 } // namespace Eugenix

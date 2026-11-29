@@ -5,7 +5,7 @@
 
 namespace Eugenix
 {
-    class LevelScene final : public IScene, public ILevelEditing
+    class LevelScene final : public IScene, public ILevelIoEditing
     {
     public:
         explicit LevelScene(std::filesystem::path path,
@@ -24,6 +24,10 @@ namespace Eugenix
         [[nodiscard]] std::optional<Transform>
         GetEditableTransform(std::string_view name) const override;
         void SetEntityTransform(std::string_view name, Transform transform) override;
+        void SetConnection(std::size_t index,
+                           std::string_view target,
+                           std::string_view input,
+                           float delaySeconds) override;
         [[nodiscard]] bool HasUnsavedChanges() const noexcept override;
         void SaveLevel() override;
         // Команда по имени поступает в очередь ближайшего тика.
@@ -58,6 +62,7 @@ namespace Eugenix
         const IFileSystem* files_ = nullptr;
         LoadedLevel level_;
         std::vector<std::size_t> editedEntities_;
+        std::vector<std::size_t> editedConnections_;
         SceneCameraController camera_;
         std::vector<DoorState> doors_;
         std::vector<AxisAlignedBox> colliders_;

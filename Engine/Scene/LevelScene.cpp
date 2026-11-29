@@ -69,6 +69,7 @@ namespace Eugenix
         files_ = systems.TryGet<IFileSystem>();
         level_ = LoadLevel(path_, environmentOverride_, files_);
         editedEntities_.reserve(level_.inspection.entities.size());
+        editedConnections_.reserve(level_.inspection.connections.size());
         camera_.Reset(level_.camera);
         doors_.assign(level_.doors.size(), {});
         previousTriggerPosition_.reset();
@@ -107,6 +108,7 @@ namespace Eugenix
         lastUseRay_.reset();
         pendingInputs_.clear();
         editedEntities_.clear();
+        editedConnections_.clear();
         files_ = nullptr;
         simulationSeconds_ = 0.0;
         level_ = {};
@@ -196,17 +198,48 @@ namespace Eugenix
             editedEntities_.push_back(index);
     }
 
+    void LevelScene::SetConnection(std::size_t index,
+                                   std::string_view target,
+                                   std::string_view input,
+                                   float delaySeconds)
+    {
+        if (!std::isfinite(delaySeconds) || delaySeconds < 0.0f)
+            throw std::runtime_error("Delay must be finite and nonnegative");
+        auto& connection = level_.inspection.connections.at(index);
+        const auto entity = level_.targets.find(std::string(target));
+        if (entity == level_.targets.end())
+            throw std::runtime_error("Entity does not accept I/O inputs: " + std::string(target));
+        const auto command = FindLevelInput(entity->second.kind, input);
+        if (!command)
+            throw std::runtime_error("Unsupported input for " + std::string(target) + ": " +
+                                     std::string(input));
+        if (connection.target == entity->second.entityIndex && connection.input == input &&
+            connection.delaySeconds == delaySeconds)
+            return;
+
+        const auto& origin = level_.connectionOrigins.at(index);
+        auto& output = EntityOutputs(level_, connection.source).at(origin.outputIndex);
+        // Поставленные в очередь команды уже содержат прежние цель и время.
+        connection.input.assign(input);
+        connection.target = entity->second.entityIndex;
+        connection.delaySeconds = delaySeconds;
+        output = {entity->second, *command, delaySeconds};
+        if (std::ranges::find(editedConnections_, index) == editedConnections_.end())
+            editedConnections_.push_back(index);
+    }
+
     bool LevelScene::HasUnsavedChanges() const noexcept
     {
-        return !editedEntities_.empty();
+        return !editedEntities_.empty() || !editedConnections_.empty();
     }
 
     void LevelScene::SaveLevel()
     {
-        if (editedEntities_.empty())
+        if (!HasUnsavedChanges())
             return;
-        SaveLevelEntityTransforms(path_, files_, level_.inspection, editedEntities_);
+        SaveLevelEdits(path_, files_, level_, editedEntities_, editedConnections_);
         editedEntities_.clear();
+        editedConnections_.clear();
     }
 
     void LevelScene::CheckTriggers(const std::array<float, 3>& position,

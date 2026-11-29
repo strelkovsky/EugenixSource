@@ -11,7 +11,7 @@ namespace Eugenix
 {
     namespace
     {
-        class GameModule final : public IGameModule, public ILevelEditing
+        class GameModule final : public IGameModule, public ILevelIoEditing
         {
         public:
             void Configure(const GameLaunchOptions& options) override
@@ -114,10 +114,21 @@ namespace Eugenix
                     throw std::runtime_error("Saving requires a level file");
             }
 
-        private:
-            [[nodiscard]] ILevelEditing* Editor() const noexcept
+            void SetConnection(std::size_t index,
+                               std::string_view target,
+                               std::string_view input,
+                               float delaySeconds) override
             {
-                return dynamic_cast<ILevelEditing*>(scene_.get());
+                if (auto* level = Editor())
+                    level->SetConnection(index, target, input, delaySeconds);
+                else
+                    throw std::runtime_error("I/O editing requires a level file");
+            }
+
+        private:
+            [[nodiscard]] ILevelIoEditing* Editor() const noexcept
+            {
+                return dynamic_cast<ILevelIoEditing*>(scene_.get());
             }
 
             GameLaunchOptions options_;
@@ -136,16 +147,20 @@ namespace Eugenix
         const bool game = name && std::strcmp(name, GameModuleVersion) == 0;
         const bool inspection = name && std::strcmp(name, LevelInspectionVersion) == 0;
         const bool editing = name && std::strcmp(name, LevelEditingVersion) == 0;
+        const bool ioEditing = name && std::strcmp(name, LevelIoEditingVersion) == 0;
+        const bool supported = game || inspection || editing || ioEditing;
         if (returnCode)
-            *returnCode = static_cast<int>(
-                game || inspection || editing ? InterfaceResult::Ok : InterfaceResult::Unsupported);
-        if (!game && !inspection && !editing)
+            *returnCode =
+                static_cast<int>(supported ? InterfaceResult::Ok : InterfaceResult::Unsupported);
+        if (!supported)
             return nullptr;
         static GameModule module;
         if (game)
             return static_cast<IGameModule*>(&module);
         if (inspection)
             return static_cast<ILevelInspection*>(&module);
-        return static_cast<ILevelEditing*>(&module);
+        if (editing)
+            return static_cast<ILevelEditing*>(&module);
+        return static_cast<ILevelIoEditing*>(&module);
     }
 } // namespace Eugenix

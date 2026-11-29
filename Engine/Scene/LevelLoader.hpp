@@ -15,14 +15,6 @@ namespace Eugenix
         Relay
     };
 
-    enum class LevelInput : std::uint8_t
-    {
-        Open,
-        Close,
-        Toggle,
-        Trigger
-    };
-
     struct LevelTarget
     {
         LevelTargetKind kind;
@@ -35,6 +27,13 @@ namespace Eugenix
         LevelTarget target;
         LevelInput input;
         float delaySeconds = 0.0f;
+    };
+
+    struct LevelConnectionOrigin
+    {
+        std::size_t outputIndex;
+        bool isArray;
+        LevelOutput saved;
     };
 
     struct LevelDoor
@@ -91,11 +90,13 @@ namespace Eugenix
         std::optional<PlayerMovementSettings> player;
         std::vector<AxisAlignedBox> colliders;
         LevelInspection inspection;
+        std::vector<LevelConnectionOrigin> connectionOrigins;
         std::vector<LevelEntityPlacement> placements;
     };
 
     [[nodiscard]] std::optional<LevelInput> FindLevelInput(LevelTargetKind kind,
                                                            std::string_view input);
+    std::vector<LevelOutput>& EntityOutputs(LoadedLevel& level, std::size_t entityIndex);
 
     // Переопределение панорамы берётся из аргументов запуска и считается от рабочей папки.
     [[nodiscard]] LoadedLevel LoadLevel(const std::filesystem::path& path,
@@ -109,8 +110,9 @@ namespace Eugenix
                          Transform transform,
                          float doorFraction = 0.0f,
                          const AxisAlignedBox* playerBounds = nullptr);
-    void SaveLevelEntityTransforms(const std::filesystem::path& path,
-                                   const IFileSystem* files,
-                                   const LevelInspection& level,
-                                   std::span<const std::size_t> edited);
+    void SaveLevelEdits(const std::filesystem::path& path,
+                        const IFileSystem* files,
+                        LoadedLevel& level,
+                        std::span<const std::size_t> editedTransforms,
+                        std::span<const std::size_t> editedConnections);
 } // namespace Eugenix
