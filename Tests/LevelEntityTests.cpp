@@ -733,6 +733,105 @@ namespace
               "A conflicting edit on disk must keep the file and editor changes intact");
     }
 
+    void TestIoStructureEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        const auto path = CopyDoorDemo(demo, dir);
+        const auto readDocument = [&]
+        {
+            std::ifstream file(path);
+            return nlohmann::json::parse(file);
+        };
+        auto authored = readDocument();
+        authored["entities"][3]["onTrigger"]["notes"] = "original output";
+        std::ofstream(path) << authored;
+        const auto door = LoadLevel(path).doors.front();
+
+        SystemRegistry systems;
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(path));
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize(), "Could not start the I/O structure editing fixture");
+
+        const auto snapshot = scene.InspectLevel();
+        const auto relay =
+            std::ranges::find(snapshot.entities, "gate_relay", &InspectionEntity::name);
+        Check(relay != snapshot.entities.end(), "Demo relay is missing");
+        const auto source = static_cast<std::size_t>(relay - snapshot.entities.begin());
+        const auto findOutput = [&](std::string_view input)
+        {
+            const auto current = scene.InspectLevel();
+            const auto found = std::ranges::find_if(
+                current.connections,
+                [&](const auto& link) { return link.source == source && link.input == input; });
+            Check(found != current.connections.end(), "Expected a matching relay output");
+            return static_cast<std::size_t>(found - current.connections.begin());
+        };
+        scene.AddConnection(source, "lift_gate", "open", 1.25f);
+        Check(scene.HasUnsavedChanges() && readDocument() == authored,
+              "A new output must stay off disk until Save level");
+        scene.SaveLevel();
+        const auto multiple = readDocument()["entities"][3]["onTrigger"];
+        Check(multiple.is_array() && multiple.size() == 2 &&
+                  multiple[0] == authored["entities"][3]["onTrigger"] &&
+                  multiple[1]["input"] == "open" && multiple[1]["delaySeconds"] == 1.25,
+              "Adding an output must append it and preserve the existing object");
+
+        scene.RemoveConnection(findOutput("toggle"));
+        scene.SaveLevel();
+        const auto remaining = readDocument()["entities"][3]["onTrigger"];
+        Check(remaining.is_array() && remaining.size() == 1 && remaining[0] == multiple[1],
+              "Removing an output must delete its row and preserve the other output");
+        Check(scene.Reload(systems, renderer), "New output and deletion did not reload");
+
+        const auto pressButton = [&]
+        {
+            // Идём к кнопке справа от напольной плиты.
+            scene.Tick({.deltaSeconds = 0.4f, .camera = {.moveRight = 1}});
+            scene.Tick({.deltaSeconds = 0.9f, .camera = {.moveForward = 1}});
+            scene.Tick({.camera = {.usePressed = true}});
+            const auto ray = scene.GetDebugUseRay();
+            Check(ray && ray->result == DebugRayResult::Button, "Could not press the demo button");
+        };
+        const auto lift = [&]
+        { return scene.GetFrame({640, 480}).instances[door.firstInstance].transform.position[1]; };
+        pressButton();
+        scene.Tick({.deltaSeconds = 1.24f});
+        Check(lift() == door.closedPosition[1], "Deleted toggle fired at the original 0.5 s delay");
+        scene.Tick({.deltaSeconds = 0.02f});
+        Check(lift() > door.closedPosition[1], "New output did not fire after its 1.25 s delay");
+
+        scene.RemoveConnection(findOutput("open"));
+        scene.SaveLevel();
+        Check(!readDocument()["entities"][3].contains("onTrigger") &&
+                  scene.Reload(systems, renderer),
+              "Removing the last output must produce a reloadable relay with no event field");
+        pressButton();
+        scene.Tick({.deltaSeconds = 3.0f});
+        Check(lift() == door.closedPosition[1], "The relay with no outputs still opened the gate");
+
+        scene.AddConnection(source, "lift_gate", "toggle", 0.75f);
+        scene.SaveLevel();
+        const auto restored = readDocument()["entities"][3]["onTrigger"];
+        Check(restored.is_object() && restored["input"] == "toggle" &&
+                  restored["delaySeconds"] == 0.75,
+              "Adding the first output must recreate the event as an object");
+
+        scene.RemoveConnection(findOutput("toggle"));
+        auto external = readDocument();
+        external["entities"][3]["onTrigger"]["delaySeconds"] = 3.0;
+        std::ofstream(path) << external;
+        bool conflict = false;
+        try
+        {
+            scene.SaveLevel();
+        }
+        catch (const std::runtime_error&)
+        {
+            conflict = true;
+        }
+        Check(conflict && scene.HasUnsavedChanges() && readDocument() == external,
+              "Deleting a changed row must preserve the file and pending editor changes");
+    }
+
     void TestTransformEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
     {
         const auto path = CopyDoorDemo(demo, dir);
@@ -845,6 +944,7 @@ int main(int argc, char** argv)
         TestDoorDemoResources(argv[1], directory / "resource-reload");
         TestTransformEditing(argv[1], directory / "transform-edit");
         TestIoEditing(argv[1], directory / "io-edit");
+        TestIoStructureEditing(argv[1], directory / "io-structure-edit");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",

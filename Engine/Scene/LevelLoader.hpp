@@ -27,13 +27,14 @@ namespace Eugenix
         LevelTarget target;
         LevelInput input;
         float delaySeconds = 0.0f;
+        // Позиция в сохранённом событии. У новой связи позиции ещё нет.
+        std::optional<std::size_t> savedIndex;
     };
 
-    struct LevelConnectionOrigin
+    struct LevelOutputHistory
     {
-        std::size_t outputIndex;
-        bool isArray;
-        LevelOutput saved;
+        std::vector<LevelOutput> saved;
+        bool isArray = false;
     };
 
     struct LevelDoor
@@ -72,6 +73,7 @@ namespace Eugenix
         std::size_t instanceCount = 0;
         Transform reference;
         std::optional<AxisAlignedBox> referenceBounds;
+        LevelOutputHistory outputHistory;
     };
 
     struct LoadedLevel
@@ -89,14 +91,15 @@ namespace Eugenix
         std::unordered_map<std::string, LevelTarget> targets;
         std::optional<PlayerMovementSettings> player;
         std::vector<AxisAlignedBox> colliders;
-        LevelInspection inspection;
-        std::vector<LevelConnectionOrigin> connectionOrigins;
+        std::vector<InspectionEntity> entities;
         std::vector<LevelEntityPlacement> placements;
     };
 
     [[nodiscard]] std::optional<LevelInput> FindLevelInput(LevelTargetKind kind,
                                                            std::string_view input);
     std::vector<LevelOutput>& EntityOutputs(LoadedLevel& level, std::size_t entityIndex);
+    const std::vector<LevelOutput>& EntityOutputs(const LoadedLevel& level,
+                                                  std::size_t entityIndex);
 
     // Переопределение панорамы берётся из аргументов запуска и считается от рабочей папки.
     [[nodiscard]] LoadedLevel LoadLevel(const std::filesystem::path& path,
@@ -114,5 +117,5 @@ namespace Eugenix
                         const IFileSystem* files,
                         LoadedLevel& level,
                         std::span<const std::size_t> editedTransforms,
-                        std::span<const std::size_t> editedConnections);
+                        std::span<const std::size_t> editedIoSources);
 } // namespace Eugenix

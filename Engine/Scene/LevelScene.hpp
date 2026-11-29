@@ -5,7 +5,7 @@
 
 namespace Eugenix
 {
-    class LevelScene final : public IScene, public ILevelIoEditing
+    class LevelScene final : public IScene, public ILevelIoStructureEditing
     {
     public:
         explicit LevelScene(std::filesystem::path path,
@@ -28,6 +28,11 @@ namespace Eugenix
                            std::string_view target,
                            std::string_view input,
                            float delaySeconds) override;
+        void AddConnection(std::size_t source,
+                           std::string_view target,
+                           std::string_view input,
+                           float delaySeconds) override;
+        void RemoveConnection(std::size_t index) override;
         [[nodiscard]] bool HasUnsavedChanges() const noexcept override;
         void SaveLevel() override;
         // Команда по имени поступает в очередь ближайшего тика.
@@ -55,6 +60,10 @@ namespace Eugenix
         void EmitOutputs(std::span<const LevelOutput> outputs, double at);
         void DispatchInputs(double until);
         void UpdateDoor(std::size_t index, double until);
+        [[nodiscard]] std::pair<std::size_t, std::size_t> LocateConnection(std::size_t index) const;
+        [[nodiscard]] LevelOutput
+        MakeOutput(std::string_view target, std::string_view input, float delaySeconds) const;
+        void MarkIoEdited(std::size_t source);
 
         std::filesystem::path path_;
         std::filesystem::path environmentOverride_;
@@ -62,7 +71,7 @@ namespace Eugenix
         const IFileSystem* files_ = nullptr;
         LoadedLevel level_;
         std::vector<std::size_t> editedEntities_;
-        std::vector<std::size_t> editedConnections_;
+        std::vector<std::size_t> editedIoSources_;
         SceneCameraController camera_;
         std::vector<DoorState> doors_;
         std::vector<AxisAlignedBox> colliders_;

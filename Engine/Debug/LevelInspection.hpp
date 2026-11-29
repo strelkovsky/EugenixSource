@@ -8,6 +8,7 @@ namespace Eugenix
     inline constexpr char LevelInspectionVersion[] = "EugenixLevelInspection001";
     inline constexpr char LevelEditingVersion[] = "EugenixLevelEditing001";
     inline constexpr char LevelIoEditingVersion[] = "EugenixLevelEditing002";
+    inline constexpr char LevelIoStructureEditingVersion[] = "EugenixLevelEditing003";
 
     enum class InspectionEntityKind
     {
@@ -41,6 +42,21 @@ namespace Eugenix
         if (kind == InspectionEntityKind::Relay)
             return relay;
         return {};
+    }
+
+    inline const char* LevelOutputEvent(InspectionEntityKind kind)
+    {
+        switch (kind)
+        {
+        case InspectionEntityKind::Trigger:
+            return "onEnter";
+        case InspectionEntityKind::Button:
+            return "onUse";
+        case InspectionEntityKind::Relay:
+            return "onTrigger";
+        default:
+            return nullptr;
+        }
     }
 
     struct InspectionEntity
@@ -92,5 +108,16 @@ namespace Eugenix
                                    std::string_view target,
                                    std::string_view input,
                                    float delaySeconds) = 0;
+    };
+
+    class ILevelIoStructureEditing : public ILevelIoEditing
+    {
+    public:
+        // Индексы источника и связи берутся из текущего снимка инспектора.
+        virtual void AddConnection(std::size_t source,
+                                   std::string_view target,
+                                   std::string_view input,
+                                   float delaySeconds) = 0;
+        virtual void RemoveConnection(std::size_t index) = 0;
     };
 } // namespace Eugenix

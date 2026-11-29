@@ -96,7 +96,7 @@ namespace Eugenix
                                                        float doorFraction,
                                                        const AxisAlignedBox* playerBounds)
     {
-        auto& entity = level.inspection.entities.at(index);
+        auto& entity = level.entities.at(index);
         const auto& placement = level.placements.at(index);
         if (!entity.transform)
             throw std::runtime_error("Entity has no transform");

@@ -68,8 +68,8 @@ namespace Eugenix
     {
         files_ = systems.TryGet<IFileSystem>();
         level_ = LoadLevel(path_, environmentOverride_, files_);
-        editedEntities_.reserve(level_.inspection.entities.size());
-        editedConnections_.reserve(level_.inspection.connections.size());
+        editedEntities_.reserve(level_.entities.size());
+        editedIoSources_.reserve(level_.entities.size());
         camera_.Reset(level_.camera);
         doors_.assign(level_.doors.size(), {});
         previousTriggerPosition_.reset();
@@ -108,7 +108,7 @@ namespace Eugenix
         lastUseRay_.reset();
         pendingInputs_.clear();
         editedEntities_.clear();
-        editedConnections_.clear();
+        editedIoSources_.clear();
         files_ = nullptr;
         simulationSeconds_ = 0.0;
         level_ = {};
@@ -157,7 +157,19 @@ namespace Eugenix
 
     LevelInspection LevelScene::InspectLevel() const
     {
-        auto result = level_.inspection;
+        LevelInspection result{.entities = level_.entities};
+        for (std::size_t source = 0; source < level_.entities.size(); ++source)
+        {
+            const auto* event = LevelOutputEvent(level_.entities[source].kind);
+            if (!event)
+                continue;
+            for (const auto& output : EntityOutputs(level_, source))
+                result.connections.push_back({source,
+                                              output.target.entityIndex,
+                                              event,
+                                              LevelInputName(output.input),
+                                              output.delaySeconds});
+        }
         // Дверь может сдвинуться после загрузки, поэтому читаем её текущее положение.
         for (const auto& door : level_.doors)
             result.entities[door.entityIndex].transform =
@@ -167,14 +179,14 @@ namespace Eugenix
 
     std::optional<Transform> LevelScene::GetEditableTransform(std::string_view name) const
     {
-        const auto& entities = level_.inspection.entities;
+        const auto& entities = level_.entities;
         const auto entity = std::ranges::find(entities, name, &InspectionEntity::name);
         return entity == entities.end() ? std::nullopt : entity->transform;
     }
 
     void LevelScene::SetEntityTransform(std::string_view name, Transform transform)
     {
-        const auto& entities = level_.inspection.entities;
+        const auto& entities = level_.entities;
         const auto entity = std::ranges::find(entities, name, &InspectionEntity::name);
         if (entity == entities.end() || !entity->transform)
             throw std::runtime_error("Entity has no editable transform");
@@ -198,14 +210,26 @@ namespace Eugenix
             editedEntities_.push_back(index);
     }
 
-    void LevelScene::SetConnection(std::size_t index,
-                                   std::string_view target,
-                                   std::string_view input,
-                                   float delaySeconds)
+    std::pair<std::size_t, std::size_t> LevelScene::LocateConnection(std::size_t index) const
+    {
+        for (std::size_t source = 0; source < level_.entities.size(); ++source)
+        {
+            if (!LevelOutputEvent(level_.entities[source].kind))
+                continue;
+            const auto count = EntityOutputs(level_, source).size();
+            if (index < count)
+                return {source, index};
+            index -= count;
+        }
+        throw std::out_of_range("I/O connection index is out of range");
+    }
+
+    LevelOutput LevelScene::MakeOutput(std::string_view target,
+                                       std::string_view input,
+                                       float delaySeconds) const
     {
         if (!std::isfinite(delaySeconds) || delaySeconds < 0.0f)
             throw std::runtime_error("Delay must be finite and nonnegative");
-        auto& connection = level_.inspection.connections.at(index);
         const auto entity = level_.targets.find(std::string(target));
         if (entity == level_.targets.end())
             throw std::runtime_error("Entity does not accept I/O inputs: " + std::string(target));
@@ -213,33 +237,64 @@ namespace Eugenix
         if (!command)
             throw std::runtime_error("Unsupported input for " + std::string(target) + ": " +
                                      std::string(input));
-        if (connection.target == entity->second.entityIndex && connection.input == input &&
-            connection.delaySeconds == delaySeconds)
+        return {entity->second, *command, delaySeconds, std::nullopt};
+    }
+
+    void LevelScene::MarkIoEdited(std::size_t source)
+    {
+        if (std::ranges::find(editedIoSources_, source) == editedIoSources_.end())
+            editedIoSources_.push_back(source);
+    }
+
+    void LevelScene::SetConnection(std::size_t index,
+                                   std::string_view target,
+                                   std::string_view input,
+                                   float delaySeconds)
+    {
+        auto replacement = MakeOutput(target, input, delaySeconds);
+        const auto [source, slot] = LocateConnection(index);
+        auto& output = EntityOutputs(level_, source)[slot];
+        if (output.target.entityIndex == replacement.target.entityIndex &&
+            output.input == replacement.input && output.delaySeconds == replacement.delaySeconds)
             return;
 
-        const auto& origin = level_.connectionOrigins.at(index);
-        auto& output = EntityOutputs(level_, connection.source).at(origin.outputIndex);
         // Поставленные в очередь команды уже содержат прежние цель и время.
-        connection.input.assign(input);
-        connection.target = entity->second.entityIndex;
-        connection.delaySeconds = delaySeconds;
-        output = {entity->second, *command, delaySeconds};
-        if (std::ranges::find(editedConnections_, index) == editedConnections_.end())
-            editedConnections_.push_back(index);
+        replacement.savedIndex = output.savedIndex;
+        output = replacement;
+        MarkIoEdited(source);
+    }
+
+    void LevelScene::AddConnection(std::size_t source,
+                                   std::string_view target,
+                                   std::string_view input,
+                                   float delaySeconds)
+    {
+        if (!LevelOutputEvent(level_.entities.at(source).kind))
+            throw std::runtime_error("Entity has no I/O output event");
+        EntityOutputs(level_, source).push_back(MakeOutput(target, input, delaySeconds));
+        MarkIoEdited(source);
+    }
+
+    void LevelScene::RemoveConnection(std::size_t index)
+    {
+        const auto [source, slot] = LocateConnection(index);
+        auto& outputs = EntityOutputs(level_, source);
+        outputs.erase(outputs.begin() + static_cast<std::ptrdiff_t>(slot));
+        MarkIoEdited(source);
     }
 
     bool LevelScene::HasUnsavedChanges() const noexcept
     {
-        return !editedEntities_.empty() || !editedConnections_.empty();
+        return !editedEntities_.empty() || !editedIoSources_.empty();
     }
 
     void LevelScene::SaveLevel()
     {
         if (!HasUnsavedChanges())
             return;
-        SaveLevelEdits(path_, files_, level_, editedEntities_, editedConnections_);
+        SaveLevelEdits(path_, files_, level_, editedEntities_, editedIoSources_);
         editedEntities_.clear();
-        editedConnections_.clear();
+        editedIoSources_.clear();
     }
 
     void LevelScene::CheckTriggers(const std::array<float, 3>& position,

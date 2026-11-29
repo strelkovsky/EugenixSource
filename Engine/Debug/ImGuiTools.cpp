@@ -44,7 +44,7 @@ namespace Eugenix
 
     ImGuiTools::ImGuiTools(const ILevelInspection* level,
                            ILevelEditing* editor,
-                           ILevelIoEditing* ioEditor) noexcept
+                           ILevelIoStructureEditing* ioEditor) noexcept
         : level_(level), editor_(editor), ioEditor_(ioEditor)
     {
     }
@@ -224,7 +224,8 @@ namespace Eugenix
 
     void ImGuiTools::DrawLinks(const LevelInspection& level, std::size_t entity, bool outgoing)
     {
-        const bool editable = outgoing && ioEditor_;
+        const bool editable =
+            outgoing && ioEditor_ && LevelOutputEvent(level.entities[entity].kind);
         ImGui::SeparatorText(outgoing ? "Outputs" : "Inputs");
         if (!ImGui::BeginTable(outgoing ? "outputs" : "inputs",
                                editable ? 5 : 4,
@@ -261,24 +262,55 @@ namespace Eugenix
                 ImGui::TableNextColumn();
                 if (ImGui::SmallButton("Edit"))
                     ImGui::OpenPopup("io-link");
-                DrawLinkEditor(level, i);
+                DrawLinkEditor(level, entity, i);
             }
             ImGui::PopID();
         }
         ImGui::EndTable();
         if (!any)
             ImGui::TextDisabled("None");
+        if (editable)
+        {
+            auto target = std::ranges::find_if(level.entities,
+                                               [&](const auto& candidate)
+                                               {
+                                                   return &candidate != &level.entities[entity] &&
+                                                          !LevelInputs(candidate.kind).empty();
+                                               });
+            if (target == level.entities.end() && !LevelInputs(level.entities[entity].kind).empty())
+                target = level.entities.begin() + static_cast<std::ptrdiff_t>(entity);
+            ImGui::BeginDisabled(target == level.entities.end());
+            if (ImGui::SmallButton("Add output"))
+            {
+                newLink_ = {static_cast<std::size_t>(target - level.entities.begin()),
+                            LevelInputName(LevelInputs(target->kind).front())};
+                ImGui::OpenPopup("add-io-link");
+            }
+            ImGui::EndDisabled();
+            DrawLinkEditor(level, entity, std::nullopt);
+        }
     }
 
-    void ImGuiTools::DrawLinkEditor(const LevelInspection& level, std::size_t index)
+    void ImGuiTools::DrawLinkEditor(const LevelInspection& level,
+                                    std::size_t source,
+                                    std::optional<std::size_t> index)
     {
-        if (!ImGui::BeginPopup("io-link"))
+        if (!ImGui::BeginPopup(index ? "io-link" : "add-io-link"))
             return;
 
-        const auto& edge = level.connections[index];
-        auto target = edge.target;
-        std::string_view input = edge.input;
-        float delay = edge.delaySeconds;
+        auto draft = newLink_;
+        if (index)
+        {
+            const auto& edge = level.connections[*index];
+            draft = {edge.target, edge.input, edge.delaySeconds};
+        }
+        auto& [target, input, delay] = draft;
+        if (target >= level.entities.size() || LevelInputs(level.entities[target].kind).empty())
+        {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            return;
+        }
         bool changed = false;
 
         ImGui::SetNextItemWidth(200.0f);
@@ -333,21 +365,41 @@ namespace Eugenix
                              "%.3f",
                              ImGuiSliderFlags_AlwaysClamp))
             changed = true;
-        if (changed)
+        bool add = false;
+        bool remove = false;
+        if (index)
         {
-            try
-            {
-                ioEditor_->SetConnection(index, level.entities[target].name, input, delay);
-                editorStatus_.clear();
-            }
-            catch (const std::exception& error)
-            {
-                editorStatus_ = error.what();
-                Log(LogLevel::Error, "Editor", editorStatus_);
-            }
+            if (ImGui::Button("Done"))
+                ImGui::CloseCurrentPopup();
+            ImGui::SameLine();
+            remove = ImGui::Button("Remove");
         }
-        if (ImGui::Button("Done"))
-            ImGui::CloseCurrentPopup();
+        else
+        {
+            add = ImGui::Button("Add");
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel"))
+                ImGui::CloseCurrentPopup();
+            newLink_ = draft;
+        }
+        try
+        {
+            if (add)
+                ioEditor_->AddConnection(source, level.entities[target].name, input, delay);
+            else if (remove)
+                ioEditor_->RemoveConnection(*index);
+            else if (index && changed)
+                ioEditor_->SetConnection(*index, level.entities[target].name, input, delay);
+            if (add || remove || (index && changed))
+                editorStatus_.clear();
+            if (add || remove)
+                ImGui::CloseCurrentPopup();
+        }
+        catch (const std::exception& error)
+        {
+            editorStatus_ = error.what();
+            Log(LogLevel::Error, "Editor", editorStatus_);
+        }
         ImGui::EndPopup();
     }
 

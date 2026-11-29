@@ -1,7 +1,9 @@
 #pragma once
 #include "Core/ISystem.hpp"
 #include <array>
+#include <optional>
 #include <string>
+#include <string_view>
 
 union SDL_Event;
 struct ImDrawData;
@@ -12,7 +14,7 @@ namespace Eugenix
     class DebugConsole;
     class ILevelInspection;
     class ILevelEditing;
-    class ILevelIoEditing;
+    class ILevelIoStructureEditing;
     class SDLPlatform;
     struct InspectionEntity;
     struct LevelInspection;
@@ -22,7 +24,7 @@ namespace Eugenix
     public:
         explicit ImGuiTools(const ILevelInspection* level = nullptr,
                             ILevelEditing* editor = nullptr,
-                            ILevelIoEditing* ioEditor = nullptr) noexcept;
+                            ILevelIoStructureEditing* ioEditor = nullptr) noexcept;
         bool Initialize(SystemRegistry& systems) override;
         void Shutdown() noexcept override;
 
@@ -31,17 +33,26 @@ namespace Eugenix
         void SetInspectorOpen(bool open) noexcept;
 
     private:
+        struct LinkDraft
+        {
+            std::size_t target = 0;
+            std::string_view input;
+            float delay = 0.0f;
+        };
+
         void ProcessEvent(const SDL_Event& event);
         void DrawInspector();
         void DrawTransform(const InspectionEntity& entity);
         void DrawLinks(const LevelInspection& level, std::size_t entity, bool outgoing);
-        void DrawLinkEditor(const LevelInspection& level, std::size_t index);
+        void DrawLinkEditor(const LevelInspection& level,
+                            std::size_t source,
+                            std::optional<std::size_t> index);
         void DrawSaveLevel();
         void DrawConsole();
 
         const ILevelInspection* level_;
         ILevelEditing* editor_;
-        ILevelIoEditing* ioEditor_;
+        ILevelIoStructureEditing* ioEditor_;
         SDLPlatform* platform_ = nullptr;
         DebugConsole* console_ = nullptr;
         ImGuiContext* context_ = nullptr;
@@ -50,6 +61,7 @@ namespace Eugenix
         bool consumeNextInput_ = false;
         std::string selected_;
         std::string editorStatus_;
+        LinkDraft newLink_;
         std::array<char, 129> command_{};
     };
 } // namespace Eugenix

@@ -252,10 +252,8 @@ namespace Eugenix
             return player;
         }
 
-        std::vector<LevelOutput> ReadOutputs(const Json& value,
-                                             const std::string& label,
-                                             std::size_t source,
-                                             LoadedLevel& level)
+        std::vector<LevelOutput>
+        ReadOutputs(const Json& value, const std::string& label, const LoadedLevel& level)
         {
             const auto read = [&](const Json& object, const std::string& field, std::size_t index)
             {
@@ -277,11 +275,7 @@ namespace Eugenix
                     if (delay < 0.0f)
                         throw std::runtime_error(field + ".delaySeconds must be nonnegative");
                 }
-                level.inspection.connections.push_back(
-                    {source, target->second.entityIndex, label, inputName, delay});
-                const LevelOutput output{target->second, *input, delay};
-                level.connectionOrigins.push_back({index, value.is_array(), output});
-                return output;
+                return LevelOutput{target->second, *input, delay, index};
             };
 
             if (!value.is_array())
@@ -316,11 +310,11 @@ namespace Eugenix
                     if (type == "spawn")
                     {
                         auto spawn = ReadCameraPose(object);
-                        level.inspection.entities.push_back({name,
-                                                             InspectionEntityKind::Spawn,
-                                                             Transform{.position = *spawn.position,
-                                                                       .yaw = spawn.yaw,
-                                                                       .pitch = spawn.pitch}});
+                        level.entities.push_back({name,
+                                                  InspectionEntityKind::Spawn,
+                                                  Transform{.position = *spawn.position,
+                                                            .yaw = spawn.yaw,
+                                                            .pitch = spawn.pitch}});
                         spawns.emplace(name, std::move(spawn));
                     }
                     else if (type == "door")
@@ -357,8 +351,7 @@ namespace Eugenix
                                                collider,
                                                entityIndex,
                                                offset});
-                        level.inspection.entities.push_back(
-                            {name, InspectionEntityKind::Door, transform});
+                        level.entities.push_back({name, InspectionEntityKind::Door, transform});
                     }
                     else if (type == "trigger" || type == "button")
                     {
@@ -366,8 +359,7 @@ namespace Eugenix
                         const auto bounds = ReadBox(object, center);
                         const auto kind = type == "button" ? InspectionEntityKind::Button
                                                            : InspectionEntityKind::Trigger;
-                        level.inspection.entities.push_back(
-                            {name, kind, Transform{.position = center}});
+                        level.entities.push_back({name, kind, Transform{.position = center}});
                         placement.referenceBounds = bounds;
                         if (type == "button")
                         {
@@ -380,7 +372,7 @@ namespace Eugenix
                             level.triggers.push_back({bounds});
                         }
                         if (const auto model = object.find("model"); model != object.end())
-                            models.Place(*model, &*level.inspection.entities.back().transform);
+                            models.Place(*model, &*level.entities.back().transform);
                     }
                     else if (type == "relay")
                     {
@@ -388,14 +380,13 @@ namespace Eugenix
                             name,
                             LevelTarget{LevelTargetKind::Relay, level.relays.size(), entityIndex});
                         level.relays.emplace_back();
-                        level.inspection.entities.push_back(
-                            {name, InspectionEntityKind::Relay, {}});
+                        level.entities.push_back({name, InspectionEntityKind::Relay, {}});
                     }
                     else
                         throw std::runtime_error("Unknown entity type: " + type);
 
                     placement.instanceCount = level.instances.size() - placement.firstInstance;
-                    const auto& entity = level.inspection.entities.back();
+                    const auto& entity = level.entities.back();
                     if (entity.transform)
                         placement.reference = *entity.transform;
                     if (const auto edited = object.find("transform"); edited != object.end())
@@ -416,23 +407,20 @@ namespace Eugenix
                 });
 
             // К этому моменту известны все имена, включая цели, объявленные ниже отправителя.
-            std::size_t trigger = 0;
-            std::size_t button = 0;
-            std::size_t relay = 0;
             ReadArray(entities,
                       "entities",
                       [&](const Json& object, std::size_t entityIndex)
                       {
-                          const auto& type = object.at("type").get_ref<const std::string&>();
-                          if (type == "trigger")
-                              level.triggers[trigger++].onEnter =
-                                  ReadOutputs(object.at("onEnter"), "onEnter", entityIndex, level);
-                          else if (type == "button")
-                              level.buttons[button++].onUse =
-                                  ReadOutputs(object.at("onUse"), "onUse", entityIndex, level);
-                          else if (type == "relay")
-                              level.relays[relay++].onTrigger = ReadOutputs(
-                                  object.at("onTrigger"), "onTrigger", entityIndex, level);
+                          const auto* event = LevelOutputEvent(level.entities[entityIndex].kind);
+                          if (!event)
+                              return;
+                          const auto field = object.find(event);
+                          if (field == object.end())
+                              return;
+                          auto& outputs = EntityOutputs(level, entityIndex);
+                          outputs = ReadOutputs(*field, event, level);
+                          level.placements[entityIndex].outputHistory = {outputs,
+                                                                         field->is_array()};
                       });
             return spawns;
         }
@@ -448,20 +436,33 @@ namespace Eugenix
         return std::nullopt;
     }
 
+    namespace
+    {
+        auto& GetEntityOutputs(auto& level, std::size_t entityIndex)
+        {
+            const auto index = level.placements.at(entityIndex).objectIndex;
+            switch (level.entities.at(entityIndex).kind)
+            {
+            case InspectionEntityKind::Trigger:
+                return level.triggers.at(index).onEnter;
+            case InspectionEntityKind::Button:
+                return level.buttons.at(index).onUse;
+            case InspectionEntityKind::Relay:
+                return level.relays.at(index).onTrigger;
+            default:
+                throw std::logic_error("Entity has no outputs");
+            }
+        }
+    } // namespace
+
     std::vector<LevelOutput>& EntityOutputs(LoadedLevel& level, std::size_t entityIndex)
     {
-        const auto index = level.placements.at(entityIndex).objectIndex;
-        switch (level.inspection.entities.at(entityIndex).kind)
-        {
-        case InspectionEntityKind::Trigger:
-            return level.triggers.at(index).onEnter;
-        case InspectionEntityKind::Button:
-            return level.buttons.at(index).onUse;
-        case InspectionEntityKind::Relay:
-            return level.relays.at(index).onTrigger;
-        default:
-            throw std::logic_error("Entity has no outputs");
-        }
+        return GetEntityOutputs(level, entityIndex);
+    }
+
+    const std::vector<LevelOutput>& EntityOutputs(const LoadedLevel& level, std::size_t entityIndex)
+    {
+        return GetEntityOutputs(level, entityIndex);
     }
 
     LoadedLevel LoadLevel(const std::filesystem::path& path,
@@ -507,7 +508,7 @@ namespace Eugenix
             if (const auto& camera = document.at("camera"); camera.contains("spawn"))
             {
                 const auto& name = ReadString(camera.at("spawn"), "camera.spawn");
-                const auto& entities = level.inspection.entities;
+                const auto& entities = level.entities;
                 const auto spawn = std::ranges::find(entities, name, &InspectionEntity::name);
                 level.cameraSpawnEntity = static_cast<std::size_t>(spawn - entities.begin());
             }
@@ -544,7 +545,7 @@ namespace Eugenix
                         const IFileSystem* files,
                         LoadedLevel& level,
                         std::span<const std::size_t> editedTransforms,
-                        std::span<const std::size_t> editedConnections)
+                        std::span<const std::size_t> editedIoSources)
     {
         using OrderedJson = nlohmann::ordered_json;
         auto document = OrderedJson::parse(ReadWholeFile(path, files));
@@ -555,7 +556,7 @@ namespace Eugenix
         constexpr float degrees = 180.0f / std::numbers::pi_v<float>;
         const auto findEntity = [&](std::size_t index) -> OrderedJson&
         {
-            const auto& entity = level.inspection.entities[index];
+            const auto& entity = level.entities[index];
             OrderedJson* entry = nullptr;
             for (auto& candidate : entities)
             {
@@ -574,7 +575,7 @@ namespace Eugenix
         // Перечитываем файл, чтобы сохранить другие поля и правки в соседних сущностях.
         for (const auto index : editedTransforms)
         {
-            const auto& entity = level.inspection.entities[index];
+            const auto& entity = level.entities[index];
             auto& fields = findEntity(index)["transform"];
             if (fields.is_null())
                 fields = OrderedJson::object();
@@ -587,42 +588,108 @@ namespace Eugenix
             if (entity.kind != InspectionEntityKind::Spawn)
                 fields["scale"] = transform.scale;
         }
-        for (const auto index : editedConnections)
+        for (const auto index : editedIoSources)
         {
-            const auto& connection = level.inspection.connections[index];
-            const auto& origin = level.connectionOrigins[index];
-            auto& source = findEntity(connection.source);
-            const auto event = source.find(connection.output);
+            const auto& outputs = EntityOutputs(level, index);
+            auto& history = level.placements[index].outputHistory;
+            const auto& entity = level.entities[index];
+            const auto* name = LevelOutputEvent(entity.kind);
+            auto& source = findEntity(index);
+            const auto event = source.find(name);
+            const bool structural =
+                history.saved.size() != outputs.size() ||
+                std::ranges::any_of(outputs,
+                                    [](const LevelOutput& output) { return !output.savedIndex; });
             const auto changed = [&]
+            { return std::runtime_error("Output changed on disk: " + entity.name + "." + name); };
+            const auto matches = [&](const OrderedJson& object, const LevelOutput& expected)
             {
-                return std::runtime_error(
-                    "Output changed on disk: " + level.inspection.entities[connection.source].name +
-                    "." + connection.output + "[" + std::to_string(origin.outputIndex) + "]");
+                return object.is_object() &&
+                       object.value("target", std::string{}) ==
+                           level.entities[expected.target.entityIndex].name &&
+                       object.value("input", std::string{}) == LevelInputName(expected.input) &&
+                       object.value("delaySeconds", 0.0f) == expected.delaySeconds;
             };
-            if (event == source.end() || event->is_array() != origin.isArray ||
-                (origin.isArray && origin.outputIndex >= event->size()))
+            const auto slot = [&](std::size_t position) -> OrderedJson&
+            {
+                if (history.isArray && position >= event->size())
+                    throw changed();
+                return history.isArray ? (*event)[position] : *event;
+            };
+            const auto write = [&](OrderedJson& object, const LevelOutput& output)
+            {
+                // Цель могла быть переименована после загрузки уровня.
+                (void)findEntity(output.target.entityIndex);
+                object["target"] = level.entities[output.target.entityIndex].name;
+                object["input"] = LevelInputName(output.input);
+                object["delaySeconds"] = output.delaySeconds;
+            };
+            const auto hasChanges = [&](const LevelOutput& output)
+            {
+                if (!output.savedIndex)
+                    return true;
+                const auto& original = history.saved[*output.savedIndex];
+                return original.target.entityIndex != output.target.entityIndex ||
+                       original.input != output.input ||
+                       original.delaySeconds != output.delaySeconds;
+            };
+
+            if (!structural && std::ranges::none_of(outputs, hasChanges))
+                continue;
+            if (history.saved.empty() != (event == source.end()) ||
+                (event != source.end() && event->is_array() != history.isArray))
                 throw changed();
-            auto& output = origin.isArray ? event->at(origin.outputIndex) : *event;
-            const auto& originalTarget =
-                level.inspection.entities[origin.saved.target.entityIndex].name;
-            if (!output.is_object() || output.value("target", std::string{}) != originalTarget ||
-                output.value("input", std::string{}) != LevelInputName(origin.saved.input) ||
-                output.value("delaySeconds", 0.0f) != origin.saved.delaySeconds)
+            if (!structural)
+            {
+                // При точечной правке сохраняем остальные строки события с диска.
+                for (const auto& output : outputs)
+                {
+                    if (!hasChanges(output))
+                        continue;
+                    auto& object = slot(*output.savedIndex);
+                    if (!matches(object, history.saved[*output.savedIndex]))
+                        throw changed();
+                    write(object, output);
+                }
+                continue;
+            }
+
+            // При изменении состава проверяем позиции всех исходных строк, прежде чем их сдвигать.
+            if (history.isArray && event->size() != history.saved.size())
                 throw changed();
-            // Цель тоже могла быть переименована после загрузки уровня.
-            (void)findEntity(connection.target);
-            output["target"] = level.inspection.entities[connection.target].name;
-            output["input"] = connection.input;
-            output["delaySeconds"] = connection.delaySeconds;
+            for (std::size_t i = 0; i < history.saved.size(); ++i)
+                if (!matches(slot(i), history.saved[i]))
+                    throw changed();
+            if (outputs.empty())
+            {
+                source.erase(event);
+                continue;
+            }
+            OrderedJson rows = OrderedJson::array();
+            for (const auto& output : outputs)
+            {
+                auto object = output.savedIndex ? slot(*output.savedIndex) : OrderedJson::object();
+                if (hasChanges(output))
+                    write(object, output);
+                rows.push_back(std::move(object));
+            }
+            if (history.isArray || rows.size() > 1)
+                source[name] = std::move(rows);
+            else
+                source[name] = std::move(rows.front());
+            history.saved.reserve(outputs.size());
         }
         const auto output = document.dump(4) + '\n';
         WriteWholeFileAtomic(
             path, {reinterpret_cast<const std::uint8_t*>(output.data()), output.size()}, files);
-        for (const auto index : editedConnections)
+        for (const auto index : editedIoSources)
         {
-            auto& origin = level.connectionOrigins[index];
-            origin.saved = EntityOutputs(
-                level, level.inspection.connections[index].source)[origin.outputIndex];
+            auto& history = level.placements[index].outputHistory;
+            auto& outputs = EntityOutputs(level, index);
+            for (std::size_t i = 0; i < outputs.size(); ++i)
+                outputs[i].savedIndex = i;
+            history.saved.assign(outputs.begin(), outputs.end());
+            history.isArray = !outputs.empty() && (history.isArray || outputs.size() > 1);
         }
     }
 } // namespace Eugenix
