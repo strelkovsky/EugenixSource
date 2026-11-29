@@ -87,6 +87,7 @@ namespace Eugenix
         camera_.Reset(level_.camera);
         doors_.assign(level_.doors.size(), {});
         previousTriggerPosition_.reset();
+        touchingTriggers_.assign(level_.triggers.size(), false);
         collision_ = {};
         // Индексы первых коллайдеров совпадают с индексами кнопок. При равном попадании
         // кнопка на поверхности твёрдого объёма получает приоритет.
@@ -117,6 +118,7 @@ namespace Eugenix
         player_.reset();
         playerCollider_.reset();
         previousTriggerPosition_.reset();
+        touchingTriggers_.clear();
         lastUseRay_.reset();
         lastUseHit_.reset();
         pendingInputs_.clear();
@@ -208,18 +210,14 @@ namespace Eugenix
         if (entityDraft_)
             return entityDraft_->scene->InspectLevel();
         LevelInspection result{.entities = level_.entities};
-        for (std::size_t source = 0; source < level_.entities.size(); ++source)
-        {
-            const auto* event = EntityOutputEvent(level_, source);
-            if (!event)
-                continue;
-            for (const auto& output : EntityOutputs(level_, source))
-                result.connections.push_back({source,
-                                              output.target.entityIndex,
-                                              event,
-                                              std::string(output.input),
-                                              output.delaySeconds});
-        }
+        for (std::size_t source = 0; source < level_.placements.size(); ++source)
+            for (const auto& event : level_.placements[source].events)
+                for (const auto& output : event.outputs)
+                    result.connections.push_back({source,
+                                                  output.target.entityIndex,
+                                                  std::string(event.name),
+                                                  std::string(output.input),
+                                                  output.delaySeconds});
         // Дверь может сдвинуться после загрузки, поэтому читаем её текущее положение.
         for (const auto& door : level_.doors)
             result.entities[door.entityIndex].transform =
@@ -275,16 +273,18 @@ namespace Eugenix
             audio_->SetEmitterPosition(*emitter, transform.position);
     }
 
-    std::pair<std::size_t, std::size_t> LevelScene::LocateConnection(std::size_t index) const
+    std::pair<LevelEventAddress, std::size_t> LevelScene::LocateConnection(std::size_t index) const
     {
-        for (std::size_t source = 0; source < level_.entities.size(); ++source)
+        for (std::size_t source = 0; source < level_.placements.size(); ++source)
         {
-            if (!EntityOutputEvent(level_, source))
-                continue;
-            const auto count = EntityOutputs(level_, source).size();
-            if (index < count)
-                return {source, index};
-            index -= count;
+            const auto& events = level_.placements[source].events;
+            for (std::size_t event = 0; event < events.size(); ++event)
+            {
+                const auto count = events[event].outputs.size();
+                if (index < count)
+                    return {{source, event}, index};
+                index -= count;
+            }
         }
         throw std::out_of_range("I/O connection index is out of range");
     }
@@ -305,7 +305,7 @@ namespace Eugenix
         return {entity->second, *command, delaySeconds, std::nullopt};
     }
 
-    void LevelScene::MarkIoEdited(std::size_t source)
+    void LevelScene::MarkIoEdited(LevelEventAddress source)
     {
         if (std::ranges::find(editedIoSources_, source) == editedIoSources_.end())
             editedIoSources_.push_back(source);
@@ -319,7 +319,7 @@ namespace Eugenix
         auto& editor = EditingScene();
         auto replacement = editor.MakeOutput(target, input, delaySeconds);
         const auto [source, slot] = editor.LocateConnection(index);
-        auto& output = EntityOutputs(editor.level_, source)[slot];
+        auto& output = editor.level_.placements[source.entity].events[source.event].outputs[slot];
         if (output.target.entityIndex == replacement.target.entityIndex &&
             output.input == replacement.input && output.delaySeconds == replacement.delaySeconds)
             return;
@@ -337,13 +337,27 @@ namespace Eugenix
                                    std::string_view input,
                                    float delaySeconds)
     {
-        auto& editor = EditingScene();
-        if (!EntityOutputEvent(editor.level_, source))
+        const auto& events = EditingScene().level_.placements.at(source).events;
+        if (events.empty())
             throw std::runtime_error("Entity has no I/O output event");
+        AddOutputConnection(source, events.front().name, target, input, delaySeconds);
+    }
+
+    void LevelScene::AddOutputConnection(std::size_t source,
+                                         std::string_view name,
+                                         std::string_view target,
+                                         std::string_view input,
+                                         float delaySeconds)
+    {
+        auto& editor = EditingScene();
+        auto& events = editor.level_.placements.at(source).events;
+        const auto event = std::ranges::find(events, name, &LevelOutputEventData::name);
+        if (event == events.end())
+            throw std::runtime_error("Unsupported I/O event: " + std::string(name));
         const auto output = editor.MakeOutput(target, input, delaySeconds);
         auto before = PrepareEdit();
-        EntityOutputs(editor.level_, source).push_back(output);
-        editor.MarkIoEdited(source);
+        event->outputs.push_back(output);
+        editor.MarkIoEdited({source, static_cast<std::size_t>(event - events.begin())});
         CommitEdit(std::move(before));
     }
 
@@ -352,7 +366,7 @@ namespace Eugenix
         auto& editor = EditingScene();
         const auto [source, slot] = editor.LocateConnection(index);
         auto before = PrepareEdit();
-        auto& outputs = EntityOutputs(editor.level_, source);
+        auto& outputs = editor.level_.placements[source.entity].events[source.event].outputs;
         outputs.erase(outputs.begin() + static_cast<std::ptrdiff_t>(slot));
         editor.MarkIoEdited(source);
         CommitEdit(std::move(before));
@@ -411,13 +425,12 @@ namespace Eugenix
         state.authoredDocument =
             std::make_shared<const std::vector<std::uint8_t>>(SerializeLevel(document));
         state.transforms.reserve(editor.level_.entities.size());
-        state.outputs.resize(editor.level_.entities.size());
         for (std::size_t i = 0; i < editor.level_.entities.size(); ++i)
         {
             const auto& entity = editor.level_.entities[i];
             state.transforms.push_back(entity.transform);
-            if (EntityOutputEvent(editor.level_, i))
-                state.outputs[i] = EntityOutputs(editor.level_, i);
+            for (const auto& event : editor.level_.placements[i].events)
+                state.outputs.push_back(event.outputs);
         }
         return state;
     }
@@ -515,9 +528,10 @@ namespace Eugenix
         state.editedEntities.reserve(editor->level_.entities.size());
         state.editedIoSources.reserve(editor->level_.entities.size());
         editor->ApplyEditTransforms(state.transforms);
-        for (std::size_t i = 0; i < state.outputs.size(); ++i)
-            if (EntityOutputEvent(editor->level_, i))
-                EntityOutputs(editor->level_, i) = std::move(state.outputs[i]);
+        auto output = state.outputs.begin();
+        for (auto& placement : editor->level_.placements)
+            for (auto& event : placement.events)
+                event.outputs = std::move(*output++);
         editor->editedEntities_ = std::move(state.editedEntities);
         editor->editedIoSources_ = std::move(state.editedIoSources);
 
@@ -681,23 +695,35 @@ namespace Eugenix
                                    double elapsed)
     {
         const auto from = previousTriggerPosition_.value_or(initialPosition);
-        for (const auto& trigger : level_.triggers)
+        for (std::size_t i = 0; i < level_.triggers.size(); ++i)
         {
+            const auto& trigger = level_.triggers[i];
+            const bool wasTouching = touchingTriggers_[i];
+            const bool touching = Contains(trigger.bounds, position);
+            touchingTriggers_[i] = touching;
+            const auto& placement = level_.placements[trigger.entityIndex];
             // Проверяем весь отрезок движения, чтобы не пропустить узкую область между тиками.
-            if (previousTriggerPosition_ && Contains(trigger.bounds, from))
-                continue;
-            if (const auto entry = SegmentEntry(trigger.bounds, from, position))
+            const auto entry =
+                wasTouching ? std::nullopt : SegmentEntry(trigger.bounds, from, position);
+            if (entry)
             {
                 const double at = simulationSeconds_ + elapsed * *entry;
-                const auto& placement = level_.placements[trigger.entityIndex];
                 if (!placement.entityClass)
-                    EmitOutputs(trigger.onEnter, at);
+                    EmitOutputs(EntityOutputs(level_, trigger.entityIndex, "onEnter"), at);
                 else if (!placement.entityClass->touchInput.empty())
                     pendingInputs_.emplace(at,
                                            PendingInput{{LevelTargetKind::Registered,
                                                          placement.objectIndex,
                                                          trigger.entityIndex},
                                                         placement.entityClass->touchInput});
+            }
+            if (!touching && (wasTouching || entry))
+            {
+                // Обратная трассировка даёт границу выхода даже при сквозном проходе за тик.
+                const double exit =
+                    1.0 - SegmentEntry(trigger.bounds, position, from).value_or(1.0);
+                EmitOutputs(EntityOutputs(level_, trigger.entityIndex, EndTouchOutput),
+                            simulationSeconds_ + elapsed * exit);
             }
         }
         previousTriggerPosition_ = position;
@@ -722,7 +748,8 @@ namespace Eugenix
             if (hit->collider < level_.buttons.size())
             {
                 result = DebugRayResult::Button;
-                EmitOutputs(level_.buttons[hit->collider].onUse, at);
+                EmitOutputs(
+                    EntityOutputs(level_, level_.buttons[hit->collider].entityIndex, "onUse"), at);
             }
             else
                 result = DebugRayResult::Blocked;
@@ -773,7 +800,7 @@ namespace Eugenix
             const auto index = command.target.index;
             if (command.target.kind == LevelTargetKind::Relay)
             {
-                EmitOutputs(level_.relays[index].onTrigger, at);
+                EmitOutputs(EntityOutputs(level_, command.target.entityIndex, "onTrigger"), at);
                 continue;
             }
             if (command.target.kind == LevelTargetKind::Registered)
@@ -789,8 +816,11 @@ namespace Eugenix
                         continue;
                     pendingLevel_.emplace(action.nextLevel);
                 }
-                if (action.fireOutput && EntityOutputEvent(level_, command.target.entityIndex))
-                    EmitOutputs(EntityOutputs(level_, command.target.entityIndex), at);
+                if (action.fireOutput && placement.entityClass->output)
+                    EmitOutputs(EntityOutputs(level_,
+                                              command.target.entityIndex,
+                                              placement.entityClass->output),
+                                at);
                 if (action.audioCommand && audio_ && placement.audioEmitter)
                     audio_->Command(*placement.audioEmitter, *action.audioCommand);
                 continue;
@@ -799,11 +829,23 @@ namespace Eugenix
             // До команды дверь движется в прежнем направлении, после неё может развернуться.
             UpdateDoor(index, at);
             auto& state = doors_[index];
-            if (command.input == "toggle")
-                state.opening = !state.opening;
-            else
-                state.opening = command.input == "open";
+            const bool opening =
+                command.input == "toggle" ? !state.opening : command.input == "open";
+            if (opening != state.opening)
+                state.blockedClosing = false;
+            state.opening = opening;
         }
+    }
+
+    void LevelScene::SetDoorMotor(std::size_t index, bool playing)
+    {
+        auto& state = doors_[index];
+        if (state.motorPlaying == playing)
+            return;
+        state.motorPlaying = playing;
+        const auto emitter = level_.placements[level_.doors[index].entityIndex].audioEmitter;
+        if (audio_ && emitter)
+            audio_->Command(*emitter, playing ? AudioCommand::Play : AudioCommand::Stop);
     }
 
     void LevelScene::UpdateDoor(std::size_t index, double until)
@@ -839,15 +881,35 @@ namespace Eugenix
             if (playerCollider_ &&
                 (collision_.SweepBox(collider, displacement, CollisionLayer::Character) ||
                  collision_.SweepBox(next, {}, CollisionLayer::Character)))
+            {
+                SetDoorMotor(index, false);
+                // Посылаем выход при начале блокировки, как StartBlocked у двери в Source.
+                const bool wasBlockedClosing = std::exchange(state.blockedClosing, !state.opening);
+                if (state.blockedClosing && !wasBlockedClosing)
+                    EmitOutputs(EntityOutputs(level_, door.entityIndex, BlockedClosingOutput),
+                                until);
                 return;
+            }
             collision_.SetBounds(*state.collider, next);
         }
+        state.blockedClosing = false;
         state.progress = progress;
         // Все примитивы двери используют одно смещение и сохраняют свои матрицы glTF.
         for (std::size_t instance = door.firstInstance;
              instance < door.firstInstance + door.instanceCount;
              ++instance)
             level_.instances[instance].transform.position = position;
+
+        const bool arrived = progress == 0.0 || progress == 1.0;
+        const auto emitter = level_.placements[door.entityIndex].audioEmitter;
+        if (audio_ && emitter)
+            audio_->SetEmitterPosition(*emitter, position);
+        SetDoorMotor(index, !arrived);
+        if (arrived)
+            EmitOutputs(EntityOutputs(level_,
+                                      door.entityIndex,
+                                      state.opening ? FullyOpenOutput : FullyClosedOutput),
+                        until);
     }
 
     void LevelScene::Tick(const SceneTickInput& input)
@@ -875,6 +937,8 @@ namespace Eugenix
         DispatchInputs(until);
         for (std::size_t index = 0; index < doors_.size(); ++index)
             UpdateDoor(index, until);
+        // Нулевые задержки выходов движения исполняются в текущем тике.
+        DispatchInputs(until);
         simulationSeconds_ = until;
     }
 

@@ -158,6 +158,11 @@ namespace Eugenix
         entityClasses_ = classes;
     }
 
+    void ImGuiTools::SetOutputEditor(ILevelOutputEditing* editor) noexcept
+    {
+        outputEditor_ = editor;
+    }
+
     std::optional<DebugBox> ImGuiTools::GetSelectionBounds() const
     {
         return inspectorOpen_ && viewport_ && !selected_.empty()
@@ -597,8 +602,13 @@ namespace Eugenix
         const auto& source = level.entities[entity];
         const auto* definition =
             entityClasses_ ? entityClasses_->GetEntityClass(source.name) : nullptr;
-        const bool editable = outgoing && ioEditor_ &&
-                              (definition ? definition->output : LevelOutputEvent(source.kind));
+        const std::array<std::string_view, 1> registeredEvent{
+            definition && definition->output ? definition->output : ""};
+        auto events = LevelOutputEvents(source.kind);
+        if (definition)
+            events = definition->output ? std::span<const std::string_view>{registeredEvent}
+                                        : std::span<const std::string_view>{};
+        const bool editable = outgoing && ioEditor_ && !events.empty();
         ImGui::SeparatorText(outgoing ? "Outputs" : "Inputs");
         if (!ImGui::BeginTable(outgoing ? "outputs" : "inputs",
                                editable ? 5 : 4,
@@ -656,17 +666,20 @@ namespace Eugenix
             if (ImGui::SmallButton("Add output"))
             {
                 newLink_ = {static_cast<std::size_t>(target - level.entities.begin()),
-                            InputNames(*target).front()};
+                            InputNames(*target).front(),
+                            0.0f,
+                            events.front()};
                 ImGui::OpenPopup("add-io-link");
             }
             ImGui::EndDisabled();
-            DrawLinkEditor(level, entity, std::nullopt);
+            DrawLinkEditor(level, entity, std::nullopt, events);
         }
     }
 
     void ImGuiTools::DrawLinkEditor(const LevelInspection& level,
                                     std::size_t source,
-                                    std::optional<std::size_t> index)
+                                    std::optional<std::size_t> index,
+                                    std::span<const std::string_view> events)
     {
         if (!ImGui::BeginPopup(index ? "io-link" : "add-io-link"))
             return;
@@ -675,9 +688,9 @@ namespace Eugenix
         if (index)
         {
             const auto& edge = level.connections[*index];
-            draft = {edge.target, edge.input, edge.delaySeconds};
+            draft = {edge.target, edge.input, edge.delaySeconds, edge.output};
         }
-        auto& [target, input, delay] = draft;
+        auto& [target, input, delay, event] = draft;
         if (target >= level.entities.size() || InputNames(level.entities[target]).empty())
         {
             ImGui::CloseCurrentPopup();
@@ -685,6 +698,14 @@ namespace Eugenix
             return;
         }
         bool changed = false;
+
+        if (outputEditor_ && events.size() > 1 && ImGui::BeginCombo("Event", event.data()))
+        {
+            for (const auto name : events)
+                if (ImGui::Selectable(name.data(), event == name))
+                    event = name;
+            ImGui::EndCombo();
+        }
 
         ImGui::SetNextItemWidth(200.0f);
         if (ImGui::BeginCombo("Target", level.entities[target].name.c_str()))
@@ -758,7 +779,10 @@ namespace Eugenix
         }
         try
         {
-            if (add)
+            if (add && outputEditor_)
+                outputEditor_->AddOutputConnection(
+                    source, event, level.entities[target].name, input, delay);
+            else if (add)
                 ioEditor_->AddConnection(source, level.entities[target].name, input, delay);
             else if (remove)
                 ioEditor_->RemoveConnection(*index);

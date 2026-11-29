@@ -11,6 +11,7 @@ namespace Eugenix
                              public ILevelEditHistory,
                              public ILevelViewport,
                              public ILevelEntityClasses,
+                             public ILevelOutputEditing,
                              public ILevelTransition
     {
     public:
@@ -71,6 +72,11 @@ namespace Eugenix
                                  std::span<const std::string> properties) override;
         // Команда по имени поступает в очередь ближайшего тика.
         bool SendInput(std::string_view target, std::string_view input);
+        void AddOutputConnection(std::size_t source,
+                                 std::string_view event,
+                                 std::string_view target,
+                                 std::string_view input,
+                                 float delaySeconds) override;
 
     private:
         struct DoorState
@@ -78,6 +84,8 @@ namespace Eugenix
             double progress = 0.0;
             double updatedAt = 0.0;
             bool opening = false;
+            bool blockedClosing = false;
+            bool motorPlaying = false;
             std::optional<ColliderId> collider;
         };
 
@@ -107,7 +115,7 @@ namespace Eugenix
             std::vector<std::optional<Transform>> transforms;
             std::vector<std::vector<LevelOutput>> outputs;
             std::vector<std::size_t> editedEntities;
-            std::vector<std::size_t> editedIoSources;
+            std::vector<LevelEventAddress> editedIoSources;
         };
 
         void InitializeLevel(LoadedLevel level);
@@ -138,10 +146,12 @@ namespace Eugenix
         void EmitOutputs(std::span<const LevelOutput> outputs, double at);
         void DispatchInputs(double until);
         void UpdateDoor(std::size_t index, double until);
-        [[nodiscard]] std::pair<std::size_t, std::size_t> LocateConnection(std::size_t index) const;
+        void SetDoorMotor(std::size_t index, bool playing);
+        [[nodiscard]] std::pair<LevelEventAddress, std::size_t>
+        LocateConnection(std::size_t index) const;
         [[nodiscard]] LevelOutput
         MakeOutput(std::string_view target, std::string_view input, float delaySeconds) const;
-        void MarkIoEdited(std::size_t source);
+        void MarkIoEdited(LevelEventAddress source);
 
         std::filesystem::path path_;
         std::filesystem::path environmentOverride_;
@@ -154,7 +164,7 @@ namespace Eugenix
         Document savedDocument_;
         std::optional<EntityDraft> entityDraft_;
         std::vector<std::size_t> editedEntities_;
-        std::vector<std::size_t> editedIoSources_;
+        std::vector<LevelEventAddress> editedIoSources_;
         std::vector<EditState> undo_;
         std::vector<EditState> redo_;
         bool editGestureActive_ = false;
@@ -165,6 +175,7 @@ namespace Eugenix
         std::optional<CharacterMovement> player_;
         std::optional<ColliderId> playerCollider_;
         std::optional<std::array<float, 3>> previousTriggerPosition_;
+        std::vector<bool> touchingTriggers_;
         std::optional<DebugUseRay> lastUseRay_;
         std::optional<DebugBox> lastUseHit_;
         std::multimap<double, PendingInput> pendingInputs_;

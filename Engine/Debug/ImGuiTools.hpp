@@ -22,6 +22,7 @@ namespace Eugenix
     class ILevelEditHistory;
     class ILevelViewport;
     class ILevelEntityClasses;
+    class ILevelOutputEditing;
     struct EntityClass;
     class SDLPlatform;
     struct InspectionEntity;
@@ -46,6 +47,7 @@ namespace Eugenix
         void SetInspectorOpen(bool open) noexcept;
         void SetLevelViewport(const ILevelViewport* viewport) noexcept;
         void SetEntityClasses(ILevelEntityClasses* classes) noexcept;
+        void SetOutputEditor(ILevelOutputEditing* editor) noexcept;
 
     private:
         struct LinkDraft
@@ -53,6 +55,7 @@ namespace Eugenix
             std::size_t target = 0;
             std::string_view input;
             float delay = 0.0f;
+            std::string_view event;
         };
 
         void ProcessEvent(const SDL_Event& event);
@@ -70,7 +73,8 @@ namespace Eugenix
         void DrawLinks(const LevelInspection& level, std::size_t entity, bool outgoing);
         void DrawLinkEditor(const LevelInspection& level,
                             std::size_t source,
-                            std::optional<std::size_t> index);
+                            std::optional<std::size_t> index,
+                            std::span<const std::string_view> events = {});
         void DrawSaveLevel();
         void DrawHistoryControls();
         void TrackEditGesture() noexcept;
@@ -85,6 +89,7 @@ namespace Eugenix
         ILevelEditHistory* history_;
         const ILevelViewport* viewport_ = nullptr;
         ILevelEntityClasses* entityClasses_ = nullptr;
+        ILevelOutputEditing* outputEditor_ = nullptr;
         SDLPlatform* platform_ = nullptr;
         DebugConsole* console_ = nullptr;
         ImGuiContext* context_ = nullptr;

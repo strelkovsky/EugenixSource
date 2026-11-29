@@ -15,6 +15,7 @@ namespace Eugenix
     inline constexpr char LevelEditHistoryVersion[] = "EugenixLevelEditing007";
     inline constexpr char LevelViewportVersion[] = "EugenixLevelViewport001";
     inline constexpr char LevelEntityClassesVersion[] = "EugenixLevelEntityClasses001";
+    inline constexpr char LevelOutputEditingVersion[] = "EugenixLevelOutputEditing001";
     struct EntityClass;
 
     enum class InspectionEntityKind
@@ -52,18 +53,29 @@ namespace Eugenix
         return {};
     }
 
-    inline const char* LevelOutputEvent(InspectionEntityKind kind)
+    inline constexpr std::string_view EndTouchOutput = "OnEndTouch";
+    inline constexpr std::string_view FullyOpenOutput = "OnFullyOpen";
+    inline constexpr std::string_view FullyClosedOutput = "OnFullyClosed";
+    inline constexpr std::string_view BlockedClosingOutput = "OnBlockedClosing";
+
+    inline std::span<const std::string_view> LevelOutputEvents(InspectionEntityKind kind)
     {
+        static constexpr std::array trigger{std::string_view{"onEnter"}, EndTouchOutput};
+        static constexpr std::array button{std::string_view{"onUse"}};
+        static constexpr std::array relay{std::string_view{"onTrigger"}};
+        static constexpr std::array door{FullyOpenOutput, FullyClosedOutput, BlockedClosingOutput};
         switch (kind)
         {
         case InspectionEntityKind::Trigger:
-            return "onEnter";
+            return trigger;
         case InspectionEntityKind::Button:
-            return "onUse";
+            return button;
         case InspectionEntityKind::Relay:
-            return "onTrigger";
+            return relay;
+        case InspectionEntityKind::Door:
+            return door;
         default:
-            return nullptr;
+            return {};
         }
     }
 
@@ -144,6 +156,17 @@ namespace Eugenix
         [[nodiscard]] virtual bool NeedsEntityReload() const noexcept = 0;
         virtual void AddEntity(const LevelEntityCreation& creation) = 0;
         virtual void RemoveEntity(std::string_view name) = 0;
+    };
+
+    class ILevelOutputEditing
+    {
+    public:
+        virtual ~ILevelOutputEditing() = default;
+        virtual void AddOutputConnection(std::size_t source,
+                                         std::string_view event,
+                                         std::string_view target,
+                                         std::string_view input,
+                                         float delaySeconds) = 0;
     };
 
     class ILevelEntityRenaming : public ILevelEntityEditing

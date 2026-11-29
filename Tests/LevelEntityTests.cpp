@@ -40,9 +40,11 @@ namespace
               "Demo entities were not loaded");
         const auto& door = level.doors.front();
         const auto& trigger = level.triggers.front();
-        Check(trigger.onEnter.size() == 1 &&
-                  trigger.onEnter.front().target.kind == LevelTargetKind::Door &&
-                  trigger.onEnter.front().target.index == 0 && door.instanceCount > 1,
+        const auto enter = EntityOutputs(level, trigger.entityIndex, "onEnter");
+        const auto leave = EntityOutputs(level, trigger.entityIndex, EndTouchOutput);
+        Check(enter.size() == 1 && enter.front().target.kind == LevelTargetKind::Door &&
+                  enter.front().target.index == 0 && leave.size() == 1 &&
+                  leave.front().input == "close" && door.instanceCount > 1,
               "Trigger must target the multipart door");
 
         SystemRegistry systems;
@@ -72,15 +74,16 @@ namespace
             frame = Step(scene, input);
         Check(doorY() == door.closedPosition[1], "Door opened before reaching the plate");
 
-        // Один длинный тик пересекает триггер насквозь. Дверь движется только после входа.
-        input.deltaSeconds = 1.0f;
+        // Один тик пересекает плиту насквозь. Открытие и закрытие начинаются на её границах.
+        input.deltaSeconds = 0.5f;
         frame = Step(scene, input);
         const float entryTime = (z - trigger.bounds.maximum[2]) / level.player->speed;
-        const float progress = (1.5f - entryTime) / door.openSeconds;
+        const float exitTime = (z - trigger.bounds.minimum[2]) / level.player->speed;
+        const float progress = ((exitTime - entryTime) - (1.0f - exitTime)) / door.openSeconds;
         const float eased = progress * progress * (3.0f - 2.0f * progress);
         const float expected = std::lerp(door.closedPosition[1], door.openPosition[1], eased);
         Check(std::abs(doorY() - expected) < 1e-4f,
-              "Swept trigger did not start the door at the time of entry");
+              "Swept trigger did not open and close the door at the crossing times");
         for (std::size_t index = door.firstInstance;
              index < door.firstInstance + door.instanceCount;
              ++index)
@@ -91,10 +94,10 @@ namespace
         }
 
         input.deltaSeconds = 0.1f;
-        input.camera.moveForward = -1;
-        for (int i = 0; i < 16; ++i)
+        input.camera.moveForward = 0;
+        for (int i = 0; i < 5; ++i)
             frame = Step(scene, input);
-        Check(doorY() == door.openPosition[1], "Door must stay open after leaving the trigger");
+        Check(doorY() == door.closedPosition[1], "Door did not close after leaving the trigger");
     }
 
     std::array<float, 3> EyePosition(const SceneCamera& camera)
@@ -189,25 +192,28 @@ namespace
         Check(systems.Initialize(), "Door demo initialization failed");
         SceneTickInput input{.deltaSeconds = 0.05f};
         input.camera.moveForward = 1;
-        bool waited = false;
-        bool stepped = false;
-        for (int i = 0; i < 80; ++i)
+        for (int i = 0; i < 16; ++i)
+            scene.Tick(input);
+        Check(EyePosition(scene.GetFrame({640, 480}).camera)[1] > player.eyeHeight + 0.10f,
+              "Player did not step onto the plate");
+        input.camera.moveForward = 0;
+        for (int i = 0; i < 52; ++i)
+            scene.Tick(input);
+        Check(scene.GetFrame({640, 480}).instances[door.firstInstance].transform.position[1] ==
+                  door.openPosition[1],
+              "Gate did not open while the player stood on the plate");
+        input.camera.moveForward = 1;
+        for (int i = 0; i < 32; ++i)
         {
             const auto frame = Step(scene, input);
             const auto eye = EyePosition(frame.camera);
             const float lift =
                 frame.instances[door.firstInstance].transform.position[1] - door.closedPosition[1];
-            if (eye[1] > player.eyeHeight + 0.10f)
-                stepped = true;
-            if (lift < player.height - 0.01f)
-            {
+            if (lift < player.height - 0.01f &&
+                eye[2] > door.collider->minimum[2] - player.halfWidth)
                 Check(eye[2] >= stopZ - 0.003f, "Player crossed a doorway without clearance");
-                if (eye[2] < stopZ + 0.004f)
-                    waited = true;
-            }
             if (eye[2] < door.collider->minimum[2] - player.halfWidth)
             {
-                Check(waited && stepped, "Player must step onto the plate and wait for the gate");
                 Check(std::abs(eye[1] - player.eyeHeight) < 0.003f,
                       "Walking with the camera tilted must keep the player on the floor");
                 return;
@@ -219,11 +225,12 @@ namespace
     void TestDemoButton(const std::filesystem::path& path)
     {
         const auto level = LoadLevel(path);
-        Check(level.buttons.size() == 1 && level.relays.size() == 1,
+        Check(level.buttons.size() == 1 && level.targets.contains("gate_relay"),
               "Demo must have a button and relay");
         const auto& door = level.doors.front();
-        const auto& button = level.buttons.front().onUse;
-        const auto& relay = level.relays.front().onTrigger;
+        const auto button = EntityOutputs(level, level.buttons.front().entityIndex, "onUse");
+        const auto relay =
+            EntityOutputs(level, level.targets.at("gate_relay").entityIndex, "onTrigger");
         Check(button.size() == 1 && button.front().target.kind == LevelTargetKind::Relay &&
                   button.front().input == "trigger" && relay.size() == 1 &&
                   relay.front().target.kind == LevelTargetKind::Door &&
@@ -991,7 +998,7 @@ namespace
         const auto cleaned = scene.InspectLevel();
         Check(std::ranges::find(cleaned.entities, "editor_relay", &InspectionEntity::name) ==
                       cleaned.entities.end() &&
-                  cleaned.connections.size() == 2,
+                  cleaned.connections.size() == 3,
               "Deleting the relay must clean the inspector's incoming and outgoing links");
         scene.SaveLevel();
         const auto removed = readDocument();
@@ -1464,13 +1471,15 @@ namespace
         }
         std::shared_ptr<const AudioClip> LoadClip(const std::filesystem::path& path) const override
         {
-            Check(path.filename() == "test.wav", "Expected the registered WAV path");
+            Check(path.filename() == "test.wav" || path.filename() == "door_motor.wav",
+                  "Expected the registered WAV path");
             return std::make_shared<const AudioClip>(AudioClip{{0.5f}});
         }
         void ReplaceEmitters(std::vector<AudioEmitter> emitters,
                              AudioListener listener) noexcept override
         {
             mixer.ReplaceEmitters(std::move(emitters), listener);
+            commandCounts.fill(0);
         }
         void SetListener(AudioListener listener) noexcept override
         {
@@ -1482,6 +1491,8 @@ namespace
         }
         void Command(std::size_t emitter, AudioCommand command) noexcept override
         {
+            if (emitter < commandCounts.size())
+                ++commandCounts[emitter];
             mixer.Command(emitter, command);
         }
         bool IsPlaying(std::size_t emitter) const noexcept override
@@ -1490,7 +1501,88 @@ namespace
         }
 
         SpatialMixer mixer;
+        std::array<std::size_t, 2> commandCounts{};
     };
+
+    void TestDoorEvents(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        const auto path = CopyDoorDemo(demo, dir);
+        const auto level = LoadLevel(path);
+        const auto& door = level.doors.front();
+        EntityClassRegistry registry;
+        RegisterGameEntityClasses(registry);
+        SystemRegistry systems;
+        auto& audio = static_cast<TestAudio&>(systems.Register<IAudioSystem, TestAudio>());
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(
+            path, std::filesystem::path{}, nullptr, &registry));
+        systems.DependsOn<IScene, IAudioSystem>();
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize(), "Could not initialize the door audio fixture");
+
+        scene.AddRegisteredEntity("ambient_generic",
+                                  {InspectionEntityKind::Point, "speaker", {1, 1, 2}},
+                                  std::array<std::string, 5>{"test.wav", "6", "0", "true", "true"});
+        scene.AddOutputConnection(
+            level.triggers.front().entityIndex, EndTouchOutput, "speaker", "ToggleSound", 0.0f);
+        scene.AddOutputConnection(
+            door.entityIndex, FullyOpenOutput, "speaker", "ToggleSound", 0.0f);
+        scene.AddOutputConnection(
+            door.entityIndex, BlockedClosingOutput, "speaker", "ToggleSound", 0.0f);
+        scene.AddOutputConnection(
+            door.entityIndex, FullyClosedOutput, "speaker", "ToggleSound", 0.0f);
+        const auto countDoorOutputs = [&]
+        {
+            return std::ranges::count(
+                scene.InspectLevel().connections, door.entityIndex, &InspectionConnection::source);
+        };
+        Check(countDoorOutputs() == 3, "Door outputs are missing from the inspector");
+        scene.Undo();
+        Check(countDoorOutputs() == 2, "Undo removed the wrong door output");
+        scene.Redo();
+        Check(countDoorOutputs() == 3, "Redo did not restore the door output");
+        scene.SaveLevel();
+        Check(scene.Reload(systems, renderer) && countDoorOutputs() == 3,
+              "Door events were not restored from the saved level");
+
+        constexpr std::size_t motor = 0;
+        constexpr std::size_t speaker = 1;
+        const auto advance = [&](int count, int forward = 0)
+        {
+            SceneTickInput input{.deltaSeconds = 0.05f, .camera = {.moveForward = forward}};
+            for (int i = 0; i < count; ++i)
+                scene.Tick(input);
+            const auto frame = scene.GetFrame({640, 480});
+            return frame.instances[door.firstInstance].transform.position[1];
+        };
+        Check(!audio.IsPlaying(motor) && audio.commandCounts[speaker] == 0,
+              "Door emitted an arrival event or playing sound at spawn");
+        Check(advance(16, 1) > door.closedPosition[1] && audio.IsPlaying(motor),
+              "Motor did not start when the player entered the plate");
+        Check(advance(52) == door.openPosition[1] && !audio.IsPlaying(motor) &&
+                  audio.IsPlaying(speaker) && audio.commandCounts[speaker] == 1,
+              "Fully open must stop the motor and fire its output once");
+
+        const float closing = advance(17, 1);
+        Check(closing < door.openPosition[1] && closing > door.closedPosition[1] &&
+                  audio.IsPlaying(motor) && !audio.IsPlaying(speaker) &&
+                  audio.commandCounts[speaker] == 2,
+              "OnEndTouch did not start closing and fire once after leaving the plate");
+        const float blocked = advance(30);
+        std::array<float, 2> pcm;
+        audio.mixer.Mix(pcm);
+        Check(blocked < closing && blocked > door.closedPosition[1] && !audio.IsPlaying(motor) &&
+                  audio.IsPlaying(speaker) && audio.commandCounts[speaker] == 3 &&
+                  pcm == std::array<float, 2>{},
+              "Blocked closing must fire once and stop the audible motor");
+        Check(advance(10) == blocked && audio.commandCounts[speaker] == 3 &&
+                  !audio.IsPlaying(motor),
+              "The blocked door repeated its output or resumed its motor too early");
+        Check(advance(7, 1) < blocked && audio.IsPlaying(motor),
+              "Motor did not resume when the player cleared the doorway");
+        Check(advance(50) == door.closedPosition[1] && !audio.IsPlaying(motor) &&
+                  !audio.IsPlaying(speaker) && audio.commandCounts[speaker] == 4,
+              "Fully closed must stop the motor and fire its output once");
+    }
 
     void TestAmbientEntity(const std::filesystem::path& demo, const std::filesystem::path& dir)
     {
@@ -1522,7 +1614,8 @@ namespace
         Check(speaker["radius"].is_number() && speaker["loop"].is_boolean() &&
                   speaker["volume"] == 0.7 && !speaker.contains("halfExtent"),
               "Point sounds must preserve typed fields without a trigger volume");
-        Check(scene.Reload(systems, renderer) && !audio.IsPlaying(0) &&
+        constexpr std::size_t speakerEmitter = 1;
+        Check(scene.Reload(systems, renderer) && !audio.IsPlaying(speakerEmitter) &&
                   scene.GetEditableTransform("speaker")->position == transform.position,
               "The sound must start silent at its saved position");
 
@@ -1531,14 +1624,15 @@ namespace
             Check(scene.SendInput("speaker", input),
                   "Ambient sound did not accept its I/O command");
             scene.Tick({});
-            Check(audio.IsPlaying(0) == playing, "Ambient sound has the wrong playback state");
+            Check(audio.IsPlaying(speakerEmitter) == playing,
+                  "Ambient sound has the wrong playback state");
         };
         send("PlaySound", true);
         send("StopSound", false);
         send("ToggleSound", true);
         send("ToggleSound", false);
         send("PlaySound", true);
-        Check(scene.Reload(systems, renderer) && !audio.IsPlaying(0),
+        Check(scene.Reload(systems, renderer) && !audio.IsPlaying(speakerEmitter),
               "Reload must discard the previous sound and apply the initial state");
     }
 
@@ -1663,6 +1757,7 @@ int main(int argc, char** argv)
         TestViewportPicking(argv[1], directory / "viewport-picking");
         TestRegisteredEntity(argv[1], directory / "registered-entity");
         TestAmbientEntity(argv[1], directory / "ambient-entity");
+        TestDoorEvents(argv[1], directory / "door-events");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",

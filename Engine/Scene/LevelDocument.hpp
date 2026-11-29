@@ -13,9 +13,9 @@ namespace Eugenix
     ApplyLevelEdits(std::span<const std::uint8_t> data,
                     LoadedLevel& level,
                     std::span<const std::size_t> editedTransforms,
-                    std::span<const std::size_t> editedIoSources);
+                    std::span<const LevelEventAddress> editedIoSources);
     [[nodiscard]] std::vector<std::uint8_t> SerializeLevel(const nlohmann::ordered_json& document);
-    void AcceptLevelIoEdits(LoadedLevel& level, std::span<const std::size_t> editedIoSources);
+    void AcceptLevelIoEdits(LoadedLevel& level, std::span<const LevelEventAddress> editedIoSources);
 
     void InsertLevelEntity(nlohmann::ordered_json& document,
                            const LevelEntityCreation& creation,

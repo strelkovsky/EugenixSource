@@ -56,7 +56,8 @@ namespace
                 .flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN});
         auto& input = systems.Register<Eugenix::IInputSystem, Eugenix::SDLInputSystem>();
         Eugenix::SDLAudioSystem* audio = nullptr;
-        if (levelPath.filename() == "transition_start.json")
+        if (levelPath.filename() == "transition_start.json" ||
+            levelPath.filename() == "door_demo.json")
         {
             audio = &static_cast<Eugenix::SDLAudioSystem&>(
                 systems.Register<Eugenix::IAudioSystem, Eugenix::SDLAudioSystem>());
@@ -73,10 +74,11 @@ namespace
         auto* history = game.GetLevelEditHistory();
         const auto* viewport = game.GetLevelViewport();
         auto* entityClasses = game.GetLevelEntityClasses();
+        auto* outputEditor = game.GetLevelOutputEditing();
         auto* transition = game.GetLevelTransition();
         if (!inspection || !editor || !ioEditor || !ioStructure || !entityEditor ||
             !entityRenamer || !entityDuplicator || !history || !viewport || !entityClasses ||
-            !transition || editor != ioEditor || ioEditor != ioStructure ||
+            !outputEditor || !transition || editor != ioEditor || ioEditor != ioStructure ||
             ioStructure != entityEditor || entityEditor != entityRenamer ||
             entityRenamer != entityDuplicator || entityDuplicator != history)
             throw std::runtime_error(
@@ -90,6 +92,7 @@ namespace
                                                                                  history);
         tools.SetLevelViewport(viewport);
         tools.SetEntityClasses(entityClasses);
+        tools.SetOutputEditor(outputEditor);
         systems.DependsOn<Eugenix::ImGuiTools, Eugenix::IPlatform, Eugenix::IScene>();
         systems.UsesIfPresent<Eugenix::ImGuiTools, Eugenix::DebugConsole>();
         systems.DependsOn<Eugenix::IInputSystem, Eugenix::IPlatform>();
@@ -136,6 +139,7 @@ namespace
                     });
             };
             if (snapshot.entities.size() != 5 ||
+                !hasLink("floor_plate", "lift_gate", "OnEndTouch", "close", 0.0f) ||
                 !hasLink("wall_button", "gate_relay", "onUse", "trigger", 0.0f) ||
                 !hasLink("gate_relay", "lift_gate", "onTrigger", "toggle", 0.5f))
                 throw std::runtime_error("Door demo inspection is missing entities or I/O links");
@@ -196,6 +200,40 @@ namespace
             if (scene.GetDebugUseRay() || doorBottom() != closed ||
                 doorPosition() != closedPosition || scene.GetFrame({320, 240}).camera.view != spawn)
                 throw std::runtime_error("Door demo reload did not restore the initial state");
+
+            constexpr std::size_t motor = 0;
+            if (!audio || !audio->HasOutput() || audio->IsPlaying(motor))
+                throw std::runtime_error("Door demo motor must start silent");
+            const auto advance = [&](int count, int forward = 0)
+            {
+                step.camera = {.moveForward = forward};
+                for (int i = 0; i < count; ++i)
+                    scene.Tick(step);
+            };
+            // Стоим на плите до полного открытия, затем останавливаемся под дверью.
+            advance(48, 1);
+            if (!audio->IsPlaying(motor))
+                throw std::runtime_error("SDL motor did not start during opening");
+            advance(156);
+            const auto open = doorBottom();
+            if (open - closed < 2.5f || audio->IsPlaying(motor))
+                throw std::runtime_error("SDL motor did not stop at the open endpoint");
+            advance(51, 1);
+            if (doorBottom() >= open || !audio->IsPlaying(motor))
+                throw std::runtime_error("Leaving the plate did not start closing and the motor");
+            advance(90);
+            const auto blocked = doorBottom();
+            if (blocked <= closed || audio->IsPlaying(motor))
+                throw std::runtime_error("Door did not block and stop the SDL motor");
+            render();
+            if (doorBottom() != blocked)
+                throw std::runtime_error("Door moved while the player blocked it");
+            advance(21, 1);
+            if (doorBottom() >= blocked || !audio->IsPlaying(motor))
+                throw std::runtime_error("Door and SDL motor did not resume after clearance");
+            advance(150);
+            if (doorBottom() != closed || audio->IsPlaying(motor))
+                throw std::runtime_error("SDL motor did not stop at the closed endpoint");
             render();
         }
         else if (levelPath.filename() == "transition_start.json")

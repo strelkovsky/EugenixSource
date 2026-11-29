@@ -191,7 +191,8 @@ if(BUILD_TESTING AND EUGENIX_BUILD_APP AND EUGENIX_VULKAN_SMOKE_TEST)
     add_test(NAME EugenixVulkanLevelTransitionSmoke COMMAND EugenixVulkanSmoke --level assets:/Levels/transition_start.json)
     set_tests_properties(EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles")
-    set_tests_properties(EugenixVulkanLevelTransitionSmoke PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
+    set_tests_properties(EugenixVulkanDoorDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
+        ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
     set_tests_properties(EugenixVulkanSmoke EugenixVulkanCubeSmoke EugenixVulkanLevelSmoke EugenixVulkanDoorDemoSmoke EugenixVulkanLevelTransitionSmoke PROPERTIES
         FAIL_REGULAR_EXPRESSION "Validation Error|SYNC-HAZARD")
 endif()

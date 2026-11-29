@@ -39,6 +39,21 @@ namespace Eugenix
         bool isArray = false;
     };
 
+    struct LevelOutputEventData
+    {
+        std::string_view name;
+        std::vector<LevelOutput> outputs;
+        LevelOutputHistory history;
+    };
+
+    struct LevelEventAddress
+    {
+        std::size_t entity;
+        std::size_t event;
+
+        bool operator==(const LevelEventAddress&) const = default;
+    };
+
     struct LevelDoor
     {
         std::size_t firstInstance;
@@ -54,19 +69,13 @@ namespace Eugenix
     struct LevelTrigger
     {
         AxisAlignedBox bounds;
-        std::vector<LevelOutput> onEnter;
         std::size_t entityIndex;
     };
 
     struct LevelButton
     {
         AxisAlignedBox bounds;
-        std::vector<LevelOutput> onUse;
-    };
-
-    struct LevelRelay
-    {
-        std::vector<LevelOutput> onTrigger;
+        std::size_t entityIndex;
     };
 
     struct LevelEntityPlacement
@@ -76,10 +85,9 @@ namespace Eugenix
         std::size_t instanceCount = 0;
         Transform reference;
         std::optional<AxisAlignedBox> referenceBounds;
-        LevelOutputHistory outputHistory;
+        std::vector<LevelOutputEventData> events;
         const EntityClass* entityClass = nullptr;
         std::vector<std::string> properties;
-        std::vector<LevelOutput> pointOutputs;
         std::optional<EntitySound> sound;
         std::optional<std::size_t> audioEmitter;
     };
@@ -95,7 +103,6 @@ namespace Eugenix
         std::vector<LevelDoor> doors;
         std::vector<LevelTrigger> triggers;
         std::vector<LevelButton> buttons;
-        std::vector<LevelRelay> relays;
         std::unordered_map<std::string, LevelTarget> targets;
         std::optional<PlayerMovementSettings> player;
         std::vector<AxisAlignedBox> colliders;
@@ -105,10 +112,8 @@ namespace Eugenix
 
     [[nodiscard]] std::optional<std::string_view>
     FindLevelInput(const LoadedLevel& level, LevelTarget target, std::string_view input);
-    [[nodiscard]] const char* EntityOutputEvent(const LoadedLevel& level, std::size_t entity);
-    std::vector<LevelOutput>& EntityOutputs(LoadedLevel& level, std::size_t entityIndex);
-    const std::vector<LevelOutput>& EntityOutputs(const LoadedLevel& level,
-                                                  std::size_t entityIndex);
+    [[nodiscard]] std::span<const LevelOutput>
+    EntityOutputs(const LoadedLevel& level, std::size_t entityIndex, std::string_view event);
 
     // Переопределение панорамы берётся из аргументов запуска и считается от рабочей папки.
     [[nodiscard]] LoadedLevel LoadLevel(const std::filesystem::path& path,

@@ -381,6 +381,9 @@ namespace Eugenix
                             LevelTarget{LevelTargetKind::Door, level.doors.size(), entityIndex});
                         placement.objectIndex = level.doors.size();
                         placement.referenceBounds = collider;
+                        if (const auto sound = object.find("moveSound"); sound != object.end())
+                            placement.sound = EntitySound{
+                                ReadString(*sound, "moveSound"), 8.0f, 1.0f, true, true};
                         level.doors.push_back({first,
                                                level.instances.size() - first,
                                                closed,
@@ -408,7 +411,7 @@ namespace Eugenix
                             if (kind == InspectionEntityKind::Button)
                             {
                                 placement.objectIndex = level.buttons.size();
-                                level.buttons.push_back({bounds});
+                                level.buttons.push_back({bounds, entityIndex});
                             }
                             else
                             {
@@ -431,12 +434,8 @@ namespace Eugenix
                     }
                     else if (type == "relay")
                     {
-                        placement.objectIndex = level.relays.size();
                         level.targets.emplace(name,
-                                              LevelTarget{LevelTargetKind::Relay,
-                                                          placement.objectIndex,
-                                                          entityIndex});
-                        level.relays.emplace_back();
+                                              LevelTarget{LevelTargetKind::Relay, 0, entityIndex});
                         level.entities.push_back({name, InspectionEntityKind::Relay, {}});
                     }
                     else
@@ -468,16 +467,27 @@ namespace Eugenix
                       "entities",
                       [&](const Json& object, std::size_t entityIndex)
                       {
-                          const auto* event = EntityOutputEvent(level, entityIndex);
-                          if (!event)
-                              return;
-                          const auto field = object.find(event);
-                          if (field == object.end())
-                              return;
-                          auto& outputs = EntityOutputs(level, entityIndex);
-                          outputs = ReadOutputs(*field, event, level);
-                          level.placements[entityIndex].outputHistory = {outputs,
-                                                                         field->is_array()};
+                          auto& placement = level.placements[entityIndex];
+                          const auto add = [&](std::string_view name)
+                          {
+                              auto& event =
+                                  placement.events.emplace_back(LevelOutputEventData{.name = name});
+                              if (const auto field = object.find(std::string(name));
+                                  field != object.end())
+                              {
+                                  event.outputs = ReadOutputs(*field, std::string(name), level);
+                                  event.history = {event.outputs, field->is_array()};
+                              }
+                          };
+                          if (placement.entityClass)
+                          {
+                              if (const auto* name = placement.entityClass->output)
+                                  add(name);
+                          }
+                          else
+                              for (const auto name :
+                                   LevelOutputEvents(level.entities[entityIndex].kind))
+                                  add(name);
                       });
             return spawns;
         }
@@ -500,41 +510,12 @@ namespace Eugenix
         return std::nullopt;
     }
 
-    const char* EntityOutputEvent(const LoadedLevel& level, std::size_t entity)
+    std::span<const LevelOutput>
+    EntityOutputs(const LoadedLevel& level, std::size_t entityIndex, std::string_view name)
     {
-        const auto* definition = level.placements.at(entity).entityClass;
-        return definition ? definition->output : LevelOutputEvent(level.entities.at(entity).kind);
-    }
-
-    namespace
-    {
-        auto& GetEntityOutputs(auto& level, std::size_t entityIndex)
-        {
-            const auto index = level.placements.at(entityIndex).objectIndex;
-            switch (level.entities.at(entityIndex).kind)
-            {
-            case InspectionEntityKind::Trigger:
-                return level.triggers.at(index).onEnter;
-            case InspectionEntityKind::Button:
-                return level.buttons.at(index).onUse;
-            case InspectionEntityKind::Relay:
-                return level.relays.at(index).onTrigger;
-            case InspectionEntityKind::Point:
-                return level.placements.at(entityIndex).pointOutputs;
-            default:
-                throw std::logic_error("Entity has no outputs");
-            }
-        }
-    } // namespace
-
-    std::vector<LevelOutput>& EntityOutputs(LoadedLevel& level, std::size_t entityIndex)
-    {
-        return GetEntityOutputs(level, entityIndex);
-    }
-
-    const std::vector<LevelOutput>& EntityOutputs(const LoadedLevel& level, std::size_t entityIndex)
-    {
-        return GetEntityOutputs(level, entityIndex);
+        const auto& events = level.placements.at(entityIndex).events;
+        const auto event = std::ranges::find(events, name, &LevelOutputEventData::name);
+        return event == events.end() ? std::span<const LevelOutput>{} : event->outputs;
     }
 
     LoadedLevel LoadLevel(const std::filesystem::path& path,
@@ -626,7 +607,7 @@ namespace Eugenix
     OrderedJson ApplyLevelEdits(std::span<const std::uint8_t> data,
                                 LoadedLevel& level,
                                 std::span<const std::size_t> editedTransforms,
-                                std::span<const std::size_t> editedIoSources)
+                                std::span<const LevelEventAddress> editedIoSources)
     {
         auto document = OrderedJson::parse(data);
         if (document.at("version") != 1)
@@ -674,12 +655,11 @@ namespace Eugenix
             if (entity.kind != InspectionEntityKind::Spawn)
                 fields["scale"] = transform.scale;
         }
-        for (const auto index : editedIoSources)
+        for (const auto [index, outputEvent] : editedIoSources)
         {
-            const auto& outputs = EntityOutputs(level, index);
-            auto& history = level.placements[index].outputHistory;
+            auto& [eventName, outputs, history] = level.placements[index].events[outputEvent];
             const auto& entity = level.entities[index];
-            const auto* name = EntityOutputEvent(level, index);
+            const std::string name(eventName);
             auto& source = findEntity(index);
             const auto event = source.find(name);
             const bool structural =
@@ -774,12 +754,11 @@ namespace Eugenix
         return {output.begin(), output.end()};
     }
 
-    void AcceptLevelIoEdits(LoadedLevel& level, std::span<const std::size_t> editedIoSources)
+    void AcceptLevelIoEdits(LoadedLevel& level, std::span<const LevelEventAddress> editedIoSources)
     {
-        for (const auto index : editedIoSources)
+        for (const auto [index, event] : editedIoSources)
         {
-            auto& history = level.placements[index].outputHistory;
-            auto& outputs = EntityOutputs(level, index);
+            auto& [name, outputs, history] = level.placements[index].events[event];
             for (std::size_t i = 0; i < outputs.size(); ++i)
                 outputs[i].savedIndex = i;
             history.saved.assign(outputs.begin(), outputs.end());
@@ -838,28 +817,32 @@ namespace Eugenix
             {
                 const auto type = source.value("type", std::string{});
                 const auto* definition = classes ? classes->Find(type) : nullptr;
-                const char* event = nullptr;
+                const auto update = [&](std::string_view event)
+                {
+                    const auto outputs = source.find(std::string(event));
+                    if (outputs == source.end())
+                        return;
+                    if (outputs->is_array())
+                    {
+                        auto row = outputs->begin();
+                        while (row != outputs->end())
+                            row = shouldErase(*row) ? outputs->erase(row) : std::next(row);
+                        if (!replacement && outputs->empty())
+                            source.erase(outputs);
+                    }
+                    else if (shouldErase(*outputs))
+                        source.erase(outputs);
+                };
                 if (definition)
-                    event = definition->output;
+                {
+                    if (definition->output)
+                        update(definition->output);
+                }
                 else if (const auto kind = std::ranges::find(EntityTypes, type);
                          kind != EntityTypes.end())
-                    event = LevelOutputEvent(
-                        static_cast<InspectionEntityKind>(kind - EntityTypes.begin()));
-                if (!event)
-                    continue;
-                const auto outputs = source.find(event);
-                if (outputs == source.end())
-                    continue;
-                if (outputs->is_array())
-                {
-                    auto row = outputs->begin();
-                    while (row != outputs->end())
-                        row = shouldErase(*row) ? outputs->erase(row) : std::next(row);
-                    if (!replacement && outputs->empty())
-                        source.erase(outputs);
-                }
-                else if (shouldErase(*outputs))
-                    source.erase(outputs);
+                    for (const auto event : LevelOutputEvents(
+                             static_cast<InspectionEntityKind>(kind - EntityTypes.begin())))
+                        update(event);
             }
         }
 

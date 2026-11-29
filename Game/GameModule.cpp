@@ -16,6 +16,7 @@ namespace Eugenix
                                  public ILevelEditHistory,
                                  public ILevelViewport,
                                  public ILevelEntityClasses,
+                                 public ILevelOutputEditing,
                                  public ILevelTransition
         {
         public:
@@ -160,6 +161,18 @@ namespace Eugenix
             {
                 if (auto* level = Editor())
                     level->AddConnection(source, target, input, delaySeconds);
+                else
+                    throw std::runtime_error("I/O editing requires a level file");
+            }
+
+            void AddOutputConnection(std::size_t source,
+                                     std::string_view event,
+                                     std::string_view target,
+                                     std::string_view input,
+                                     float delaySeconds) override
+            {
+                if (auto* level = Editor())
+                    level->AddOutputConnection(source, event, target, input, delaySeconds);
                 else
                     throw std::runtime_error("I/O editing requires a level file");
             }
@@ -316,10 +329,12 @@ namespace Eugenix
         const bool editHistory = name && std::strcmp(name, LevelEditHistoryVersion) == 0;
         const bool viewport = name && std::strcmp(name, LevelViewportVersion) == 0;
         const bool entityClasses = name && std::strcmp(name, LevelEntityClassesVersion) == 0;
+        const bool outputEditing = name && std::strcmp(name, LevelOutputEditingVersion) == 0;
         const bool transition = name && std::strcmp(name, LevelTransitionVersion) == 0;
         const bool supported = game || inspection || editing || ioEditing || ioStructureEditing ||
                                entityEditing || entityRenaming || entityDuplication ||
-                               editHistory || viewport || entityClasses || transition;
+                               editHistory || viewport || entityClasses || outputEditing ||
+                               transition;
         if (returnCode)
             *returnCode =
                 static_cast<int>(supported ? InterfaceResult::Ok : InterfaceResult::Unsupported);
@@ -334,6 +349,8 @@ namespace Eugenix
             return static_cast<ILevelViewport*>(&module);
         if (entityClasses)
             return static_cast<ILevelEntityClasses*>(&module);
+        if (outputEditing)
+            return static_cast<ILevelOutputEditing*>(&module);
         if (transition)
             return static_cast<ILevelTransition*>(&module);
         if (editing)
