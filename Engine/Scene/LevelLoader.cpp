@@ -243,25 +243,52 @@ namespace Eugenix
             return player;
         }
 
-        Spawns ReadEntities(const Json& entities, ModelPlacements& models)
+        std::vector<LevelOutput>
+        ReadOutputs(const Json& value, const std::string& label, const LoadedLevel& level)
         {
-            struct DoorLink
+            const auto read = [&](const Json& object, const std::string& field)
             {
-                std::size_t entity;
-                std::size_t source;
-                bool isButton;
-                std::string target;
+                ExpectObject(object, field);
+                const auto& name = ReadString(object.at("target"), field + ".target");
+                const auto target = level.targets.find(name);
+                if (target == level.targets.end())
+                    throw std::runtime_error(field +
+                                             ".target does not name an input target: " + name);
+                const auto& inputName = ReadString(object.at("input"), field + ".input");
+                const auto input = FindLevelInput(target->second.kind, inputName);
+                if (!input)
+                    throw std::runtime_error(field + ".input is unsupported by " + name + ": " +
+                                             inputName);
+                float delay = 0.0f;
+                if (const auto setting = object.find("delaySeconds"); setting != object.end())
+                {
+                    delay = Number(*setting, field + ".delaySeconds");
+                    if (delay < 0.0f)
+                        throw std::runtime_error(field + ".delaySeconds must be nonnegative");
+                }
+                return LevelOutput{target->second, *input, delay};
             };
 
+            if (!value.is_array())
+                return {read(value, label)};
+            if (value.empty())
+                throw std::runtime_error(label + " must contain at least one output");
+            std::vector<LevelOutput> outputs;
+            outputs.reserve(value.size());
+            for (std::size_t i = 0; i < value.size(); ++i)
+                outputs.push_back(read(value[i], label + "[" + std::to_string(i) + "]"));
+            return outputs;
+        }
+
+        Spawns ReadEntities(const Json& entities, ModelPlacements& models)
+        {
             Spawns spawns;
             std::unordered_set<std::string> names;
-            std::unordered_map<std::string, std::size_t> doors;
-            std::vector<DoorLink> links;
             auto& level = models.level;
             ReadArray(
                 entities,
                 "entities",
-                [&](const Json& object, std::size_t index)
+                [&](const Json& object, std::size_t)
                 {
                     ExpectObject(object, "entity");
                     const auto& type = ReadString(object.at("type"), "type");
@@ -293,7 +320,8 @@ namespace Eugenix
                             // Проверяем и конечное положение движущегося объёма.
                             (void)ReadBox(*shape, OffsetPosition(opened, center));
                         }
-                        doors.emplace(name, level.doors.size());
+                        level.targets.emplace(
+                            name, LevelTarget{LevelTargetKind::Door, level.doors.size()});
                         level.doors.push_back({first,
                                                level.instances.size() - first,
                                                closed,
@@ -304,46 +332,59 @@ namespace Eugenix
                     else if (type == "trigger" || type == "button")
                     {
                         const auto center = VectorValue(object.at("position"), "position");
-                        const bool isButton = type == "button";
-                        const std::string eventName = isButton ? "onUse" : "onEnter";
-                        const auto& event = object.at(eventName);
-                        ExpectObject(event, eventName);
-                        if (ReadString(event.at("input"), eventName + ".input") != "open")
-                            throw std::runtime_error("Unsupported " + eventName +
-                                                     ".input, expected open");
                         const auto bounds = ReadBox(object, center);
-                        const auto source = isButton ? level.buttons.size() : level.triggers.size();
-                        links.push_back({index,
-                                         source,
-                                         isButton,
-                                         ReadString(event.at("target"), eventName + ".target")});
-                        if (isButton)
+                        if (type == "button")
                             level.buttons.push_back({bounds});
                         else
                             level.triggers.push_back({bounds});
                         if (const auto model = object.find("model"); model != object.end())
                             models.Place(*model, center);
                     }
+                    else if (type == "relay")
+                    {
+                        level.targets.emplace(
+                            name, LevelTarget{LevelTargetKind::Relay, level.relays.size()});
+                        level.relays.emplace_back();
+                    }
                     else
                         throw std::runtime_error("Unknown entity type: " + type);
                 });
 
-            // Дверь может быть объявлена после триггера или кнопки, которые на неё ссылаются.
-            for (const auto& link : links)
-            {
-                const auto door = doors.find(link.target);
-                if (door == doors.end())
-                    throw std::runtime_error("entities[" + std::to_string(link.entity) +
-                                             "]: " + (link.isButton ? "onUse" : "onEnter") +
-                                             ".target does not refer to a door: " + link.target);
-                if (link.isButton)
-                    level.buttons[link.source].targetDoor = door->second;
-                else
-                    level.triggers[link.source].targetDoor = door->second;
-            }
+            // К этому моменту известны все имена, включая цели, объявленные ниже отправителя.
+            std::size_t trigger = 0;
+            std::size_t button = 0;
+            std::size_t relay = 0;
+            ReadArray(entities,
+                      "entities",
+                      [&](const Json& object, std::size_t)
+                      {
+                          const auto& type = object.at("type").get_ref<const std::string&>();
+                          if (type == "trigger")
+                              level.triggers[trigger++].onEnter =
+                                  ReadOutputs(object.at("onEnter"), "onEnter", level);
+                          else if (type == "button")
+                              level.buttons[button++].onUse =
+                                  ReadOutputs(object.at("onUse"), "onUse", level);
+                          else if (type == "relay")
+                              level.relays[relay++].onTrigger =
+                                  ReadOutputs(object.at("onTrigger"), "onTrigger", level);
+                      });
             return spawns;
         }
     } // namespace
+
+    std::optional<LevelInput> FindLevelInput(LevelTargetKind kind, std::string_view input)
+    {
+        if (kind == LevelTargetKind::Relay)
+            return input == "trigger" ? std::optional{LevelInput::Trigger} : std::nullopt;
+        if (input == "open")
+            return LevelInput::Open;
+        if (input == "close")
+            return LevelInput::Close;
+        if (input == "toggle")
+            return LevelInput::Toggle;
+        return std::nullopt;
+    }
 
     LoadedLevel LoadLevel(const std::filesystem::path& path,
                           const std::filesystem::path& environmentOverride,

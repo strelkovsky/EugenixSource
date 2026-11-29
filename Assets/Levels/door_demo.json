@@ -51,7 +51,12 @@
             "position": [1.22, 1.30, -0.45],
             "halfExtent": [0.18, 0.18, 0.10],
             "model": {"path": "door_button.gltf"},
-            "onUse": {"target": "lift_gate", "input": "open"}
+            "onUse": {"target": "gate_relay", "input": "trigger"}
+        },
+        {
+            "type": "relay",
+            "name": "gate_relay",
+            "onTrigger": {"target": "lift_gate", "input": "toggle", "delaySeconds": 0.5}
         },
         {
             "type": "door",

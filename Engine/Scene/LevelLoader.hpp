@@ -1,9 +1,38 @@
 #pragma once
 #include "SceneCameraController.hpp"
 #include <filesystem>
+#include <string_view>
+#include <unordered_map>
 
 namespace Eugenix
 {
+    enum class LevelTargetKind : std::uint8_t
+    {
+        Door,
+        Relay
+    };
+
+    enum class LevelInput : std::uint8_t
+    {
+        Open,
+        Close,
+        Toggle,
+        Trigger
+    };
+
+    struct LevelTarget
+    {
+        LevelTargetKind kind;
+        std::size_t index;
+    };
+
+    struct LevelOutput
+    {
+        LevelTarget target;
+        LevelInput input;
+        float delaySeconds = 0.0f;
+    };
+
     struct LevelDoor
     {
         std::size_t firstInstance;
@@ -17,13 +46,18 @@ namespace Eugenix
     struct LevelTrigger
     {
         AxisAlignedBox bounds;
-        std::size_t targetDoor = 0;
+        std::vector<LevelOutput> onEnter;
     };
 
     struct LevelButton
     {
         AxisAlignedBox bounds;
-        std::size_t targetDoor = 0;
+        std::vector<LevelOutput> onUse;
+    };
+
+    struct LevelRelay
+    {
+        std::vector<LevelOutput> onTrigger;
     };
 
     struct LoadedLevel
@@ -36,9 +70,14 @@ namespace Eugenix
         std::vector<LevelDoor> doors;
         std::vector<LevelTrigger> triggers;
         std::vector<LevelButton> buttons;
+        std::vector<LevelRelay> relays;
+        std::unordered_map<std::string, LevelTarget> targets;
         std::optional<PlayerMovementSettings> player;
         std::vector<AxisAlignedBox> colliders;
     };
+
+    [[nodiscard]] std::optional<LevelInput> FindLevelInput(LevelTargetKind kind,
+                                                           std::string_view input);
 
     // Переопределение панорамы берётся из аргументов запуска и считается от рабочей папки.
     [[nodiscard]] LoadedLevel LoadLevel(const std::filesystem::path& path,

@@ -88,6 +88,8 @@ namespace Eugenix
         colliders_.clear();
         player_.reset();
         previousTriggerPosition_.reset();
+        pendingInputs_.clear();
+        simulationSeconds_ = 0.0;
         level_ = {};
     }
 
@@ -97,7 +99,8 @@ namespace Eugenix
     }
 
     void LevelScene::CheckTriggers(const std::array<float, 3>& position,
-                                   const std::array<float, 3>& initialPosition)
+                                   const std::array<float, 3>& initialPosition,
+                                   double elapsed)
     {
         const auto from = previousTriggerPosition_.value_or(initialPosition);
         for (const auto& trigger : level_.triggers)
@@ -106,12 +109,12 @@ namespace Eugenix
             if (previousTriggerPosition_ && Contains(trigger.bounds, from))
                 continue;
             if (const auto entry = SegmentEntry(trigger.bounds, from, position))
-                RequestDoorOpen(trigger.targetDoor, static_cast<float>(*entry));
+                EmitOutputs(trigger.onEnter, simulationSeconds_ + elapsed * *entry);
         }
         previousTriggerPosition_ = position;
     }
 
-    void LevelScene::UseButton()
+    void LevelScene::UseButton(double at)
     {
         if (level_.buttons.empty())
             return;
@@ -141,70 +144,110 @@ namespace Eugenix
         }
         // Луч строится по положению камеры в конце тика.
         if (closest)
-            RequestDoorOpen(closest->targetDoor, 1.0f);
+            EmitOutputs(closest->onUse, at);
     }
 
-    void LevelScene::RequestDoorOpen(std::size_t index, float activationFraction)
+    bool LevelScene::SendInput(std::string_view target, std::string_view input)
+    {
+        const auto entity = level_.targets.find(std::string(target));
+        if (entity == level_.targets.end())
+            return false;
+        const auto command = FindLevelInput(entity->second.kind, input);
+        if (!command)
+            return false;
+        pendingInputs_.emplace(simulationSeconds_, PendingInput{entity->second, *command});
+        return true;
+    }
+
+    void LevelScene::EmitOutputs(std::span<const LevelOutput> outputs, double at)
+    {
+        // События с одинаковым временем выполняются в порядке постановки в очередь.
+        for (const auto& output : outputs)
+            pendingInputs_.emplace(at + output.delaySeconds,
+                                   PendingInput{output.target, output.input});
+    }
+
+    void LevelScene::DispatchInputs(double until)
+    {
+        // Ограничиваем каскад, чтобы зацикленные реле не остановили симуляцию.
+        constexpr std::size_t maxInputsPerTick = 4096;
+        for (std::size_t count = 0;
+             !pendingInputs_.empty() && pendingInputs_.begin()->first <= until;
+             ++count)
+        {
+            if (count == maxInputsPerTick)
+                throw std::runtime_error(
+                    "Entity I/O exceeded 4096 inputs in a tick. Check relay loops");
+            const auto event = pendingInputs_.begin();
+            const auto [at, command] = *event;
+            pendingInputs_.erase(event);
+            const auto index = command.target.index;
+            if (command.target.kind == LevelTargetKind::Relay)
+            {
+                EmitOutputs(level_.relays[index].onTrigger, at);
+                continue;
+            }
+
+            // До команды дверь движется в прежнем направлении, после неё может развернуться.
+            UpdateDoor(index, at);
+            auto& state = doors_[index];
+            if (command.input == LevelInput::Toggle)
+                state.opening = !state.opening;
+            else
+                state.opening = command.input == LevelInput::Open;
+        }
+    }
+
+    void LevelScene::UpdateDoor(std::size_t index, double until)
     {
         auto& state = doors_[index];
-        state.activationFraction = state.openRequested
-                                       ? std::min(state.activationFraction, activationFraction)
-                                       : activationFraction;
-        state.openRequested = true;
-    }
-
-    void LevelScene::UpdateDoors(float deltaSeconds)
-    {
-        const float elapsed = std::max(0.0f, deltaSeconds);
-        for (std::size_t i = 0; i < doors_.size(); ++i)
+        const auto& door = level_.doors[index];
+        const double elapsed = until - state.updatedAt;
+        state.updatedAt = until;
+        const double step = elapsed / door.openSeconds;
+        const double progress =
+            std::clamp(state.progress + (state.opening ? step : -step), 0.0, 1.0);
+        if (progress == state.progress)
+            return;
+        const auto fraction = static_cast<float>(progress * progress * (3.0 - 2.0 * progress));
+        std::array<float, 3> position;
+        for (std::size_t axis = 0; axis < position.size(); ++axis)
+            position[axis] =
+                std::lerp(door.closedPosition[axis], door.openPosition[axis], fraction);
+        if (state.colliderIndex)
         {
-            auto& state = doors_[i];
-            if (!state.openRequested || state.progress >= 1.0f)
-                continue;
-            const auto& door = level_.doors[i];
-            // В тике активации учитываем только время после получения команды.
-            const float openingTime = elapsed * (1.0f - state.activationFraction);
-            const float progress = std::min(1.0f, state.progress + openingTime / door.openSeconds);
-            state.activationFraction = 0.0f;
-            const float fraction = progress * progress * (3.0f - 2.0f * progress);
-            std::array<float, 3> position;
+            auto& collider = colliders_[*state.colliderIndex];
+            const auto& oldPosition = level_.instances[door.firstInstance].transform.position;
+            std::array<float, 3> displacement;
+            AxisAlignedBox next;
             for (std::size_t axis = 0; axis < position.size(); ++axis)
-                position[axis] =
-                    std::lerp(door.closedPosition[axis], door.openPosition[axis], fraction);
-            if (state.colliderIndex)
             {
-                auto& collider = colliders_[*state.colliderIndex];
-                const auto& oldPosition = level_.instances[door.firstInstance].transform.position;
-                std::array<float, 3> displacement;
-                AxisAlignedBox next;
-                for (std::size_t axis = 0; axis < position.size(); ++axis)
-                {
-                    displacement[axis] = position[axis] - oldPosition[axis];
-                    const float offset = position[axis] - door.closedPosition[axis];
-                    next.minimum[axis] = door.collider->minimum[axis] + offset;
-                    next.maximum[axis] = door.collider->maximum[axis] + offset;
-                }
-                if (player_)
-                {
-                    const auto playerBounds = player_->GetBounds();
-                    // Дверь ждёт, если её движение пересекло бы объём игрока.
-                    if (Overlaps(next, playerBounds) ||
-                        SweepBox(collider, displacement, playerBounds))
-                        continue;
-                }
-                collider = next;
+                displacement[axis] = position[axis] - oldPosition[axis];
+                const float offset = position[axis] - door.closedPosition[axis];
+                next.minimum[axis] = door.collider->minimum[axis] + offset;
+                next.maximum[axis] = door.collider->maximum[axis] + offset;
             }
-            state.progress = progress;
-            // Все примитивы двери используют одно смещение и сохраняют свои матрицы glTF.
-            for (std::size_t index = door.firstInstance;
-                 index < door.firstInstance + door.instanceCount;
-                 ++index)
-                level_.instances[index].transform.position = position;
+            if (player_)
+            {
+                const auto playerBounds = player_->GetBounds();
+                // Дверь ждёт, если её движение пересекло бы объём игрока.
+                if (Overlaps(next, playerBounds) || SweepBox(collider, displacement, playerBounds))
+                    return;
+            }
+            collider = next;
         }
+        state.progress = progress;
+        // Все примитивы двери используют одно смещение и сохраняют свои матрицы glTF.
+        for (std::size_t instance = door.firstInstance;
+             instance < door.firstInstance + door.instanceCount;
+             ++instance)
+            level_.instances[instance].transform.position = position;
     }
 
     void LevelScene::Tick(const SceneTickInput& input)
     {
+        const double elapsed = std::max(0.0f, input.deltaSeconds);
+        const double until = simulationSeconds_ + elapsed;
         const auto initialPosition =
             player_ ? player_->GetFeetPosition() : camera_.GetFreePosition();
         camera_.Tick(input.camera, input.deltaSeconds, player_ ? &*player_ : nullptr, colliders_);
@@ -212,11 +255,15 @@ namespace Eugenix
         if (input.camera.mode == CameraMode::Free)
         {
             CheckTriggers(player_ ? player_->GetFeetPosition() : camera_.GetFreePosition(),
-                          initialPosition);
+                          initialPosition,
+                          elapsed);
             if (input.camera.usePressed)
-                UseButton();
+                UseButton(until);
         }
-        UpdateDoors(input.deltaSeconds);
+        DispatchInputs(until);
+        for (std::size_t index = 0; index < doors_.size(); ++index)
+            UpdateDoor(index, until);
+        simulationSeconds_ = until;
     }
 
     SceneFrame LevelScene::GetFrame(RHI::Extent2D extent) const

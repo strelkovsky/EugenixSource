@@ -33,7 +33,9 @@ namespace
               "Demo entities were not loaded");
         const auto& door = level.doors.front();
         const auto& trigger = level.triggers.front();
-        Check(trigger.targetDoor == 0 && door.instanceCount > 1,
+        Check(trigger.onEnter.size() == 1 &&
+                  trigger.onEnter.front().target.kind == LevelTargetKind::Door &&
+                  trigger.onEnter.front().target.index == 0 && door.instanceCount > 1,
               "Trigger must target the multipart door");
 
         SystemRegistry systems;
@@ -169,9 +171,17 @@ namespace
     void TestDemoButton(const std::filesystem::path& path)
     {
         const auto level = LoadLevel(path);
-        Check(level.buttons.size() == 1 && level.buttons.front().targetDoor == 0,
-              "Demo button must target the gate");
+        Check(level.buttons.size() == 1 && level.relays.size() == 1,
+              "Demo must have a button and relay");
         const auto& door = level.doors.front();
+        const auto& button = level.buttons.front().onUse;
+        const auto& relay = level.relays.front().onTrigger;
+        Check(button.size() == 1 && button.front().target.kind == LevelTargetKind::Relay &&
+                  button.front().input == LevelInput::Trigger && relay.size() == 1 &&
+                  relay.front().target.kind == LevelTargetKind::Door &&
+                  relay.front().target.index == 0 && relay.front().input == LevelInput::Toggle &&
+                  relay.front().delaySeconds == 0.5f,
+              "Demo button must toggle the gate through the delayed relay");
         SystemRegistry systems;
         auto& scene = systems.Register<IScene, LevelScene>(path);
         Check(systems.Initialize(), "Door demo initialization failed");
@@ -212,10 +222,70 @@ namespace
 
         input.camera.usePressed = true;
         input.camera.mouseX = 0.0f;
-        (void)Step(scene, input);
+        input.deltaSeconds = static_cast<float>(SceneSimulation::TickSeconds);
+        const auto advance = [&](int count)
+        {
+            for (int i = 0; i < count; ++i)
+                scene.Tick(input);
+            frame = scene.GetFrame({640, 480});
+        };
+        advance(1);
         input.camera.usePressed = false;
-        frame = Step(scene, input);
-        Check(lift() > door.closedPosition[1], "Use did not open the gate");
+        advance(29);
+        Check(lift() == door.closedPosition[1], "Gate moved before the relay delay elapsed");
+        advance(2);
+        Check(lift() > door.closedPosition[1], "Delayed Use did not start opening the gate");
+        advance(150);
+        Check(lift() == door.openPosition[1], "Gate did not fully open");
+
+        input.camera.usePressed = true;
+        advance(1);
+        input.camera.usePressed = false;
+        advance(29);
+        Check(lift() == door.openPosition[1], "Gate closed before the relay delay elapsed");
+        advance(2);
+        Check(lift() < door.openPosition[1], "Second Use did not reverse the gate");
+        advance(150);
+        Check(lift() == door.closedPosition[1], "Gate did not fully close");
+    }
+
+    void TestGateWaitsForPlayer(const std::filesystem::path& path)
+    {
+        const auto level = LoadLevel(path);
+        const auto& door = level.doors.front();
+        SystemRegistry systems;
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(path));
+        Check(systems.Initialize(), "Door demo initialization failed");
+        Check(scene.SendInput("lift_gate", "open"), "Could not open the gate by name");
+        SceneTickInput input{.deltaSeconds = 0.05f};
+        const auto advance = [&](int count)
+        {
+            for (int i = 0; i < count; ++i)
+                scene.Tick(input);
+            return scene.GetFrame({640, 480});
+        };
+        advance(54);
+        input.camera.moveForward = 1;
+        const auto occupied = advance(33);
+        const auto z = EyePosition(occupied.camera)[2];
+        Check(z > door.collider->minimum[2] && z < door.collider->maximum[2],
+              "Player did not enter the doorway");
+
+        input.camera.moveForward = 0;
+        Check(scene.SendInput("lift_gate", "close"), "Could not close the gate by name");
+        const auto height = [&](const SceneFrame& frame)
+        { return frame.instances[door.firstInstance].transform.position[1]; };
+        const auto resting = height(advance(60));
+        Check(resting < door.openPosition[1] &&
+                  resting - door.closedPosition[1] + door.collider->minimum[1] >=
+                      level.player->height - 0.003f,
+              "Gate did not stop above the player");
+        Check(height(advance(10)) == resting, "Gate moved while the doorway was occupied");
+        input.camera.moveForward = 1;
+        advance(15);
+        input.camera.moveForward = 0;
+        Check(height(advance(60)) == door.closedPosition[1],
+              "Gate did not resume closing after the player left");
     }
 
     void ExpectLevelError(const std::filesystem::path& path,
@@ -251,7 +321,10 @@ namespace
             file << R"({"version":1,"camera":{"spawn":"start"},"models":[],"entities":[
                 {"type":"spawn","name":"start","position":[0,0,0]},
                 {"type":"trigger","name":"plate","position":[0,0,0],"halfExtent":[1,1,1],
-                 "onEnter":{"target":"right","input":"open"}},
+                 "onEnter":[{"target":"right","input":"toggle"},{"target":"right","input":"open"}]},
+                {"type":"relay","name":"timer","onTrigger":[
+                 {"target":"right","input":"close","delaySeconds":0.75},
+                 {"target":"right","input":"open","delaySeconds":0.25}]},
                 {"type":"door","name":"left","openOffset":[0,1,0],"model":{"path":)"
                  << std::quoted(model) << R"(,"position":[-2,0,0]}},
                 {"type":"door","name":"right","openOffset":[0,1,0],"model":{"path":)"
@@ -259,9 +332,8 @@ namespace
             Check(file.good(), "Could not write named target fixture");
         }
         const auto level = LoadLevel(path);
-        Check(level.doors.size() == 2 && level.triggers.size() == 1 &&
-                  level.triggers.front().targetDoor == 1,
-              "Event must resolve the named door even when it is not the first door");
+        Check(level.doors.size() == 2 && level.triggers.size() == 1,
+              "Named target fixture must have two doors and one trigger");
         const auto left = level.doors.front().firstInstance;
         const auto right = level.doors.back().firstInstance;
         Check(level.instances[left].mesh == level.instances[right].mesh &&
@@ -269,7 +341,7 @@ namespace
               "Door models must share imported resources");
 
         SystemRegistry systems;
-        auto& scene = systems.Register<IScene, LevelScene>(path);
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(path));
         Check(systems.Initialize(), "Named target level initialization failed");
         const auto wide = scene.GetFrame({1280, 720});
         const auto narrow = scene.GetFrame({320, 640});
@@ -283,7 +355,21 @@ namespace
         const auto frame = scene.GetFrame({640, 480});
         Check(frame.instances[left].transform.position[1] == 0.0f &&
                   std::abs(frame.instances[right].transform.position[1] - 0.5f) < 1e-5f,
-              "A spawn inside the trigger must open only the named door");
+              "Same-time outputs must open only the named door in declaration order");
+
+        Check(!scene.SendInput("missing", "open") && !scene.SendInput("left", "trigger") &&
+                  !scene.SendInput("timer", "open"),
+              "Runtime input must reject unknown targets and incompatible commands");
+        const auto rightHeight = [&](float seconds)
+        { return Step(scene, {.deltaSeconds = seconds}).instances[right].transform.position[1]; };
+        Check(scene.SendInput("right", "toggle") && std::abs(rightHeight(0.25f) - 0.15625f) < 1e-5f,
+              "Toggle must reverse a partially open door");
+        Check(scene.SendInput("right", "open") && std::abs(rightHeight(0.25f) - 0.5f) < 1e-5f,
+              "Open must reverse a closing door");
+        Check(scene.SendInput("right", "close") && rightHeight(0.75f) == 0.0f,
+              "Close must move the door back to its authored position");
+        Check(scene.SendInput("timer", "trigger") && std::abs(rightHeight(1.0f) - 0.15625f) < 1e-5f,
+              "Multiple delayed outputs in one tick must execute in timestamp order");
     }
 
     void TestButtonOcclusion(const std::filesystem::path& demo, const std::filesystem::path& path)
@@ -336,6 +422,7 @@ int main(int argc, char** argv)
         TestDoor(argv[1]);
         TestWalkThroughGate(argv[1]);
         TestDemoButton(argv[1]);
+        TestGateWaitsForPlayer(argv[1]);
         const auto directory = std::filesystem::path(argv[2]);
         std::filesystem::create_directories(directory);
         TestNamedTarget(argv[1], directory / "two_doors.json");
@@ -347,11 +434,19 @@ int main(int argc, char** argv)
         ExpectLevelError(directory / "missing_target.json",
                          R"([{"type":"trigger","name":"plate","position":[0,0,0],
                               "halfExtent":[1,1,1],"onEnter":{"target":"missing","input":"open"}}])",
-                         "onEnter.target does not refer to a door");
+                         "onEnter.target does not name an input target");
         ExpectLevelError(directory / "missing_button_target.json",
                          R"([{"type":"button","name":"button","position":[0,0,0],
                               "halfExtent":[1,1,1],"onUse":{"target":"missing","input":"open"}}])",
-                         "onUse.target does not refer to a door");
+                         "onUse.target does not name an input target");
+        ExpectLevelError(directory / "invalid_relay_input.json",
+                         R"([{"type":"relay","name":"timer",
+                              "onTrigger":{"target":"timer","input":"open"}}])",
+                         "onTrigger.input is unsupported by timer");
+        ExpectLevelError(directory / "invalid_delay.json",
+                         R"([{"type":"relay","name":"timer",
+                              "onTrigger":[{"target":"timer","input":"trigger","delaySeconds":-1}]}])",
+                         "onTrigger[0].delaySeconds must be nonnegative");
         ExpectLevelError(directory / "invalid_bounds.json",
                          R"([{"type":"trigger","name":"plate","position":[0,0,0],
                               "halfExtent":[1,0,1],"onEnter":{"target":"missing","input":"open"}}])",

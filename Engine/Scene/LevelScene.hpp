@@ -1,5 +1,6 @@
 #pragma once
 #include "LevelLoader.hpp"
+#include <map>
 
 namespace Eugenix
 {
@@ -14,21 +15,31 @@ namespace Eugenix
         [[nodiscard]] const SceneAssets& GetAssets() const noexcept override;
         void Tick(const SceneTickInput& input) override;
         [[nodiscard]] SceneFrame GetFrame(RHI::Extent2D extent) const override;
+        // Команда по имени поступает в очередь ближайшего тика.
+        bool SendInput(std::string_view target, std::string_view input);
 
     private:
         struct DoorState
         {
-            float progress = 0.0f;
-            float activationFraction = 0.0f;
-            bool openRequested = false;
+            double progress = 0.0;
+            double updatedAt = 0.0;
+            bool opening = false;
             std::optional<std::size_t> colliderIndex;
         };
 
+        struct PendingInput
+        {
+            LevelTarget target;
+            LevelInput input;
+        };
+
         void CheckTriggers(const std::array<float, 3>& position,
-                           const std::array<float, 3>& initialPosition);
-        void UseButton();
-        void RequestDoorOpen(std::size_t index, float activationFraction);
-        void UpdateDoors(float deltaSeconds);
+                           const std::array<float, 3>& initialPosition,
+                           double elapsed);
+        void UseButton(double at);
+        void EmitOutputs(std::span<const LevelOutput> outputs, double at);
+        void DispatchInputs(double until);
+        void UpdateDoor(std::size_t index, double until);
 
         std::filesystem::path path_;
         std::filesystem::path environmentOverride_;
@@ -38,5 +49,7 @@ namespace Eugenix
         std::vector<AxisAlignedBox> colliders_;
         std::optional<CharacterMovement> player_;
         std::optional<std::array<float, 3>> previousTriggerPosition_;
+        std::multimap<double, PendingInput> pendingInputs_;
+        double simulationSeconds_ = 0.0;
     };
 } // namespace Eugenix
