@@ -134,11 +134,8 @@ namespace Eugenix
 
         SceneUniforms MakeSceneUniforms(const RenderInstance& instance, const SceneFrame& scene)
         {
-            auto model = MakeTransformMatrix(instance.transform);
-            if (instance.nodeMatrix)
-                model = MultiplyTransformMatrices(model, *instance.nodeMatrix);
             return {
-                model,
+                MakeModelMatrix(instance),
                 scene.camera.view,
                 scene.camera.projection,
                 scene.directionalLight.viewProjection,
@@ -788,9 +785,10 @@ namespace Eugenix
                                           RHI::Extent2D extent,
                                           RHI::Format format)
     {
-        if (!console_ || !(console_->ShowColliders() || console_->ShowUseRay()))
+        const auto selection = tools_ ? tools_->GetSelectionBounds() : std::nullopt;
+        if (!selection && (!console_ || !(console_->ShowColliders() || console_->ShowUseRay())))
             return;
-        const auto vertices = BuildDebugOverlay(*scene_, camera, *console_, extent);
+        const auto vertices = BuildDebugOverlay(*scene_, camera, console_, extent, selection);
         if (vertices.empty())
             return;
 
@@ -834,10 +832,13 @@ namespace Eugenix
 
         if (input_)
             UpdateExposureControls(input_->GetFrame(), delta);
-        const auto* ui = tools_ ? tools_->BuildFrame() : nullptr;
         auto* frame = context_.device->BeginFrame(*context_.swapchain);
         if (!frame)
+        {
+            if (tools_)
+                (void)tools_->BuildFrame();
             return;
+        }
         auto& target = *frame->backbuffer;
         const auto format = target.GetDesc().format;
         if (!compositePipeline_ || compositeFormat_ != format)
@@ -856,6 +857,7 @@ namespace Eugenix
         }
         const auto extent = target.GetDesc().extent;
         const auto scene = scene_->GetFrame(extent);
+        const auto* ui = tools_ ? tools_->BuildFrame(&scene.camera) : nullptr;
         for (const auto& instance : scene.instances)
         {
             if (instance.mesh >= sceneResources_.meshes.size() ||

@@ -13,6 +13,7 @@ namespace Eugenix
     inline constexpr char LevelEntityRenamingVersion[] = "EugenixLevelEditing005";
     inline constexpr char LevelEntityDuplicationVersion[] = "EugenixLevelEditing006";
     inline constexpr char LevelEditHistoryVersion[] = "EugenixLevelEditing007";
+    inline constexpr char LevelViewportVersion[] = "EugenixLevelViewport001";
 
     enum class InspectionEntityKind
     {
@@ -164,5 +165,16 @@ namespace Eugenix
         virtual void Redo() = 0;
         // Непрерывное перетаскивание поля записывается одним действием.
         virtual void SetEditGestureActive(bool active) noexcept = 0;
+    };
+
+    class ILevelViewport
+    {
+    public:
+        virtual ~ILevelViewport() = default;
+        // Координаты клика нормализованы относительно кадра, ось Y направлена вниз.
+        [[nodiscard]] virtual std::optional<std::string>
+        PickEntity(const SceneCamera& camera, std::array<float, 2> ndc) const = 0;
+        [[nodiscard]] virtual std::optional<DebugBox>
+        GetSelectionBounds(std::string_view name) const = 0;
     };
 } // namespace Eugenix

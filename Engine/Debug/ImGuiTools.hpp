@@ -1,5 +1,6 @@
 #pragma once
 #include "Core/ISystem.hpp"
+#include "Graphics/Scene.hpp"
 #include <array>
 #include <optional>
 #include <string>
@@ -19,6 +20,7 @@ namespace Eugenix
     class ILevelEntityRenaming;
     class ILevelEntityDuplication;
     class ILevelEditHistory;
+    class ILevelViewport;
     class SDLPlatform;
     struct InspectionEntity;
     struct LevelInspection;
@@ -37,8 +39,10 @@ namespace Eugenix
         void Shutdown() noexcept override;
 
         [[nodiscard]] bool ConsumeInputBlock() noexcept;
-        [[nodiscard]] ImDrawData* BuildFrame();
+        [[nodiscard]] ImDrawData* BuildFrame(const SceneCamera* camera = nullptr);
+        [[nodiscard]] std::optional<DebugBox> GetSelectionBounds() const;
         void SetInspectorOpen(bool open) noexcept;
+        void SetLevelViewport(const ILevelViewport* viewport) noexcept;
 
     private:
         struct LinkDraft
@@ -49,7 +53,8 @@ namespace Eugenix
         };
 
         void ProcessEvent(const SDL_Event& event);
-        void DrawInspector();
+        void DrawInspector(const SceneCamera* camera);
+        void SelectFromViewport(const SceneCamera* camera);
         void DrawAddEntity();
         void DrawRenameEntity(const InspectionEntity& entity);
         void DrawDuplicateEntity(const InspectionEntity& entity);
@@ -71,6 +76,7 @@ namespace Eugenix
         ILevelEntityRenaming* entityRenamer_;
         ILevelEntityDuplication* entityDuplicator_;
         ILevelEditHistory* history_;
+        const ILevelViewport* viewport_ = nullptr;
         SDLPlatform* platform_ = nullptr;
         DebugConsole* console_ = nullptr;
         ImGuiContext* context_ = nullptr;

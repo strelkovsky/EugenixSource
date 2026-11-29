@@ -37,36 +37,36 @@ namespace Eugenix
             return true;
         }
 
-        std::optional<double> SegmentEntry(const AxisAlignedBox& box,
-                                           const std::array<float, 3>& from,
-                                           const std::array<float, 3>& to)
-        {
-            double enter = 0.0;
-            double leave = 1.0;
-            for (std::size_t axis = 0; axis < from.size(); ++axis)
-            {
-                const double start = from[axis];
-                const double step = static_cast<double>(to[axis]) - start;
-                const double minimum = box.minimum[axis] - start;
-                const double maximum = box.maximum[axis] - start;
-                if (step == 0.0)
-                {
-                    if (minimum > 0.0 || maximum < 0.0)
-                        return std::nullopt;
-                    continue;
-                }
-                const double firstPlane = minimum / step;
-                const double lastPlane = maximum / step;
-                const auto [first, last] = std::minmax(firstPlane, lastPlane);
-                enter = std::max(enter, first);
-                leave = std::min(leave, last);
-                if (enter > leave)
-                    return std::nullopt;
-            }
-            return enter;
-        }
     } // namespace
 
+    std::optional<double> LevelScene::SegmentEntry(const AxisAlignedBox& box,
+                                                   const std::array<float, 3>& from,
+                                                   const std::array<float, 3>& to)
+    {
+        double enter = 0.0;
+        double leave = 1.0;
+        for (std::size_t axis = 0; axis < from.size(); ++axis)
+        {
+            const double start = from[axis];
+            const double step = static_cast<double>(to[axis]) - start;
+            const double minimum = box.minimum[axis] - start;
+            const double maximum = box.maximum[axis] - start;
+            if (step == 0.0)
+            {
+                if (minimum > 0.0 || maximum < 0.0)
+                    return std::nullopt;
+                continue;
+            }
+            const double firstPlane = minimum / step;
+            const double lastPlane = maximum / step;
+            const auto [first, last] = std::minmax(firstPlane, lastPlane);
+            enter = std::max(enter, first);
+            leave = std::min(leave, last);
+            if (enter > leave)
+                return std::nullopt;
+        }
+        return enter;
+    }
     LevelScene::LevelScene(std::filesystem::path path,
                            std::filesystem::path environmentOverride,
                            LogFunction log)
@@ -93,6 +93,7 @@ namespace Eugenix
     void LevelScene::InitializeLevel(LoadedLevel level)
     {
         level_ = std::move(level);
+        BuildMeshBounds();
         editedEntities_.reserve(level_.entities.size());
         editedIoSources_.reserve(level_.entities.size());
         camera_.Reset(level_.camera);
@@ -126,6 +127,7 @@ namespace Eugenix
         previousTriggerPosition_.reset();
         lastUseRay_.reset();
         pendingInputs_.clear();
+        meshBounds_.clear();
         editedEntities_.clear();
         editedIoSources_.clear();
         entityDraft_.reset();

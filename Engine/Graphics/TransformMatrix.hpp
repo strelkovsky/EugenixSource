@@ -40,4 +40,10 @@ namespace Eugenix
                     result[column * 4 + row] += left[k * 4 + row] * right[column * 4 + k];
         return result;
     }
+
+    inline std::array<float, 16> MakeModelMatrix(const RenderInstance& instance)
+    {
+        const auto model = MakeTransformMatrix(instance.transform);
+        return instance.nodeMatrix ? MultiplyTransformMatrices(model, *instance.nodeMatrix) : model;
+    }
 } // namespace Eugenix

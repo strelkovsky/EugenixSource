@@ -2,6 +2,7 @@
 #include "Core/SystemRegistry.hpp"
 #include "FileSystem/FileIO.hpp"
 #include "Graphics/NullRenderer.hpp"
+#include "Graphics/TransformMatrix.hpp"
 #include "Scene/LevelScene.hpp"
 #include <nlohmann/json.hpp>
 #include <cmath>
@@ -1236,6 +1237,57 @@ namespace
         Check(lift() > door.closedPosition[1], "The restored relay failed to open the door");
     }
 
+    void TestViewportPicking(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        const auto path = CopyDoorDemo(demo, dir);
+        SystemRegistry systems;
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(path));
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize(), "Viewport fixture initialization failed");
+        const auto pick = [&](RHI::Extent2D extent, const std::array<float, 3>& point)
+        {
+            const auto camera = scene.GetFrame(extent).camera;
+            const auto matrix = MultiplyTransformMatrices(camera.projection, camera.view);
+            std::array<float, 4> clip{};
+            for (std::size_t row = 0; row < clip.size(); ++row)
+                clip[row] = matrix[12 + row] + matrix[row] * point[0] + matrix[4 + row] * point[1] +
+                            matrix[8 + row] * point[2];
+            return scene.PickEntity(camera, {clip[0] / clip[3], clip[1] / clip[3]});
+        };
+        constexpr std::array button{1.22f, 1.30f, -0.45f};
+        Check(pick({1280, 720}, button) == "wall_button" &&
+                  pick({640, 480}, button) == "wall_button",
+              "The wall button must be pickable at both viewport aspect ratios");
+        Check(pick({1280, 720}, {0.15f, 1.10f, -0.85f}) == "lift_gate",
+              "The door geometry did not receive its click");
+        Check(pick({1280, 720}, {0.0f, 0.14f, 1.85f}) == "floor_plate",
+              "The plate geometry did not receive its click");
+        Check(!scene.PickEntity(scene.GetFrame({1280, 720}).camera, {1.01f, 0.0f}) &&
+                  !scene.GetSelectionBounds("gate_relay"),
+              "An out-of-viewport click or relay must have no spatial selection");
+
+        const auto closed = scene.GetSelectionBounds("lift_gate");
+        Check(closed && closed->kind == DebugBoxKind::Selection &&
+                  scene.SendInput("lift_gate", "open"),
+              "The door must have selection bounds and accept its open command");
+        scene.Tick({.deltaSeconds = 3.0f});
+        const auto opened = scene.GetSelectionBounds("lift_gate");
+        Check(opened && std::abs(opened->minimum[1] - closed->minimum[1] - 2.6f) < 0.0001f &&
+                  std::abs(opened->maximum[1] - closed->maximum[1] - 2.6f) < 0.0001f,
+              "The selection box must follow the moving door");
+
+        nlohmann::json document;
+        {
+            std::ifstream file(path);
+            document = nlohmann::json::parse(file);
+        }
+        // Модель без имени перекрывает кнопку между ней и точкой появления.
+        document["models"].push_back({{"path", "door_panel.gltf"}, {"position", {1.22, 0, 0.4}}});
+        std::ofstream(path) << document;
+        Check(scene.Reload(systems, renderer) && !pick({1280, 720}, button),
+              "The click must stop at unowned geometry in front of the button");
+    }
+
     void TestTransformEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
     {
         const auto path = CopyDoorDemo(demo, dir);
@@ -1353,6 +1405,7 @@ int main(int argc, char** argv)
         TestEntityRenaming(argv[1], directory / "entity-rename");
         TestEntityDuplication(argv[1], directory / "entity-duplicate");
         TestEditHistory(argv[1], directory / "edit-history");
+        TestViewportPicking(argv[1], directory / "viewport-picking");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",

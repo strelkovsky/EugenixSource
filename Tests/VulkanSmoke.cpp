@@ -61,8 +61,9 @@ namespace
         auto* entityRenamer = game.GetLevelEntityRenaming();
         auto* entityDuplicator = game.GetLevelEntityDuplication();
         auto* history = game.GetLevelEditHistory();
+        const auto* viewport = game.GetLevelViewport();
         if (!inspection || !editor || !ioEditor || !ioStructure || !entityEditor ||
-            !entityRenamer || !entityDuplicator || !history || editor != ioEditor ||
+            !entityRenamer || !entityDuplicator || !history || !viewport || editor != ioEditor ||
             ioEditor != ioStructure || ioStructure != entityEditor ||
             entityEditor != entityRenamer || entityRenamer != entityDuplicator ||
             entityDuplicator != history)
@@ -75,6 +76,7 @@ namespace
                                                                                  entityRenamer,
                                                                                  entityDuplicator,
                                                                                  history);
+        tools.SetLevelViewport(viewport);
         systems.DependsOn<Eugenix::ImGuiTools, Eugenix::IPlatform, Eugenix::IScene>();
         systems.UsesIfPresent<Eugenix::ImGuiTools, Eugenix::DebugConsole>();
         systems.DependsOn<Eugenix::IInputSystem, Eugenix::IPlatform>();
@@ -124,6 +126,8 @@ namespace
                 !hasLink("wall_button", "gate_relay", "onUse", "trigger", 0.0f) ||
                 !hasLink("gate_relay", "lift_gate", "onTrigger", "toggle", 0.5f))
                 throw std::runtime_error("Door demo inspection is missing entities or I/O links");
+            if (!viewport->GetSelectionBounds("wall_button"))
+                throw std::runtime_error("The viewport interface is missing the button bounds");
             const auto doorPosition = [&]
             {
                 const auto level = inspection->InspectLevel();

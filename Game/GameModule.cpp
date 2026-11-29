@@ -11,7 +11,7 @@ namespace Eugenix
 {
     namespace
     {
-        class GameModule final : public IGameModule, public ILevelEditHistory
+        class GameModule final : public IGameModule, public ILevelEditHistory, public ILevelViewport
         {
         public:
             void Configure(const GameLaunchOptions& options) override
@@ -77,6 +77,19 @@ namespace Eugenix
             std::optional<DebugUseRay> GetDebugUseRay() const override
             {
                 return scene_->GetDebugUseRay();
+            }
+
+            std::optional<std::string> PickEntity(const SceneCamera& camera,
+                                                  std::array<float, 2> ndc) const override
+            {
+                const auto* viewport = dynamic_cast<const ILevelViewport*>(scene_.get());
+                return viewport ? viewport->PickEntity(camera, ndc) : std::nullopt;
+            }
+
+            std::optional<DebugBox> GetSelectionBounds(std::string_view name) const override
+            {
+                const auto* viewport = dynamic_cast<const ILevelViewport*>(scene_.get());
+                return viewport ? viewport->GetSelectionBounds(name) : std::nullopt;
             }
 
             LevelInspection InspectLevel() const override
@@ -246,8 +259,10 @@ namespace Eugenix
         const bool entityDuplication =
             name && std::strcmp(name, LevelEntityDuplicationVersion) == 0;
         const bool editHistory = name && std::strcmp(name, LevelEditHistoryVersion) == 0;
+        const bool viewport = name && std::strcmp(name, LevelViewportVersion) == 0;
         const bool supported = game || inspection || editing || ioEditing || ioStructureEditing ||
-                               entityEditing || entityRenaming || entityDuplication || editHistory;
+                               entityEditing || entityRenaming || entityDuplication ||
+                               editHistory || viewport;
         if (returnCode)
             *returnCode =
                 static_cast<int>(supported ? InterfaceResult::Ok : InterfaceResult::Unsupported);
@@ -258,6 +273,8 @@ namespace Eugenix
             return static_cast<IGameModule*>(&module);
         if (inspection)
             return static_cast<ILevelInspection*>(&module);
+        if (viewport)
+            return static_cast<ILevelViewport*>(&module);
         if (editing)
             return static_cast<ILevelEditing*>(&module);
         if (ioEditing)

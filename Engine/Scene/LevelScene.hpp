@@ -6,7 +6,7 @@
 
 namespace Eugenix
 {
-    class LevelScene final : public IScene, public ILevelEditHistory
+    class LevelScene final : public IScene, public ILevelEditHistory, public ILevelViewport
     {
     public:
         explicit LevelScene(std::filesystem::path path,
@@ -21,6 +21,10 @@ namespace Eugenix
         bool Reload(SystemRegistry& systems, IRenderer& renderer) override;
         void CollectDebugBoxes(std::vector<DebugBox>& boxes) const override;
         [[nodiscard]] std::optional<DebugUseRay> GetDebugUseRay() const override;
+        [[nodiscard]] std::optional<std::string>
+        PickEntity(const SceneCamera& camera, std::array<float, 2> ndc) const override;
+        [[nodiscard]] std::optional<DebugBox>
+        GetSelectionBounds(std::string_view name) const override;
         [[nodiscard]] LevelInspection InspectLevel() const override;
         [[nodiscard]] std::optional<Transform>
         GetEditableTransform(std::string_view name) const override;
@@ -89,6 +93,12 @@ namespace Eugenix
         };
 
         void InitializeLevel(LoadedLevel level);
+        void BuildMeshBounds();
+        [[nodiscard]] const AxisAlignedBox* InteractionBounds(std::size_t entity) const;
+        [[nodiscard]] bool IsInInspector(const InspectionEntity& entity) const;
+        [[nodiscard]] static std::optional<double> SegmentEntry(const AxisAlignedBox& box,
+                                                                const std::array<float, 3>& from,
+                                                                const std::array<float, 3>& to);
         [[nodiscard]] LevelScene& EditingScene() noexcept;
         [[nodiscard]] std::unique_ptr<LevelScene> LoadEditorScene(const Document& document) const;
         [[nodiscard]] EditState CaptureEditState();
@@ -116,6 +126,7 @@ namespace Eugenix
         LogFunction log_;
         const IFileSystem* files_ = nullptr;
         LoadedLevel level_;
+        std::vector<AxisAlignedBox> meshBounds_;
         Document savedDocument_;
         std::optional<EntityDraft> entityDraft_;
         std::vector<std::size_t> editedEntities_;

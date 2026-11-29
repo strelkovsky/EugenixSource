@@ -97,12 +97,13 @@ namespace Eugenix
 
         void DrawBox(Overlay& overlay, const SceneCamera& camera, const DebugBox& box)
         {
-            constexpr std::array<Color, 5> colors{{
+            constexpr std::array<Color, 6> colors{{
                 {0.12f, 0.65f, 1.0f},
                 {1.0f, 0.75f, 0.12f},
                 {0.85f, 0.35f, 1.0f},
                 {0.22f, 1.0f, 0.46f},
                 {0.82f, 0.87f, 0.93f},
+                {0.18f, 0.92f, 1.0f},
             }};
             std::array<ClipPoint, 8> corners;
             for (std::size_t bits = 0; bits < corners.size(); ++bits)
@@ -118,7 +119,7 @@ namespace Eugenix
                         overlay.WorldLine(corners[bits],
                                           corners[bits | axis],
                                           colors[static_cast<std::size_t>(box.kind)],
-                                          1.5f);
+                                          box.kind == DebugBoxKind::Selection ? 2.5f : 1.5f);
         }
 
         void DrawRay(Overlay& overlay, const SceneCamera& camera, const DebugUseRay& ray)
@@ -143,20 +144,23 @@ namespace Eugenix
 
     std::vector<DebugOverlayVertex> BuildDebugOverlay(const IScene& scene,
                                                       const SceneCamera& camera,
-                                                      const DebugConsole& console,
-                                                      RHI::Extent2D extent)
+                                                      const DebugConsole* console,
+                                                      RHI::Extent2D extent,
+                                                      const std::optional<DebugBox>& selection)
     {
         Overlay overlay{extent, {}};
-        if (console.ShowColliders())
+        if (console && console->ShowColliders())
         {
             std::vector<DebugBox> boxes;
             scene.CollectDebugBoxes(boxes);
             for (const auto& box : boxes)
                 DrawBox(overlay, camera, box);
         }
-        if (console.ShowUseRay())
+        if (console && console->ShowUseRay())
             if (const auto ray = scene.GetDebugUseRay())
                 DrawRay(overlay, camera, *ray);
+        if (selection)
+            DrawBox(overlay, camera, *selection);
         return std::move(overlay.vertices);
     }
 } // namespace Eugenix

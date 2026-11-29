@@ -104,7 +104,8 @@ namespace Eugenix
         Door,
         Trigger,
         Button,
-        Player
+        Player,
+        Selection
     };
 
     struct DebugBox

@@ -58,6 +58,7 @@ if(EUGENIX_BUILD_APP OR BUILD_TESTING)
         Engine/Scene/LevelLoader.cpp
         Engine/Scene/LevelTransform.cpp
         Engine/Scene/LevelScene.cpp
+        Engine/Scene/LevelViewport.cpp
         Engine/Scene/SceneCameraController.cpp
         Engine/Scene/SceneLighting.cpp)
     target_link_libraries(EugenixScene PUBLIC EugenixRHI EugenixPhysics PRIVATE EugenixResources EugenixFileIO nlohmann_json::nlohmann_json)

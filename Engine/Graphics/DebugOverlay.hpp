@@ -11,8 +11,10 @@ namespace Eugenix
         std::array<float, 3> color;
     };
 
-    [[nodiscard]] std::vector<DebugOverlayVertex> BuildDebugOverlay(const IScene& scene,
-                                                                    const SceneCamera& camera,
-                                                                    const DebugConsole& console,
-                                                                    RHI::Extent2D extent);
+    [[nodiscard]] std::vector<DebugOverlayVertex>
+    BuildDebugOverlay(const IScene& scene,
+                      const SceneCamera& camera,
+                      const DebugConsole* console,
+                      RHI::Extent2D extent,
+                      const std::optional<DebugBox>& selection);
 } // namespace Eugenix

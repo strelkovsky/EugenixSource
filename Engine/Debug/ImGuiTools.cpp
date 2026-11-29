@@ -123,6 +123,18 @@ namespace Eugenix
         consumeNextInput_ = true;
     }
 
+    void ImGuiTools::SetLevelViewport(const ILevelViewport* viewport) noexcept
+    {
+        viewport_ = viewport;
+    }
+
+    std::optional<DebugBox> ImGuiTools::GetSelectionBounds() const
+    {
+        return inspectorOpen_ && viewport_ && !selected_.empty()
+                   ? viewport_->GetSelectionBounds(selected_)
+                   : std::nullopt;
+    }
+
     bool ImGuiTools::ConsumeInputBlock() noexcept
     {
         return std::exchange(consumeNextInput_, false) || inspectorOpen_ ||
@@ -159,14 +171,14 @@ namespace Eugenix
         ImGui_ImplSDL3_ProcessEvent(&event);
     }
 
-    ImDrawData* ImGuiTools::BuildFrame()
+    ImDrawData* ImGuiTools::BuildFrame(const SceneCamera* camera)
     {
         ImGui::SetCurrentContext(context_);
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
         editGestureSeen_ = false;
         if (inspectorOpen_)
-            DrawInspector();
+            DrawInspector(camera);
         if (history_ && !editGestureSeen_)
             history_->SetEditGestureActive(false);
         if (console_ && console_->IsOpen())
@@ -175,7 +187,33 @@ namespace Eugenix
         return ImGui::GetDrawData();
     }
 
-    void ImGuiTools::DrawInspector()
+    void ImGuiTools::SelectFromViewport(const SceneCamera* camera)
+    {
+        const auto& io = ImGui::GetIO();
+        if (!viewport_ || !camera || !ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+            io.WantCaptureMouse || ImGui::IsAnyItemActive() ||
+            ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+            return;
+
+        const auto origin = ImGui::GetMainViewport()->Pos;
+        const auto mouse = io.MousePos;
+        const auto window = ImGui::GetWindowPos();
+        const auto size = ImGui::GetWindowSize();
+        // В первом кадре открытое окно ещё может не учитываться в WantCaptureMouse.
+        if (mouse.x >= window.x && mouse.x < window.x + size.x && mouse.y >= window.y &&
+            mouse.y < window.y + size.y)
+            return;
+        const float x = mouse.x - origin.x;
+        const float y = mouse.y - origin.y;
+        if (x < 0.0f || y < 0.0f || x >= io.DisplaySize.x || y >= io.DisplaySize.y)
+            return;
+        const auto candidate = viewport_->PickEntity(
+            *camera, {2.0f * x / io.DisplaySize.x - 1.0f, 2.0f * y / io.DisplaySize.y - 1.0f});
+        if (candidate)
+            selected_ = *candidate;
+    }
+
+    void ImGuiTools::DrawInspector(const SceneCamera* camera)
     {
         const auto display = ImGui::GetIO().DisplaySize;
         const float width = std::clamp(display.x - 28.0f, 160.0f, 650.0f);
@@ -184,6 +222,8 @@ namespace Eugenix
                                 ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize({width, height}, ImGuiCond_FirstUseEver);
         const bool visible = ImGui::Begin("Level Inspector", &inspectorOpen_);
+        if (inspectorOpen_)
+            SelectFromViewport(camera);
         if (visible)
         {
             const bool canEditEntities = entityEditor_ && entityEditor_->CanEditEntities();

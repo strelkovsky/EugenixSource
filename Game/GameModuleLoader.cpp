@@ -89,6 +89,14 @@ namespace Eugenix
         return status == static_cast<int>(InterfaceResult::Ok) ? editor : nullptr;
     }
 
+    const ILevelViewport* GameModuleLoader::GetLevelViewport() const noexcept
+    {
+        int status = static_cast<int>(InterfaceResult::Unsupported);
+        const auto* viewport =
+            static_cast<ILevelViewport*>(factory_(LevelViewportVersion, &status));
+        return status == static_cast<int>(InterfaceResult::Ok) ? viewport : nullptr;
+    }
+
     IScene& GameModuleLoader::RegisterScene(SystemRegistry& systems,
                                             const GameLaunchOptions& options) const
     {
