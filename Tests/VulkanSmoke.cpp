@@ -57,12 +57,13 @@ namespace
         auto* editor = game.GetLevelEditing();
         auto* ioEditor = game.GetLevelIoEditing();
         auto* ioStructure = game.GetLevelIoStructureEditing();
-        if (!inspection || !editor || !ioEditor || !ioStructure || editor != ioEditor ||
-            ioEditor != ioStructure)
+        auto* entityEditor = game.GetLevelEntityEditing();
+        if (!inspection || !editor || !ioEditor || !ioStructure || !entityEditor ||
+            editor != ioEditor || ioEditor != ioStructure || ioStructure != entityEditor)
             throw std::runtime_error(
                 "Game module did not expose compatible level editing interfaces");
         auto& tools = systems.Register<Eugenix::ImGuiTools, Eugenix::ImGuiTools>(
-            inspection, editor, ioStructure);
+            inspection, editor, ioStructure, entityEditor);
         systems.DependsOn<Eugenix::ImGuiTools, Eugenix::IPlatform, Eugenix::IScene>();
         systems.UsesIfPresent<Eugenix::ImGuiTools, Eugenix::DebugConsole>();
         systems.DependsOn<Eugenix::IInputSystem, Eugenix::IPlatform>();

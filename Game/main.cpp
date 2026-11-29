@@ -65,7 +65,8 @@ int main(int argc, char** argv)
         systems.Register<Eugenix::ImGuiTools, Eugenix::ImGuiTools>(
             gameModule.GetLevelInspection(),
             gameModule.GetLevelEditing(),
-            gameModule.GetLevelIoStructureEditing());
+            gameModule.GetLevelIoStructureEditing(),
+            gameModule.GetLevelEntityEditing());
         systems.Register<Eugenix::IInputSystem, Eugenix::SDLInputSystem>();
         systems.Register<Eugenix::IRenderer, Eugenix::VulkanRenderer>();
         gameModule.RegisterScene(systems, options);

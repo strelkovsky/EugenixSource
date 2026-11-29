@@ -44,8 +44,10 @@ namespace Eugenix
 
     ImGuiTools::ImGuiTools(const ILevelInspection* level,
                            ILevelEditing* editor,
-                           ILevelIoStructureEditing* ioEditor) noexcept
-        : level_(level), editor_(editor), ioEditor_(ioEditor)
+                           ILevelIoStructureEditing* ioEditor,
+                           ILevelEntityEditing* entityEditor) noexcept
+        : level_(level ? level : entityEditor), editor_(editor ? editor : entityEditor),
+          ioEditor_(ioEditor ? ioEditor : entityEditor), entityEditor_(entityEditor)
     {
     }
 
@@ -177,8 +179,18 @@ namespace Eugenix
         const bool visible = ImGui::Begin("Level Inspector", &inspectorOpen_);
         if (visible)
         {
+            const bool canEditEntities = entityEditor_ && entityEditor_->CanEditEntities();
+            if (canEditEntities)
+            {
+                DrawSaveLevel();
+                DrawAddEntity();
+                if (entityEditor_->NeedsEntityReload())
+                    ImGui::TextDisabled(editor_->HasUnsavedChanges()
+                                            ? "Save and reload to apply entity changes"
+                                            : "Reload to apply entity changes");
+            }
             const auto level = level_ ? level_->InspectLevel() : LevelInspection{};
-            if (editor_ && !level.entities.empty())
+            if (!canEditEntities && editor_ && !level.entities.empty())
                 DrawSaveLevel();
             if (level.entities.empty())
                 ImGui::TextDisabled("No named entities in the current scene");
@@ -210,6 +222,11 @@ namespace Eugenix
                 ImGui::BeginChild("selection", {0, 0});
                 ImGui::PushID(selected->name.c_str());
                 ImGui::TextUnformatted(selected->name.c_str());
+                if (canEditEntities)
+                {
+                    ImGui::SameLine();
+                    DrawRemoveEntity(*selected);
+                }
                 ImGui::TextDisabled("%s", KindName(selected->kind));
                 DrawTransform(*selected);
                 const auto index = static_cast<std::size_t>(selected - level.entities.begin());
@@ -220,6 +237,112 @@ namespace Eugenix
             }
         }
         ImGui::End();
+    }
+
+    void ImGuiTools::DrawAddEntity()
+    {
+        if (ImGui::Button("Add entity"))
+        {
+            newEntityKind_ = static_cast<std::size_t>(InspectionEntityKind::Relay);
+            newEntityName_.fill(0);
+            newEntityModel_.fill(0);
+            newEntityPosition_ = {};
+            entityDialogError_.clear();
+            ImGui::OpenPopup("Add entity");
+        }
+        if (!ImGui::BeginPopupModal("Add entity", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            return;
+
+        constexpr std::array kinds{InspectionEntityKind::Spawn,
+                                   InspectionEntityKind::Trigger,
+                                   InspectionEntityKind::Button,
+                                   InspectionEntityKind::Relay,
+                                   InspectionEntityKind::Door};
+        const auto kind = kinds[newEntityKind_];
+        ImGui::SetNextItemWidth(250.0f);
+        if (ImGui::BeginCombo("Type", KindName(kind)))
+        {
+            for (std::size_t i = 0; i < kinds.size(); ++i)
+            {
+                if (ImGui::Selectable(KindName(kinds[i]), kind == kinds[i]))
+                {
+                    newEntityKind_ = i;
+                    newEntityPosition_[1] = kinds[i] == InspectionEntityKind::Spawn ? 1.58f : 0.0f;
+                }
+                if (kind == kinds[i])
+                    ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SetNextItemWidth(250.0f);
+        ImGui::InputText("Name", newEntityName_.data(), newEntityName_.size());
+        if (kind != InspectionEntityKind::Relay)
+        {
+            ImGui::SetNextItemWidth(250.0f);
+            ImGui::InputFloat3("Position", newEntityPosition_.data(), "%.3f");
+        }
+        if (kind == InspectionEntityKind::Door || kind == InspectionEntityKind::Trigger ||
+            kind == InspectionEntityKind::Button)
+        {
+            ImGui::SetNextItemWidth(250.0f);
+            const auto* hint = kind == InspectionEntityKind::Door ? "Required" : "Optional";
+            ImGui::InputTextWithHint(
+                "glTF model path", hint, newEntityModel_.data(), newEntityModel_.size());
+        }
+
+        if (ImGui::Button("Create"))
+        {
+            try
+            {
+                entityEditor_->AddEntity(
+                    {kind, newEntityName_.data(), newEntityPosition_, newEntityModel_.data()});
+                selected_ = newEntityName_.data();
+                editorStatus_.clear();
+                ImGui::CloseCurrentPopup();
+            }
+            catch (const std::exception& error)
+            {
+                entityDialogError_ = error.what();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel"))
+            ImGui::CloseCurrentPopup();
+        if (!entityDialogError_.empty())
+            ImGui::TextWrapped("%s", entityDialogError_.c_str());
+        ImGui::EndPopup();
+    }
+
+    void ImGuiTools::DrawRemoveEntity(const InspectionEntity& entity)
+    {
+        if (ImGui::SmallButton("Remove entity"))
+        {
+            entityDialogError_.clear();
+            ImGui::OpenPopup("Remove entity");
+        }
+        if (!ImGui::BeginPopupModal("Remove entity", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            return;
+        ImGui::Text("Remove %s and its I/O links?", entity.name.c_str());
+        if (ImGui::Button("Remove"))
+        {
+            try
+            {
+                entityEditor_->RemoveEntity(entity.name);
+                selected_.clear();
+                editorStatus_.clear();
+                ImGui::CloseCurrentPopup();
+            }
+            catch (const std::exception& error)
+            {
+                entityDialogError_ = error.what();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel"))
+            ImGui::CloseCurrentPopup();
+        if (!entityDialogError_.empty())
+            ImGui::TextWrapped("%s", entityDialogError_.c_str());
+        ImGui::EndPopup();
     }
 
     void ImGuiTools::DrawLinks(const LevelInspection& level, std::size_t entity, bool outgoing)

@@ -832,6 +832,115 @@ namespace
               "Deleting a changed row must preserve the file and pending editor changes");
     }
 
+    void TestEntityEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        const auto path = CopyDoorDemo(demo, dir);
+        const auto readDocument = [&]
+        {
+            std::ifstream file(path);
+            return nlohmann::json::parse(file);
+        };
+        const auto findEntity = [](const auto& document, std::string_view name) -> const auto&
+        {
+            const auto& entries = document.at("entities");
+            const auto found = std::ranges::find_if(
+                entries, [&](const auto& entry) { return entry.at("name") == name; });
+            Check(found != entries.end(), "Entity missing from the saved level");
+            return *found;
+        };
+        const auto authored = readDocument();
+        const auto door = LoadLevel(path).doors.front();
+
+        SystemRegistry systems;
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(path));
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize() && scene.CanEditEntities(), "Could not start the entity editor");
+
+        auto plate = scene.GetEditableTransform("floor_plate").value();
+        plate.scale[0] = 0.9f;
+        scene.SetEntityTransform("floor_plate", plate);
+        scene.AddEntity({InspectionEntityKind::Relay, "editor_relay"});
+        const auto draft = scene.InspectLevel();
+        const auto entityIndex = [&](std::string_view name)
+        {
+            const auto entry = std::ranges::find(draft.entities, name, &InspectionEntity::name);
+            Check(entry != draft.entities.end(), "New entity missing from inspector");
+            return static_cast<std::size_t>(entry - draft.entities.begin());
+        };
+        const auto button = std::ranges::find(
+            draft.connections, entityIndex("wall_button"), &InspectionConnection::source);
+        Check(button != draft.connections.end(), "Demo button output is missing");
+        scene.SetConnection(static_cast<std::size_t>(button - draft.connections.begin()),
+                            "editor_relay",
+                            "trigger",
+                            0.0f);
+        scene.AddConnection(entityIndex("editor_relay"), "lift_gate", "open", 1.25f);
+        scene.AddConnection(entityIndex("gate_relay"), "editor_relay", "trigger", 4.0f);
+        Check(scene.HasUnsavedChanges() && scene.NeedsEntityReload() &&
+                  readDocument() == authored && !scene.SendInput("editor_relay", "trigger"),
+              "A staged entity should appear in the editor before reaching disk or gameplay");
+        scene.SaveLevel();
+
+        const auto saved = readDocument();
+        Check(!scene.HasUnsavedChanges() && scene.NeedsEntityReload() &&
+                  findEntity(saved, "editor_relay")["onTrigger"]["target"] == "lift_gate" &&
+                  findEntity(saved, "wall_button")["onUse"]["target"] == "editor_relay" &&
+                  findEntity(saved, "floor_plate")["transform"]["scale"][0] == plate.scale[0],
+              "One save must preserve entity, I/O, and earlier transform changes");
+        Check(scene.Reload(systems, renderer) && !scene.NeedsEntityReload(),
+              "The level with the new relay did not reload");
+
+        const auto pressButton = [&]
+        {
+            // Обходим напольную плиту, чтобы дверь могла открыться только от кнопки.
+            scene.Tick({.deltaSeconds = 0.4f, .camera = {.moveRight = 1}});
+            scene.Tick({.deltaSeconds = 0.9f, .camera = {.moveForward = 1}});
+            scene.Tick({.camera = {.usePressed = true}});
+            const auto ray = scene.GetDebugUseRay();
+            Check(ray && ray->result == DebugRayResult::Button, "Could not press the demo button");
+        };
+        const auto lift = [&]
+        { return scene.GetFrame({640, 480}).instances[door.firstInstance].transform.position[1]; };
+        pressButton();
+        scene.Tick({.deltaSeconds = 1.24f});
+        Check(lift() == door.closedPosition[1], "The new relay opened the door too early");
+        scene.Tick({.deltaSeconds = 0.02f});
+        Check(lift() > door.closedPosition[1], "The new relay did not open the door after reload");
+
+        scene.RemoveEntity("editor_relay");
+        const auto cleaned = scene.InspectLevel();
+        Check(std::ranges::find(cleaned.entities, "editor_relay", &InspectionEntity::name) ==
+                      cleaned.entities.end() &&
+                  cleaned.connections.size() == 2,
+              "Deleting the relay must clean the inspector's incoming and outgoing links");
+        scene.SaveLevel();
+        const auto removed = readDocument();
+        const auto& relayOutputs = findEntity(removed, "gate_relay")["onTrigger"];
+        Check(!findEntity(removed, "wall_button").contains("onUse") && relayOutputs.is_array() &&
+                  relayOutputs.size() == 1 &&
+                  relayOutputs.front() == findEntity(authored, "gate_relay")["onTrigger"],
+              "Deleting a target must clean both JSON output shapes and preserve unrelated links");
+        Check(scene.Reload(systems, renderer) && !scene.SendInput("editor_relay", "trigger"),
+              "The removed relay is still an input target after reload");
+        pressButton();
+        scene.Tick({.deltaSeconds = 3.0f});
+        Check(lift() == door.closedPosition[1], "The button still reached the removed relay");
+
+        const auto camera = scene.GetFrame({640, 480}).camera.view;
+        Check(scene.Reload(systems, renderer), "Could not reset the camera");
+        const auto spawnView = scene.GetFrame({640, 480}).camera.view;
+        Check(camera != spawnView, "Expected the button route to move the camera");
+        scene.RemoveEntity("entrance");
+        scene.SaveLevel();
+        Check(!readDocument()["camera"].contains("spawn") && scene.Reload(systems, renderer),
+              "Level with an inline camera did not reload");
+        Check(std::ranges::equal(scene.GetFrame({640, 480}).camera.view,
+                                 spawnView,
+                                 [](float lhs, float rhs)
+                                 { return std::abs(lhs - rhs) < 0.00001f; }),
+              "Deleting the active spawn must preserve the effective camera pose");
+    }
+
     void TestTransformEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
     {
         const auto path = CopyDoorDemo(demo, dir);
@@ -945,6 +1054,7 @@ int main(int argc, char** argv)
         TestTransformEditing(argv[1], directory / "transform-edit");
         TestIoEditing(argv[1], directory / "io-edit");
         TestIoStructureEditing(argv[1], directory / "io-structure-edit");
+        TestEntityEditing(argv[1], directory / "entity-edit");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",

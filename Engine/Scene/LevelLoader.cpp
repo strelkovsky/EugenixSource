@@ -1,4 +1,4 @@
-#include "LevelLoader.hpp"
+#include "LevelDocument.hpp"
 #include "FileSystem/FileIO.hpp"
 #include "Graphics/TransformMatrix.hpp"
 #include "Resources/ResourceCache.hpp"
@@ -20,8 +20,10 @@ namespace Eugenix
     namespace
     {
         using Json = nlohmann::json;
+        using OrderedJson = nlohmann::ordered_json;
         using Vector = std::array<float, 3>;
         using Spawns = std::unordered_map<std::string, SceneCameraSpawn>;
+        constexpr std::array EntityTypes{"spawn", "trigger", "button", "relay", "door"};
 
         void ExpectObject(const Json& value, std::string_view name)
         {
@@ -376,9 +378,11 @@ namespace Eugenix
                     }
                     else if (type == "relay")
                     {
-                        level.targets.emplace(
-                            name,
-                            LevelTarget{LevelTargetKind::Relay, level.relays.size(), entityIndex});
+                        placement.objectIndex = level.relays.size();
+                        level.targets.emplace(name,
+                                              LevelTarget{LevelTargetKind::Relay,
+                                                          placement.objectIndex,
+                                                          entityIndex});
                         level.relays.emplace_back();
                         level.entities.push_back({name, InspectionEntityKind::Relay, {}});
                     }
@@ -469,12 +473,19 @@ namespace Eugenix
                           const std::filesystem::path& environmentOverride,
                           const IFileSystem* files)
     {
+        return LoadLevelDocument(ReadWholeFile(path, files), path, environmentOverride, files);
+    }
+
+    LoadedLevel LoadLevelDocument(std::span<const std::uint8_t> data,
+                                  const std::filesystem::path& path,
+                                  const std::filesystem::path& environmentOverride,
+                                  const IFileSystem* files)
+    {
         const auto utf8 = path.u8string();
         const std::string label(utf8.begin(), utf8.end());
         try
         {
-            const auto bytes = ReadWholeFile(path, files);
-            const auto document = Json::parse(bytes);
+            const auto document = Json::parse(data);
             ExpectObject(document, "level");
             const auto& version = document.at("version");
             if (!version.is_number_integer() || version != 1)
@@ -541,18 +552,19 @@ namespace Eugenix
         }
     }
 
-    void SaveLevelEdits(const std::filesystem::path& path,
-                        const IFileSystem* files,
-                        LoadedLevel& level,
-                        std::span<const std::size_t> editedTransforms,
-                        std::span<const std::size_t> editedIoSources)
+    OrderedJson ApplyLevelEdits(std::span<const std::uint8_t> data,
+                                LoadedLevel& level,
+                                std::span<const std::size_t> editedTransforms,
+                                std::span<const std::size_t> editedIoSources)
     {
-        using OrderedJson = nlohmann::ordered_json;
-        auto document = OrderedJson::parse(ReadWholeFile(path, files));
-        auto& entities = document.at("entities");
-        if (document.at("version") != 1 || !entities.is_array())
+        auto document = OrderedJson::parse(data);
+        if (document.at("version") != 1)
             throw std::runtime_error("The level format changed on disk");
-        constexpr std::array types{"spawn", "trigger", "button", "relay", "door"};
+        if (editedTransforms.empty() && editedIoSources.empty())
+            return document;
+        auto& entities = document.at("entities");
+        if (!entities.is_array())
+            throw std::runtime_error("The level format changed on disk");
         constexpr float degrees = 180.0f / std::numbers::pi_v<float>;
         const auto findEntity = [&](std::size_t index) -> OrderedJson&
         {
@@ -563,7 +575,7 @@ namespace Eugenix
                 if (!candidate.is_object() || candidate.value("name", std::string{}) != entity.name)
                     continue;
                 if (entry || candidate.value("type", std::string{}) !=
-                                 types[static_cast<std::size_t>(entity.kind)])
+                                 EntityTypes[static_cast<std::size_t>(entity.kind)])
                     throw std::runtime_error("Entity changed on disk: " + entity.name);
                 entry = &candidate;
             }
@@ -612,7 +624,7 @@ namespace Eugenix
             };
             const auto slot = [&](std::size_t position) -> OrderedJson&
             {
-                if (history.isArray && position >= event->size())
+                if (event == source.end() || (history.isArray && position >= event->size()))
                     throw changed();
                 return history.isArray ? (*event)[position] : *event;
             };
@@ -679,9 +691,17 @@ namespace Eugenix
                 source[name] = std::move(rows.front());
             history.saved.reserve(outputs.size());
         }
+        return document;
+    }
+
+    std::vector<std::uint8_t> SerializeLevel(const OrderedJson& document)
+    {
         const auto output = document.dump(4) + '\n';
-        WriteWholeFileAtomic(
-            path, {reinterpret_cast<const std::uint8_t*>(output.data()), output.size()}, files);
+        return {output.begin(), output.end()};
+    }
+
+    void AcceptLevelIoEdits(LoadedLevel& level, std::span<const std::size_t> editedIoSources)
+    {
         for (const auto index : editedIoSources)
         {
             auto& history = level.placements[index].outputHistory;
@@ -690,6 +710,134 @@ namespace Eugenix
                 outputs[i].savedIndex = i;
             history.saved.assign(outputs.begin(), outputs.end());
             history.isArray = !outputs.empty() && (history.isArray || outputs.size() > 1);
+        }
+    }
+
+    void SaveLevelEdits(const std::filesystem::path& path,
+                        const IFileSystem* files,
+                        LoadedLevel& level,
+                        std::span<const std::size_t> editedTransforms,
+                        std::span<const std::size_t> editedIoSources)
+    {
+        const auto document =
+            ApplyLevelEdits(ReadWholeFile(path, files), level, editedTransforms, editedIoSources);
+        WriteWholeFileAtomic(path, SerializeLevel(document), files);
+        AcceptLevelIoEdits(level, editedIoSources);
+    }
+
+    void InsertLevelEntity(OrderedJson& document, const LevelEntityCreation& creation)
+    {
+        const auto kind = static_cast<std::size_t>(creation.kind);
+        if (kind >= EntityTypes.size())
+            throw std::runtime_error("Unknown entity type");
+        if (creation.name.find_first_not_of(" \t\r\n") == std::string_view::npos ||
+            creation.name.find('\0') != std::string_view::npos)
+            throw std::runtime_error("An entity name is required");
+        if (!document.contains("entities"))
+            document["entities"] = OrderedJson::array();
+        auto& entities = document.at("entities");
+        if (!entities.is_array())
+            throw std::runtime_error("entities must be an array");
+        for (const auto& entity : entities)
+            if (entity.value("name", std::string{}) == creation.name)
+                throw std::runtime_error("Duplicate entity name: " + std::string(creation.name));
+
+        OrderedJson entity = {{"type", EntityTypes[kind]}, {"name", creation.name}};
+        switch (creation.kind)
+        {
+        case InspectionEntityKind::Spawn:
+            entity["position"] = creation.position;
+            break;
+        case InspectionEntityKind::Trigger:
+        case InspectionEntityKind::Button:
+            entity["position"] = creation.position;
+            entity["halfExtent"] = creation.kind == InspectionEntityKind::Trigger
+                                       ? Vector{0.5f, 0.6f, 0.5f}
+                                       : Vector{0.18f, 0.18f, 0.10f};
+            if (!creation.modelPath.empty())
+                entity["model"] = {{"path", creation.modelPath}};
+            break;
+        case InspectionEntityKind::Relay:
+            break;
+        case InspectionEntityKind::Door:
+            if (creation.modelPath.empty())
+                throw std::runtime_error("A door requires a glTF model path");
+            entity["model"] = {{"path", creation.modelPath}, {"position", creation.position}};
+            entity["openOffset"] = Vector{0.0f, 2.6f, 0.0f};
+            entity["openSeconds"] = 2.4f;
+            break;
+        }
+        entities.push_back(std::move(entity));
+    }
+
+    void EraseLevelEntity(OrderedJson& document, const InspectionEntity& expected)
+    {
+        const auto& name = expected.name;
+        auto& entities = document.at("entities");
+        const auto isNamed = [&](const auto& entry)
+        { return entry.value("name", std::string{}) == name; };
+        const auto entity = std::ranges::find_if(entities, isNamed);
+        if (entity == entities.end())
+            throw std::runtime_error("Entity is missing: " + std::string(name));
+        if (entity->value("type", std::string{}) !=
+                EntityTypes[static_cast<std::size_t>(expected.kind)] ||
+            std::ranges::any_of(std::next(entity), entities.end(), isNamed))
+            throw std::runtime_error("Entity changed on disk: " + name);
+
+        auto& camera = document.at("camera");
+        if (camera.value("spawn", std::string{}) == name)
+        {
+            // Если камера ссылается на удаляемую точку, сохраняем её итоговую позу прямо в камере.
+            auto pose = ReadCameraPose(Json(*entity));
+            if (const auto edited = entity->find("transform"); edited != entity->end())
+            {
+                const auto transform = ReadTransform(
+                    Json(*edited),
+                    {.position = *pose.position, .yaw = pose.yaw, .pitch = pose.pitch});
+                constexpr float turn = 2.0f * std::numbers::pi_v<float>;
+                pose.position = transform.position;
+                pose.yaw = std::remainder(transform.yaw, turn);
+                pose.pitch = std::remainder(transform.pitch, turn);
+            }
+            pose = ReadCameraPose(Json(camera), pose);
+            constexpr float degrees = 180.0f / std::numbers::pi_v<float>;
+            camera.erase("spawn");
+            camera["position"] = *pose.position;
+            if (!camera.contains("yawDegrees"))
+                camera["yawDegrees"] = pose.yaw * degrees;
+            if (!camera.contains("pitchDegrees"))
+                camera["pitchDegrees"] = std::clamp(pose.pitch * degrees, -89.0f, 89.0f);
+            if (!camera.contains("orbitDistance"))
+                camera["orbitDistance"] = pose.orbitDistance;
+        }
+        entities.erase(entity);
+
+        // Порядок и дополнительные поля оставшихся связей сохраняются.
+        const auto targetsEntity = [&](const auto& output)
+        { return output.is_object() && output.value("target", std::string{}) == name; };
+        for (auto& source : entities)
+        {
+            const auto type = source.value("type", std::string{});
+            const auto kind = std::ranges::find(EntityTypes, type);
+            if (kind == EntityTypes.end())
+                continue;
+            const auto* event =
+                LevelOutputEvent(static_cast<InspectionEntityKind>(kind - EntityTypes.begin()));
+            if (!event)
+                continue;
+            const auto outputs = source.find(event);
+            if (outputs == source.end())
+                continue;
+            if (outputs->is_array())
+            {
+                auto row = outputs->begin();
+                while (row != outputs->end())
+                    row = targetsEntity(*row) ? outputs->erase(row) : std::next(row);
+                if (outputs->empty())
+                    source.erase(outputs);
+            }
+            else if (targetsEntity(*outputs))
+                source.erase(outputs);
         }
     }
 } // namespace Eugenix

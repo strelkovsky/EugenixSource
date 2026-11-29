@@ -11,7 +11,7 @@ namespace Eugenix
 {
     namespace
     {
-        class GameModule final : public IGameModule, public ILevelIoStructureEditing
+        class GameModule final : public IGameModule, public ILevelEntityEditing
         {
         public:
             void Configure(const GameLaunchOptions& options) override
@@ -144,10 +144,37 @@ namespace Eugenix
                     throw std::runtime_error("I/O editing requires a level file");
             }
 
-        private:
-            [[nodiscard]] ILevelIoStructureEditing* Editor() const noexcept
+            bool CanEditEntities() const noexcept override
             {
-                return dynamic_cast<ILevelIoStructureEditing*>(scene_.get());
+                return Editor() != nullptr;
+            }
+
+            bool NeedsEntityReload() const noexcept override
+            {
+                const auto* level = Editor();
+                return level && level->NeedsEntityReload();
+            }
+
+            void AddEntity(const LevelEntityCreation& creation) override
+            {
+                if (auto* level = Editor())
+                    level->AddEntity(creation);
+                else
+                    throw std::runtime_error("Entity editing requires a level file");
+            }
+
+            void RemoveEntity(std::string_view name) override
+            {
+                if (auto* level = Editor())
+                    level->RemoveEntity(name);
+                else
+                    throw std::runtime_error("Entity editing requires a level file");
+            }
+
+        private:
+            [[nodiscard]] ILevelEntityEditing* Editor() const noexcept
+            {
+                return dynamic_cast<ILevelEntityEditing*>(scene_.get());
             }
 
             GameLaunchOptions options_;
@@ -169,7 +196,9 @@ namespace Eugenix
         const bool ioEditing = name && std::strcmp(name, LevelIoEditingVersion) == 0;
         const bool ioStructureEditing =
             name && std::strcmp(name, LevelIoStructureEditingVersion) == 0;
-        const bool supported = game || inspection || editing || ioEditing || ioStructureEditing;
+        const bool entityEditing = name && std::strcmp(name, LevelEntityEditingVersion) == 0;
+        const bool supported =
+            game || inspection || editing || ioEditing || ioStructureEditing || entityEditing;
         if (returnCode)
             *returnCode =
                 static_cast<int>(supported ? InterfaceResult::Ok : InterfaceResult::Unsupported);
@@ -184,6 +213,8 @@ namespace Eugenix
             return static_cast<ILevelEditing*>(&module);
         if (ioEditing)
             return static_cast<ILevelIoEditing*>(&module);
-        return static_cast<ILevelIoStructureEditing*>(&module);
+        if (ioStructureEditing)
+            return static_cast<ILevelIoStructureEditing*>(&module);
+        return static_cast<ILevelEntityEditing*>(&module);
     }
 } // namespace Eugenix

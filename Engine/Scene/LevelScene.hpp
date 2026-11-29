@@ -2,10 +2,11 @@
 #include "Core/Log.hpp"
 #include "LevelLoader.hpp"
 #include <map>
+#include <memory>
 
 namespace Eugenix
 {
-    class LevelScene final : public IScene, public ILevelIoStructureEditing
+    class LevelScene final : public IScene, public ILevelEntityEditing
     {
     public:
         explicit LevelScene(std::filesystem::path path,
@@ -33,6 +34,10 @@ namespace Eugenix
                            std::string_view input,
                            float delaySeconds) override;
         void RemoveConnection(std::size_t index) override;
+        [[nodiscard]] bool CanEditEntities() const noexcept override;
+        [[nodiscard]] bool NeedsEntityReload() const noexcept override;
+        void AddEntity(const LevelEntityCreation& creation) override;
+        void RemoveEntity(std::string_view name) override;
         [[nodiscard]] bool HasUnsavedChanges() const noexcept override;
         void SaveLevel() override;
         // Команда по имени поступает в очередь ближайшего тика.
@@ -53,6 +58,16 @@ namespace Eugenix
             LevelInput input;
         };
 
+        struct EntityDraft
+        {
+            std::unique_ptr<LevelScene> scene;
+            std::vector<std::uint8_t> document;
+            std::vector<std::uint8_t> diskDocument;
+            bool unsaved = true;
+        };
+
+        void InitializeLevel(LoadedLevel level);
+        void StageEntityChange(const LevelEntityCreation* creation, std::string_view removal);
         void CheckTriggers(const std::array<float, 3>& position,
                            const std::array<float, 3>& initialPosition,
                            double elapsed);
@@ -70,6 +85,7 @@ namespace Eugenix
         LogFunction log_;
         const IFileSystem* files_ = nullptr;
         LoadedLevel level_;
+        std::optional<EntityDraft> entityDraft_;
         std::vector<std::size_t> editedEntities_;
         std::vector<std::size_t> editedIoSources_;
         SceneCameraController camera_;

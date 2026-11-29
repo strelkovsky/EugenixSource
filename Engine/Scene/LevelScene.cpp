@@ -1,7 +1,9 @@
 #include "LevelScene.hpp"
 #include "Core/SystemRegistry.hpp"
-#include "FileSystem/IFileSystem.hpp"
+#include "FileSystem/FileIO.hpp"
 #include "Graphics/IRenderer.hpp"
+#include "LevelDocument.hpp"
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -67,7 +69,18 @@ namespace Eugenix
     bool LevelScene::Initialize(SystemRegistry& systems)
     {
         files_ = systems.TryGet<IFileSystem>();
-        level_ = LoadLevel(path_, environmentOverride_, files_);
+        InitializeLevel(LoadLevel(path_, environmentOverride_, files_));
+        if (log_)
+        {
+            const auto label = path_.generic_u8string();
+            log_(LogLevel::Info, "Level", "Loaded " + std::string(label.begin(), label.end()));
+        }
+        return true;
+    }
+
+    void LevelScene::InitializeLevel(LoadedLevel level)
+    {
+        level_ = std::move(level);
         editedEntities_.reserve(level_.entities.size());
         editedIoSources_.reserve(level_.entities.size());
         camera_.Reset(level_.camera);
@@ -91,12 +104,6 @@ namespace Eugenix
                             [&](const auto& box) { return Overlaps(playerBounds, box); }))
                 throw std::runtime_error("Player spawn overlaps a solid collider");
         }
-        if (log_)
-        {
-            const auto label = path_.generic_u8string();
-            log_(LogLevel::Info, "Level", "Loaded " + std::string(label.begin(), label.end()));
-        }
-        return true;
     }
 
     void LevelScene::Shutdown() noexcept
@@ -109,6 +116,7 @@ namespace Eugenix
         pendingInputs_.clear();
         editedEntities_.clear();
         editedIoSources_.clear();
+        entityDraft_.reset();
         files_ = nullptr;
         simulationSeconds_ = 0.0;
         level_ = {};
@@ -157,6 +165,8 @@ namespace Eugenix
 
     LevelInspection LevelScene::InspectLevel() const
     {
+        if (entityDraft_)
+            return entityDraft_->scene->InspectLevel();
         LevelInspection result{.entities = level_.entities};
         for (std::size_t source = 0; source < level_.entities.size(); ++source)
         {
@@ -179,6 +189,8 @@ namespace Eugenix
 
     std::optional<Transform> LevelScene::GetEditableTransform(std::string_view name) const
     {
+        if (entityDraft_)
+            return entityDraft_->scene->GetEditableTransform(name);
         const auto& entities = level_.entities;
         const auto entity = std::ranges::find(entities, name, &InspectionEntity::name);
         return entity == entities.end() ? std::nullopt : entity->transform;
@@ -186,6 +198,8 @@ namespace Eugenix
 
     void LevelScene::SetEntityTransform(std::string_view name, Transform transform)
     {
+        if (entityDraft_)
+            return entityDraft_->scene->SetEntityTransform(name, transform);
         const auto& entities = level_.entities;
         const auto entity = std::ranges::find(entities, name, &InspectionEntity::name);
         if (entity == entities.end() || !entity->transform)
@@ -251,6 +265,8 @@ namespace Eugenix
                                    std::string_view input,
                                    float delaySeconds)
     {
+        if (entityDraft_)
+            return entityDraft_->scene->SetConnection(index, target, input, delaySeconds);
         auto replacement = MakeOutput(target, input, delaySeconds);
         const auto [source, slot] = LocateConnection(index);
         auto& output = EntityOutputs(level_, source)[slot];
@@ -269,6 +285,8 @@ namespace Eugenix
                                    std::string_view input,
                                    float delaySeconds)
     {
+        if (entityDraft_)
+            return entityDraft_->scene->AddConnection(source, target, input, delaySeconds);
         if (!LevelOutputEvent(level_.entities.at(source).kind))
             throw std::runtime_error("Entity has no I/O output event");
         EntityOutputs(level_, source).push_back(MakeOutput(target, input, delaySeconds));
@@ -277,14 +295,73 @@ namespace Eugenix
 
     void LevelScene::RemoveConnection(std::size_t index)
     {
+        if (entityDraft_)
+            return entityDraft_->scene->RemoveConnection(index);
         const auto [source, slot] = LocateConnection(index);
         auto& outputs = EntityOutputs(level_, source);
         outputs.erase(outputs.begin() + static_cast<std::ptrdiff_t>(slot));
         MarkIoEdited(source);
     }
 
+    bool LevelScene::CanEditEntities() const noexcept
+    {
+        return true;
+    }
+
+    bool LevelScene::NeedsEntityReload() const noexcept
+    {
+        return entityDraft_.has_value();
+    }
+
+    void LevelScene::AddEntity(const LevelEntityCreation& creation)
+    {
+        StageEntityChange(&creation, {});
+    }
+
+    void LevelScene::RemoveEntity(std::string_view name)
+    {
+        StageEntityChange(nullptr, name);
+    }
+
+    void LevelScene::StageEntityChange(const LevelEntityCreation* creation,
+                                       std::string_view removal)
+    {
+        auto diskDocument =
+            entityDraft_ ? std::vector<std::uint8_t>{} : ReadWholeFile(path_, files_);
+        auto& editor = entityDraft_ ? *entityDraft_->scene : *this;
+        const auto& base = entityDraft_ ? entityDraft_->document : diskDocument;
+        auto document =
+            ApplyLevelEdits(base, editor.level_, editor.editedEntities_, editor.editedIoSources_);
+        if (creation)
+            InsertLevelEntity(document, *creation);
+        else
+        {
+            const auto& entities = editor.level_.entities;
+            const auto found = std::ranges::find(entities, removal, &InspectionEntity::name);
+            if (found == entities.end())
+                throw std::runtime_error("Entity is missing: " + std::string(removal));
+            EraseLevelEntity(document, *found);
+        }
+
+        // Проверяем весь черновик загрузчиком. Игровая сцена переключится при reload.
+        auto data = SerializeLevel(document);
+        auto replacement = std::make_unique<LevelScene>(path_, environmentOverride_);
+        replacement->InitializeLevel(LoadLevelDocument(data, path_, environmentOverride_, files_));
+        if (entityDraft_)
+        {
+            entityDraft_->scene = std::move(replacement);
+            entityDraft_->document = std::move(data);
+            entityDraft_->unsaved = true;
+        }
+        else
+            entityDraft_.emplace(
+                EntityDraft{std::move(replacement), std::move(data), std::move(diskDocument)});
+    }
+
     bool LevelScene::HasUnsavedChanges() const noexcept
     {
+        if (entityDraft_)
+            return entityDraft_->unsaved || entityDraft_->scene->HasUnsavedChanges();
         return !editedEntities_.empty() || !editedIoSources_.empty();
     }
 
@@ -292,6 +369,25 @@ namespace Eugenix
     {
         if (!HasUnsavedChanges())
             return;
+        if (entityDraft_)
+        {
+            auto& draft = *entityDraft_;
+            auto& editor = *draft.scene;
+            const auto document = ApplyLevelEdits(
+                draft.document, editor.level_, editor.editedEntities_, editor.editedIoSources_);
+            auto data = SerializeLevel(document);
+            auto diskDocument = data;
+            if (ReadWholeFile(path_, files_) != draft.diskDocument)
+                throw std::runtime_error("Level changed on disk. Reload before editing entities");
+            WriteWholeFileAtomic(path_, data, files_);
+            draft.document = std::move(data);
+            draft.diskDocument = std::move(diskDocument);
+            draft.unsaved = false;
+            AcceptLevelIoEdits(editor.level_, editor.editedIoSources_);
+            editor.editedEntities_.clear();
+            editor.editedIoSources_.clear();
+            return;
+        }
         SaveLevelEdits(path_, files_, level_, editedEntities_, editedIoSources_);
         editedEntities_.clear();
         editedIoSources_.clear();

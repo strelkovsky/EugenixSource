@@ -9,6 +9,7 @@ namespace Eugenix
     inline constexpr char LevelEditingVersion[] = "EugenixLevelEditing001";
     inline constexpr char LevelIoEditingVersion[] = "EugenixLevelEditing002";
     inline constexpr char LevelIoStructureEditingVersion[] = "EugenixLevelEditing003";
+    inline constexpr char LevelEntityEditingVersion[] = "EugenixLevelEditing004";
 
     enum class InspectionEntityKind
     {
@@ -66,6 +67,14 @@ namespace Eugenix
         std::optional<Transform> transform;
     };
 
+    struct LevelEntityCreation
+    {
+        InspectionEntityKind kind;
+        std::string_view name;
+        std::array<float, 3> position{};
+        std::string_view modelPath;
+    };
+
     struct InspectionConnection
     {
         std::size_t source;
@@ -119,5 +128,14 @@ namespace Eugenix
                                    std::string_view input,
                                    float delaySeconds) = 0;
         virtual void RemoveConnection(std::size_t index) = 0;
+    };
+
+    class ILevelEntityEditing : public ILevelIoStructureEditing
+    {
+    public:
+        [[nodiscard]] virtual bool CanEditEntities() const noexcept = 0;
+        [[nodiscard]] virtual bool NeedsEntityReload() const noexcept = 0;
+        virtual void AddEntity(const LevelEntityCreation& creation) = 0;
+        virtual void RemoveEntity(std::string_view name) = 0;
     };
 } // namespace Eugenix
