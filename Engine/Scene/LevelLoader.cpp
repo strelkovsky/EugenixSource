@@ -884,4 +884,22 @@ namespace Eugenix
         if (camera.value("spawn", std::string{}) == expected.name)
             camera["spawn"] = newName;
     }
+
+    std::string DuplicateLevelEntity(OrderedJson& document, const InspectionEntity& expected)
+    {
+        auto& entities = document.at("entities");
+        const auto source = FindDocumentEntity(entities, expected);
+        const auto baseName = expected.name + "_copy";
+        auto name = baseName;
+        const auto nameIsTaken = [&](const auto& entity)
+        { return entity.value("name", std::string{}) == name; };
+        for (std::size_t suffix = 2; std::ranges::any_of(entities, nameIsTaken); ++suffix)
+            name = baseName + "_" + std::to_string(suffix);
+
+        // Копируем описание целиком, включая трансформацию и исходящие связи с их целями.
+        auto copy = *source;
+        copy.at("name") = name;
+        entities.push_back(std::move(copy));
+        return name;
+    }
 } // namespace Eugenix

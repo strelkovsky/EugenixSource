@@ -21,4 +21,6 @@ namespace Eugenix
     void RenameLevelEntity(nlohmann::ordered_json& document,
                            const InspectionEntity& expected,
                            std::string_view newName);
+    [[nodiscard]] std::string DuplicateLevelEntity(nlohmann::ordered_json& document,
+                                                   const InspectionEntity& expected);
 } // namespace Eugenix

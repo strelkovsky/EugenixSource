@@ -11,6 +11,7 @@ namespace Eugenix
     inline constexpr char LevelIoStructureEditingVersion[] = "EugenixLevelEditing003";
     inline constexpr char LevelEntityEditingVersion[] = "EugenixLevelEditing004";
     inline constexpr char LevelEntityRenamingVersion[] = "EugenixLevelEditing005";
+    inline constexpr char LevelEntityDuplicationVersion[] = "EugenixLevelEditing006";
 
     enum class InspectionEntityKind
     {
@@ -144,5 +145,12 @@ namespace Eugenix
     {
     public:
         virtual void RenameEntity(std::string_view name, std::string_view newName) = 0;
+    };
+
+    class ILevelEntityDuplication : public ILevelEntityRenaming
+    {
+    public:
+        // Возвращает уникальное имя созданной копии.
+        [[nodiscard]] virtual std::string DuplicateEntity(std::string_view name) = 0;
     };
 } // namespace Eugenix

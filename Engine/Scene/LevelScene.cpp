@@ -367,6 +367,15 @@ namespace Eugenix
                               { RenameLevelEntity(document, entity, newName); });
     }
 
+    std::string LevelScene::DuplicateEntity(std::string_view name)
+    {
+        const auto& entity = EditableEntity(name);
+        std::string copyName;
+        StageEntityChange([&](auto& document)
+                          { copyName = DuplicateLevelEntity(document, entity); });
+        return copyName;
+    }
+
     bool LevelScene::HasUnsavedChanges() const noexcept
     {
         if (entityDraft_)

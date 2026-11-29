@@ -1023,6 +1023,102 @@ namespace
         Check(lift() > door.closedPosition[1], "The renamed relay did not open the door");
     }
 
+    void TestEntityDuplication(const std::filesystem::path& demo, const std::filesystem::path& dir)
+    {
+        const auto path = CopyDoorDemo(demo, dir);
+        const auto readDocument = [&]
+        {
+            std::ifstream file(path);
+            return nlohmann::json::parse(file);
+        };
+        auto authored = readDocument();
+        authored["entities"][3]["onTrigger"]["notes"] = "copied output";
+        std::ofstream(path) << authored;
+        const auto door = LoadLevel(path).doors.front();
+
+        SystemRegistry systems;
+        auto& scene = static_cast<LevelScene&>(systems.Register<IScene, LevelScene>(path));
+        auto& renderer = systems.Register<IRenderer, NullRenderer>();
+        Check(systems.Initialize(), "Could not start the entity duplication fixture");
+
+        const auto indexOf = [](const LevelInspection& level, std::string_view name)
+        {
+            const auto found = std::ranges::find(level.entities, name, &InspectionEntity::name);
+            Check(found != level.entities.end(), "Expected entity in the inspector");
+            return static_cast<std::size_t>(found - level.entities.begin());
+        };
+        auto plate = scene.GetEditableTransform("floor_plate").value();
+        plate.position[0] += 0.05f;
+        plate.scale = {0.9f, 1.1f, 1.05f};
+        plate.yaw = 0.12f;
+        plate.pitch = 0.1f;
+        scene.SetEntityTransform("floor_plate", plate);
+        scene.AddConnection(
+            indexOf(scene.InspectLevel(), "gate_relay"), "lift_gate", "close", 6.0f);
+        const auto relayCopy = scene.DuplicateEntity("gate_relay");
+        const auto secondRelay = scene.DuplicateEntity("gate_relay");
+        const auto plateCopy = scene.DuplicateEntity("floor_plate");
+        Check(relayCopy == "gate_relay_copy" && secondRelay == "gate_relay_copy_2" &&
+                  scene.HasUnsavedChanges() && scene.NeedsEntityReload() &&
+                  readDocument() == authored,
+              "Duplicates must have unique names and stay in the draft until saved");
+        const auto draft = scene.InspectLevel();
+        const auto copiedRelayIndex = indexOf(draft, relayCopy);
+        const auto sourceRelayIndex = indexOf(draft, "gate_relay");
+        Check(std::ranges::count(
+                  draft.connections, copiedRelayIndex, &InspectionConnection::source) == 2 &&
+                  std::ranges::count(
+                      draft.connections, copiedRelayIndex, &InspectionConnection::target) == 0 &&
+                  std::ranges::count(
+                      draft.connections, sourceRelayIndex, &InspectionConnection::target) == 1,
+              "The relay copy must retain its outputs without copying incoming links");
+        const auto checkTransform = [&]
+        {
+            const auto copy = scene.GetEditableTransform(plateCopy).value();
+            Check(copy.position == plate.position && copy.scale == plate.scale &&
+                      std::abs(copy.yaw - plate.yaw) < 0.00001f &&
+                      std::abs(copy.pitch - plate.pitch) < 0.00001f,
+                  "Duplication must copy the current position, rotation and scale");
+        };
+        checkTransform();
+
+        const auto button = std::ranges::find(
+            draft.connections, indexOf(draft, "wall_button"), &InspectionConnection::source);
+        Check(button != draft.connections.end(), "Expected the button output");
+        scene.SetConnection(static_cast<std::size_t>(button - draft.connections.begin()),
+                            relayCopy,
+                            "trigger",
+                            0.0f);
+        scene.SaveLevel();
+        const auto saved = readDocument();
+        const auto& entities = saved["entities"];
+        auto expectedRelay = entities[sourceRelayIndex];
+        expectedRelay["name"] = relayCopy;
+        auto expectedPlate = entities[indexOf(draft, "floor_plate")];
+        expectedPlate["name"] = plateCopy;
+        Check(entities[copiedRelayIndex] == expectedRelay &&
+                  entities[indexOf(draft, plateCopy)] == expectedPlate &&
+                  expectedRelay["onTrigger"][0]["notes"] == "copied output" &&
+                  expectedRelay["onTrigger"][1]["input"] == "close",
+              "JSON must retain the copied transforms, outputs and custom fields");
+        Check(scene.Reload(systems, renderer) && !scene.NeedsEntityReload(),
+              "The duplicated level did not reload");
+        checkTransform();
+
+        // Обходим обе напольные плиты и запускаем копию реле настенной кнопкой.
+        scene.Tick({.deltaSeconds = 0.4f, .camera = {.moveRight = 1}});
+        scene.Tick({.deltaSeconds = 0.9f, .camera = {.moveForward = 1}});
+        scene.Tick({.camera = {.usePressed = true}});
+        const auto ray = scene.GetDebugUseRay();
+        Check(ray && ray->result == DebugRayResult::Button, "Could not press the demo button");
+        const auto lift = [&]
+        { return scene.GetFrame({640, 480}).instances[door.firstInstance].transform.position[1]; };
+        scene.Tick({.deltaSeconds = 0.49f});
+        Check(lift() == door.closedPosition[1], "The copied relay opened the door too early");
+        scene.Tick({.deltaSeconds = 0.02f});
+        Check(lift() > door.closedPosition[1], "The copied relay failed to open the door");
+    }
+
     void TestTransformEditing(const std::filesystem::path& demo, const std::filesystem::path& dir)
     {
         const auto path = CopyDoorDemo(demo, dir);
@@ -1138,6 +1234,7 @@ int main(int argc, char** argv)
         TestIoStructureEditing(argv[1], directory / "io-structure-edit");
         TestEntityEditing(argv[1], directory / "entity-edit");
         TestEntityRenaming(argv[1], directory / "entity-rename");
+        TestEntityDuplication(argv[1], directory / "entity-duplicate");
         ExpectLevelError(directory / "duplicate.json",
                          R"([{"type":"spawn","name":"A","position":[0,0,0]},
                              {"type":"spawn","name":"A","position":[1,0,0]}])",

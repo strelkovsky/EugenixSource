@@ -11,7 +11,7 @@ namespace Eugenix
 {
     namespace
     {
-        class GameModule final : public IGameModule, public ILevelEntityRenaming
+        class GameModule final : public IGameModule, public ILevelEntityDuplication
         {
         public:
             void Configure(const GameLaunchOptions& options) override
@@ -179,10 +179,17 @@ namespace Eugenix
                     throw std::runtime_error("Entity editing requires a level file");
             }
 
-        private:
-            [[nodiscard]] ILevelEntityRenaming* Editor() const noexcept
+            [[nodiscard]] std::string DuplicateEntity(std::string_view name) override
             {
-                return dynamic_cast<ILevelEntityRenaming*>(scene_.get());
+                if (auto* level = Editor())
+                    return level->DuplicateEntity(name);
+                throw std::runtime_error("Entity editing requires a level file");
+            }
+
+        private:
+            [[nodiscard]] ILevelEntityDuplication* Editor() const noexcept
+            {
+                return dynamic_cast<ILevelEntityDuplication*>(scene_.get());
             }
 
             GameLaunchOptions options_;
@@ -206,8 +213,10 @@ namespace Eugenix
             name && std::strcmp(name, LevelIoStructureEditingVersion) == 0;
         const bool entityEditing = name && std::strcmp(name, LevelEntityEditingVersion) == 0;
         const bool entityRenaming = name && std::strcmp(name, LevelEntityRenamingVersion) == 0;
+        const bool entityDuplication =
+            name && std::strcmp(name, LevelEntityDuplicationVersion) == 0;
         const bool supported = game || inspection || editing || ioEditing || ioStructureEditing ||
-                               entityEditing || entityRenaming;
+                               entityEditing || entityRenaming || entityDuplication;
         if (returnCode)
             *returnCode =
                 static_cast<int>(supported ? InterfaceResult::Ok : InterfaceResult::Unsupported);
@@ -226,6 +235,8 @@ namespace Eugenix
             return static_cast<ILevelIoStructureEditing*>(&module);
         if (entityEditing)
             return static_cast<ILevelEntityEditing*>(&module);
-        return static_cast<ILevelEntityRenaming*>(&module);
+        if (entityRenaming)
+            return static_cast<ILevelEntityRenaming*>(&module);
+        return static_cast<ILevelEntityDuplication*>(&module);
     }
 } // namespace Eugenix

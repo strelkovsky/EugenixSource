@@ -46,10 +46,11 @@ namespace Eugenix
                            ILevelEditing* editor,
                            ILevelIoStructureEditing* ioEditor,
                            ILevelEntityEditing* entityEditor,
-                           ILevelEntityRenaming* entityRenamer) noexcept
+                           ILevelEntityRenaming* entityRenamer,
+                           ILevelEntityDuplication* entityDuplicator) noexcept
         : level_(level ? level : entityEditor), editor_(editor ? editor : entityEditor),
           ioEditor_(ioEditor ? ioEditor : entityEditor), entityEditor_(entityEditor),
-          entityRenamer_(entityRenamer)
+          entityRenamer_(entityRenamer), entityDuplicator_(entityDuplicator)
     {
     }
 
@@ -232,6 +233,11 @@ namespace Eugenix
                         DrawRenameEntity(*selected);
                         ImGui::SameLine();
                     }
+                    if (entityDuplicator_)
+                    {
+                        DrawDuplicateEntity(*selected);
+                        ImGui::SameLine();
+                    }
                     DrawRemoveEntity(*selected);
                 }
                 DrawTransform(*selected);
@@ -360,6 +366,22 @@ namespace Eugenix
         if (!entityDialogError_.empty())
             ImGui::TextWrapped("%s", entityDialogError_.c_str());
         ImGui::EndPopup();
+    }
+
+    void ImGuiTools::DrawDuplicateEntity(const InspectionEntity& entity)
+    {
+        if (!ImGui::SmallButton("Duplicate"))
+            return;
+        try
+        {
+            selected_ = entityDuplicator_->DuplicateEntity(entity.name);
+            editorStatus_.clear();
+        }
+        catch (const std::exception& error)
+        {
+            editorStatus_ = error.what();
+            Log(LogLevel::Error, "Editor", editorStatus_);
+        }
     }
 
     void ImGuiTools::DrawRemoveEntity(const InspectionEntity& entity)
